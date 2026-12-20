@@ -55,6 +55,7 @@ import type {
 import {
   baseNameOf,
   classifyFileKind,
+  clearLastOpenedPath,
   clearSavedRootHandle,
   createWorkspaceFolder,
   createWorkspaceSpreadsheet,
@@ -112,7 +113,26 @@ export default function App() {
 
   const csvInputRef = useRef<HTMLInputElement>(null);
   const fnMenuRef = useRef<HTMLDivElement>(null);
+  const formulaBarRef = useRef<HTMLInputElement>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
+  const deletedPathsRef = useRef<Set<string>>(new Set());
+
+  // Formula point-and-click reference tracking
+  const activeEditorRef = useRef<'cell' | 'bar'>('cell');
+  const formulaCaretRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const formulaPickedSpanRef = useRef<{
+    start: number;
+    end: number;
+    anchor: CellAddress;
+  } | null>(null);
+  const pendingCaretSeqRef = useRef(0);
+  const editValueRef = useRef(editValue);
+  editValueRef.current = editValue;
+  const [pendingCaret, setPendingCaret] = useState<{
+    pos: number;
+    seq: number;
+    target: 'cell' | 'bar';
+  } | null>(null);
 
   const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
     setToast({ text, tone });
@@ -211,13 +231,21 @@ export default function App() {
     [backend, localRoot, showToast],
   );
 
+  const isPathDeleted = useCallback((path: string) => {
+    for (const del of deletedPathsRef.current) {
+      if (path === del || path.startsWith(`${del}/`)) return true;
+    }
+    return false;
+  }, []);
+
   const saveDocument = useCallback(
     async (targetDoc?: OpenDocument) => {
       const d = targetDoc || doc;
-      if (!d) return;
+      if (!d || isPathDeleted(d.path)) return;
       try {
         setSaveState('saving');
         const content = serializeWorkbookContent(d.workbook, d.fileType);
+        if (isPathDeleted(d.path)) return;
         await writeWorkspaceFile(
           d.backend,
           d.backend === 'local' ? localRoot : null,
@@ -236,7 +264,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : 'Failed to save file', 'err');
       }
     },
-    [doc, localRoot, showToast],
+    [doc, localRoot, showToast, isPathDeleted],
   );
 
   // Auto-save debounced whenever doc changes
@@ -410,16 +438,133 @@ export default function App() {
     });
   }, [doc]);
 
-  // --- Cell Editing ---
+  // --- Cell Editing & Formula Reference Pointing ---
+  const clearFormulaPickState = useCallback(() => {
+    formulaPickedSpanRef.current = null;
+  }, []);
+
+  const scheduleCaret = useCallback((pos: number, target: 'cell' | 'bar') => {
+    pendingCaretSeqRef.current += 1;
+    formulaCaretRef.current = { start: pos, end: pos };
+    if (target === 'bar' && formulaBarRef.current) {
+      window.requestAnimationFrame(() => {
+        if (formulaBarRef.current) {
+          formulaBarRef.current.focus();
+          formulaBarRef.current.setSelectionRange(pos, pos);
+        }
+      });
+    } else {
+      setPendingCaret({ pos, seq: pendingCaretSeqRef.current, target });
+    }
+  }, []);
+
+  const applyFormulaReference = useCallback(
+    (addr: CellAddress, mode: 'down' | 'drag' | 'shift') => {
+      const target = activeEditorRef.current;
+      const currentValue = editValueRef.current;
+      if (!currentValue.startsWith('=')) return;
+
+      const prevSpan = formulaPickedSpanRef.current;
+      const caretStart = Math.min(
+        currentValue.length,
+        Math.max(0, formulaCaretRef.current.start ?? currentValue.length),
+      );
+      const caretEnd = Math.min(
+        currentValue.length,
+        Math.max(caretStart, formulaCaretRef.current.end ?? caretStart),
+      );
+
+      // Extend active reference into a range while dragging or Shift+clicking
+      if ((mode === 'drag' || mode === 'shift') && prevSpan) {
+        const refText = formatRangeLabel({ start: prevSpan.anchor, end: addr });
+        const next =
+          currentValue.slice(0, prevSpan.start) +
+          refText +
+          currentValue.slice(prevSpan.end);
+        const nextEnd = prevSpan.start + refText.length;
+        formulaPickedSpanRef.current = {
+          start: prevSpan.start,
+          end: nextEnd,
+          anchor: prevSpan.anchor,
+        };
+        editValueRef.current = next;
+        setEditValue(next);
+        scheduleCaret(nextEnd, target);
+        return;
+      }
+
+      const refText = formatRangeLabel({ start: addr, end: addr });
+
+      // If user just clicked a cell and clicks another without typing an operator,
+      // replace the just-picked reference token in place (like Excel/Sheets).
+      if (
+        prevSpan &&
+        caretStart === prevSpan.end &&
+        caretEnd === prevSpan.end &&
+        prevSpan.end <= currentValue.length
+      ) {
+        const next =
+          currentValue.slice(0, prevSpan.start) +
+          refText +
+          currentValue.slice(prevSpan.end);
+        const nextEnd = prevSpan.start + refText.length;
+        formulaPickedSpanRef.current = {
+          start: prevSpan.start,
+          end: nextEnd,
+          anchor: addr,
+        };
+        editValueRef.current = next;
+        setEditValue(next);
+        scheduleCaret(nextEnd, target);
+        return;
+      }
+
+      // Otherwise check if cursor is right after an existing typed cell ref / range token
+      // (and not a function name like SUM) — if so, replace it; else insert at cursor.
+      const before = currentValue.slice(0, caretStart);
+      const trailingRefMatch = before.match(
+        /(?<![A-Za-z0-9_])(\$?[A-Za-z]{1,3}\$?\d{1,6}(?::\$?[A-Za-z]{1,3}\$?\d{1,6})?)$/,
+      );
+
+      let replaceStart = caretStart;
+      const replaceEnd = caretEnd;
+      if (trailingRefMatch && caretStart === caretEnd) {
+        const parts = trailingRefMatch[1].split(':');
+        if (parts.every((p) => parseCellRef(p) !== null)) {
+          replaceStart = caretStart - trailingRefMatch[1].length;
+        }
+      }
+
+      const next =
+        currentValue.slice(0, replaceStart) +
+        refText +
+        currentValue.slice(replaceEnd);
+      const nextEnd = replaceStart + refText.length;
+      formulaPickedSpanRef.current = {
+        start: replaceStart,
+        end: nextEnd,
+        anchor: addr,
+      };
+      editValueRef.current = next;
+      setEditValue(next);
+      scheduleCaret(nextEnd, target);
+    },
+    [scheduleCaret],
+  );
+
   const startEdit = useCallback(
     (addr: CellAddress, initialValue?: string) => {
       if (!activeSheet) return;
       const k = cellKey(addr.row, addr.col);
+      const nextVal = initialValue !== undefined ? initialValue : activeSheet.cells[k]?.raw ?? '';
+      clearFormulaPickState();
+      activeEditorRef.current = 'cell';
+      formulaCaretRef.current = { start: nextVal.length, end: nextVal.length };
       setSelection({ start: addr, end: addr });
       setEditingCell(addr);
-      setEditValue(initialValue !== undefined ? initialValue : activeSheet.cells[k]?.raw ?? '');
+      setEditValue(nextVal);
     },
-    [activeSheet],
+    [activeSheet, clearFormulaPickState],
   );
 
   const commitEdit = useCallback(
@@ -437,6 +582,7 @@ export default function App() {
         });
       }
       const { row, col } = editingCell;
+      clearFormulaPickState();
       setEditingCell(null);
       if (move !== 'stay') {
         const nextRow =
@@ -454,12 +600,13 @@ export default function App() {
         setSelection({ start: { row: nextRow, col: nextCol }, end: { row: nextRow, col: nextCol } });
       }
     },
-    [editingCell, activeSheet, editValue, updateActiveSheet],
+    [editingCell, activeSheet, editValue, updateActiveSheet, clearFormulaPickState],
   );
 
   const cancelEdit = useCallback(() => {
+    clearFormulaPickState();
     setEditingCell(null);
-  }, []);
+  }, [clearFormulaPickState]);
 
   // --- Formatting Actions ---
   const applyStyleToSelection = useCallback(
@@ -1024,17 +1171,42 @@ export default function App() {
   };
 
   const handleDeleteEntry = async (entry: WorkspaceEntry) => {
+    const isCurrentDocAffected =
+      doc !== null &&
+      (doc.path === entry.path || doc.path.startsWith(`${entry.path}/`));
+
+    // Block any queued or in-flight auto-save from recreating this file/folder
+    deletedPathsRef.current.add(entry.path);
+    if (isCurrentDocAffected && autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+
     try {
-      await deleteWorkspaceEntry(backend, localRoot, entry.path);
+      await deleteWorkspaceEntry(backend, localRoot, entry.path, entry.type);
+      if (isCurrentDocAffected) {
+        setDoc(null);
+        setEditingCell(null);
+        setHistory([]);
+        setFuture([]);
+      }
       const list = await refreshTree();
-      if (doc && (doc.path === entry.path || doc.path.startsWith(`${entry.path}/`))) {
+      if (isCurrentDocAffected) {
         const first = findFirstSpreadsheet(list);
-        if (first) await openFile(first.path);
-        else setDoc(null);
+        if (first) {
+          await openFile(first.path);
+        } else {
+          await clearLastOpenedPath();
+        }
       }
       showToast(`Deleted “${entry.name}”`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Delete failed', 'err');
+    } finally {
+      // Release guard after a short delay once any in-flight save promise settles
+      window.setTimeout(() => {
+        deletedPathsRef.current.delete(entry.path);
+      }, 1500);
     }
   };
 
@@ -1369,17 +1541,39 @@ export default function App() {
                 </button>
 
                 <input
+                  ref={formulaBarRef}
                   value={formulaBarValue}
                   onFocus={() => {
+                    activeEditorRef.current = 'bar';
                     if (!editingCell) {
-                      startEdit(selection.start);
+                      const k = cellKey(selection.start.row, selection.start.col);
+                      const raw = activeSheet.cells[k]?.raw ?? '';
+                      clearFormulaPickState();
+                      formulaCaretRef.current = { start: raw.length, end: raw.length };
+                      setEditingCell(selection.start);
+                      setEditValue(raw);
                     }
                   }}
                   onChange={(e) => {
+                    activeEditorRef.current = 'bar';
+                    clearFormulaPickState();
                     if (!editingCell) {
                       setEditingCell(selection.start);
                     }
                     setEditValue(e.target.value);
+                    formulaCaretRef.current = {
+                      start: e.target.selectionStart ?? e.target.value.length,
+                      end: e.target.selectionEnd ?? e.target.value.length,
+                    };
+                  }}
+                  onSelect={(e) => {
+                    const el = e.currentTarget;
+                    if (activeEditorRef.current === 'bar') {
+                      formulaCaretRef.current = {
+                        start: el.selectionStart ?? el.value.length,
+                        end: el.selectionEnd ?? el.value.length,
+                      };
+                    }
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
@@ -1437,9 +1631,28 @@ export default function App() {
                 selection={selection}
                 editingCell={editingCell}
                 editValue={editValue}
+                pendingCaret={pendingCaret}
                 onSelect={setSelection}
                 onStartEdit={startEdit}
-                onEditChange={setEditValue}
+                onEditChange={(val) => {
+                  clearFormulaPickState();
+                  setEditValue(val);
+                }}
+                onCellInputFocus={() => {
+                  activeEditorRef.current = 'cell';
+                }}
+                onCellCaretChange={(start, end) => {
+                  if (activeEditorRef.current === 'cell') {
+                    formulaCaretRef.current = { start, end };
+                  }
+                }}
+                onFormulaCellPointerDown={(addr, shiftKey) =>
+                  applyFormulaReference(addr, shiftKey ? 'shift' : 'down')
+                }
+                onFormulaCellPointerDrag={(addr) => applyFormulaReference(addr, 'drag')}
+                onFormulaCellPointerEnd={() => {
+                  // Keep picked span active so subsequent Shift+click or operator works naturally
+                }}
                 onCommitEdit={commitEdit}
                 onCancelEdit={cancelEdit}
                 onResizeCol={handleResizeCol}

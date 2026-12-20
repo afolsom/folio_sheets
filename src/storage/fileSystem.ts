@@ -29,6 +29,7 @@ const STORE_META = 'meta';
 
 const ROOT_HANDLE_KEY = 'local-root-dir';
 const LAST_OPENED_KEY = 'last-opened-file';
+const VFS_SEEDED_KEY = 'vfs-seeded';
 
 interface VfsRecord {
   path: string;
@@ -38,24 +39,32 @@ interface VfsRecord {
   lastModified: number;
 }
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+
 function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_HANDLES)) {
-        db.createObjectStore(STORE_HANDLES);
-      }
-      if (!db.objectStoreNames.contains(STORE_VFS)) {
-        db.createObjectStore(STORE_VFS, { keyPath: 'path' });
-      }
-      if (!db.objectStoreNames.contains(STORE_META)) {
-        db.createObjectStore(STORE_META);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_HANDLES)) {
+          db.createObjectStore(STORE_HANDLES);
+        }
+        if (!db.objectStoreNames.contains(STORE_VFS)) {
+          db.createObjectStore(STORE_VFS, { keyPath: 'path' });
+        }
+        if (!db.objectStoreNames.contains(STORE_META)) {
+          db.createObjectStore(STORE_META);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => {
+        dbPromise = null;
+        reject(req.error);
+      };
+    });
+  }
+  return dbPromise;
 }
 
 async function idbGet<T>(store: string, key: string): Promise<T | undefined> {
@@ -122,8 +131,7 @@ export function isSpreadsheetFile(name: string): boolean {
 export function normalizePath(p: string): string {
   return p
     .split('/')
-    .map((s) => s.trim())
-    .filter(Boolean)
+    .filter((s) => s.length > 0 && s !== '.')
     .join('/');
 }
 
@@ -215,6 +223,14 @@ export async function getLastOpenedPath(): Promise<{ backend: StorageBackend; pa
     return val || null;
   } catch {
     return null;
+  }
+}
+
+export async function clearLastOpenedPath(): Promise<void> {
+  try {
+    await idbDelete(STORE_META, LAST_OPENED_KEY);
+  } catch {
+    // Non-critical
   }
 }
 
@@ -312,8 +328,14 @@ export async function listLocalTree(
 // --- Browser Workspace (IndexedDB Virtual File System) ---
 
 async function seedBrowserWorkspaceIfEmpty(): Promise<void> {
+  const alreadySeeded = await idbGet<boolean>(STORE_META, VFS_SEEDED_KEY);
+  if (alreadySeeded) return;
+
   const existing = await idbGetAll<VfsRecord>(STORE_VFS);
-  if (existing.length > 0) return;
+  if (existing.length > 0) {
+    await idbPut<boolean>(STORE_META, true, VFS_SEEDED_KEY);
+    return;
+  }
 
   const now = Date.now();
   await idbPut<VfsRecord>(STORE_VFS, {
@@ -335,6 +357,7 @@ async function seedBrowserWorkspaceIfEmpty(): Promise<void> {
     size: SAMPLE_PROJECT_TRACKER_CSV.length,
     lastModified: now,
   });
+  await idbPut<boolean>(STORE_META, true, VFS_SEEDED_KEY);
 }
 
 function buildTreeFromVfs(records: VfsRecord[]): WorkspaceEntry[] {
@@ -507,19 +530,49 @@ export async function deleteWorkspaceEntry(
   backend: StorageBackend,
   localRoot: FileSystemDirectoryHandle | null,
   entryPath: string,
+  entryType?: 'file' | 'directory',
 ): Promise<void> {
   const clean = normalizePath(entryPath);
+  if (!clean) throw new Error('Invalid file path.');
+
   if (backend === 'local' && localRoot) {
+    const perm = await queryDirPermission(localRoot);
+    if (perm !== 'granted') {
+      const requested = await requestDirPermission(localRoot);
+      if (requested !== 'granted') {
+        throw new Error('Write permission is required to delete files from this folder.');
+      }
+    }
     const parent = await resolveDirHandle(localRoot, parentDirOf(clean));
-    await parent.removeEntry(baseNameOf(clean), { recursive: true });
+    const name = baseNameOf(clean);
+    if (entryType === 'directory') {
+      await parent.removeEntry(name, { recursive: true });
+    } else if (entryType === 'file') {
+      await parent.removeEntry(name);
+    } else {
+      await parent.removeEntry(name, { recursive: true });
+    }
     return;
   }
-  const all = await idbGetAll<VfsRecord>(STORE_VFS);
-  for (const r of all) {
-    if (r.path === clean || r.path.startsWith(`${clean}/`)) {
-      await idbDelete(STORE_VFS, r.path);
-    }
-  }
+
+  // Delete entry (and any nested children for directories) atomically in one IDB transaction
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_VFS, 'readwrite');
+    const os = tx.objectStore(STORE_VFS);
+    const req = os.getAllKeys();
+    req.onsuccess = () => {
+      const keys = (req.result as string[]) || [];
+      for (const key of keys) {
+        if (key === clean || key.startsWith(`${clean}/`)) {
+          os.delete(key);
+        }
+      }
+    };
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
 }
 
 export async function moveWorkspaceEntry(

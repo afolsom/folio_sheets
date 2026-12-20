@@ -7,6 +7,7 @@ import {
   formatDisplayValue,
   isErrorValue,
   normalizeRange,
+  parseCellRef,
 } from '../spreadsheet/formulaEngine';
 import type {
   CellAddress,
@@ -16,15 +17,65 @@ import type {
   SheetData,
 } from '../spreadsheet/types';
 
+const FORMULA_REF_COLORS = [
+  '#2563EB',
+  '#D97706',
+  '#7C3AED',
+  '#E11D48',
+  '#0284C7',
+  '#059669',
+];
+
+interface RefHighlight extends NormalizedRange {
+  color: string;
+}
+
+function parseFormulaRefHighlights(formula: string): RefHighlight[] {
+  if (!formula.startsWith('=')) return [];
+  const highlights: RefHighlight[] = [];
+  const seen = new Map<string, string>();
+  // Match string literals (to skip) OR single/range cell references (not followed by '(')
+  const re =
+    /("[^"]*")|(\$?[A-Za-z]{1,3}\$?\d{1,6})(?::(\$?[A-Za-z]{1,3}\$?\d{1,6}))?(?!\s*\()/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(formula)) !== null) {
+    if (match[1]) continue; // skip quoted string literals
+    const startRef = parseCellRef(match[2]);
+    if (!startRef) continue;
+    const endRef = match[3] ? parseCellRef(match[3]) : startRef;
+    if (!endRef) continue;
+    const token = match[0].toUpperCase();
+    let color = seen.get(token);
+    if (!color) {
+      color = FORMULA_REF_COLORS[seen.size % FORMULA_REF_COLORS.length];
+      seen.set(token, color);
+    }
+    highlights.push({
+      minRow: Math.min(startRef.row, endRef.row),
+      maxRow: Math.max(startRef.row, endRef.row),
+      minCol: Math.min(startRef.col, endRef.col),
+      maxCol: Math.max(startRef.col, endRef.col),
+      color,
+    });
+  }
+  return highlights;
+}
+
 interface SpreadsheetGridProps {
   sheet: SheetData;
   evaluated: Record<string, EvalValue>;
   selection: SelectionRange;
   editingCell: CellAddress | null;
   editValue: string;
+  pendingCaret: { pos: number; seq: number; target: 'cell' | 'bar' } | null;
   onSelect: (range: SelectionRange) => void;
   onStartEdit: (addr: CellAddress, initialValue?: string) => void;
   onEditChange: (value: string) => void;
+  onCellInputFocus: () => void;
+  onCellCaretChange: (start: number, end: number) => void;
+  onFormulaCellPointerDown: (addr: CellAddress, shiftKey: boolean) => void;
+  onFormulaCellPointerDrag: (addr: CellAddress) => void;
+  onFormulaCellPointerEnd: () => void;
   onCommitEdit: (move?: 'down' | 'up' | 'right' | 'left' | 'stay') => void;
   onCancelEdit: () => void;
   onResizeCol: (col: number, width: number) => void;
@@ -39,9 +90,15 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
   selection,
   editingCell,
   editValue,
+  pendingCaret,
   onSelect,
   onStartEdit,
   onEditChange,
+  onCellInputFocus,
+  onCellCaretChange,
+  onFormulaCellPointerDown,
+  onFormulaCellPointerDrag,
+  onFormulaCellPointerEnd,
   onCommitEdit,
   onCancelEdit,
   onResizeCol,
@@ -52,9 +109,16 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [draggingSelect, setDraggingSelect] = useState(false);
+  const [draggingFormulaRef, setDraggingFormulaRef] = useState(false);
   const [fillTarget, setFillTarget] = useState<NormalizedRange | null>(null);
   const [isDraggingFill, setIsDraggingFill] = useState(false);
   const resizingRef = useRef<{ col: number; startX: number; startW: number } | null>(null);
+
+  const isFormulaMode = editingCell !== null && editValue.startsWith('=');
+  const refHighlights = useMemo(
+    () => (isFormulaMode ? parseFormulaRefHighlights(editValue) : []),
+    [isFormulaMode, editValue],
+  );
 
   const norm = useMemo(() => normalizeRange(selection), [selection]);
   const cols = useMemo(() => Array.from({ length: sheet.colCount }, (_, i) => i), [sheet.colCount]);
@@ -65,8 +129,18 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
       inputRef.current.focus();
       const len = inputRef.current.value.length;
       inputRef.current.setSelectionRange(len, len);
+      onCellCaretChange(len, len);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingCell]);
+
+  // Restore focus and caret inside inline cell editor after clicking a formula reference
+  useEffect(() => {
+    if (pendingCaret && pendingCaret.target === 'cell' && inputRef.current) {
+      inputRef.current.focus();
+      inputRef.current.setSelectionRange(pendingCaret.pos, pendingCaret.pos);
+    }
+  }, [pendingCaret]);
 
   // Keep active cell scrolled into view when navigating via keyboard
   useEffect(() => {
@@ -82,6 +156,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
     const handlePointerUp = () => {
       if (isDraggingFill && fillTarget) {
         onFillRange(norm, fillTarget);
+      }
+      if (draggingFormulaRef) {
+        setDraggingFormulaRef(false);
+        onFormulaCellPointerEnd();
       }
       setDraggingSelect(false);
       setIsDraggingFill(false);
@@ -103,7 +181,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
       window.removeEventListener('mouseup', handlePointerUp);
       window.removeEventListener('mousemove', handlePointerMove);
     };
-  }, [isDraggingFill, fillTarget, norm, onFillRange, onResizeCol]);
+  }, [isDraggingFill, fillTarget, norm, draggingFormulaRef, onFillRange, onResizeCol, onFormulaCellPointerEnd]);
 
   const getColWidth = (col: number) => sheet.colWidths[col] ?? DEFAULT_COL_WIDTH;
   const getRowHeight = (row: number) => sheet.rowHeights[row] ?? DEFAULT_ROW_HEIGHT;
@@ -127,6 +205,17 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
     const isEditingThis = editingCell && editingCell.row === r && editingCell.col === c;
     if (isEditingThis) return;
 
+    // When editing a formula, clicking another cell inserts/updates its reference
+    // without blurring the formula input or leaving edit mode.
+    if (isFormulaMode) {
+      e.preventDefault();
+      onFormulaCellPointerDown({ row: r, col: c }, e.shiftKey);
+      if (!e.shiftKey) {
+        setDraggingFormulaRef(true);
+      }
+      return;
+    }
+
     if (editingCell) {
       onCommitEdit('stay');
     }
@@ -135,14 +224,15 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
       e.preventDefault();
       onSelect({ start: selection.start, end: { row: r, col: c } });
     } else {
-      // On touch/single click of already active single cell? Keep selection, double-click edits.
       onSelect({ start: { row: r, col: c }, end: { row: r, col: c } });
       setDraggingSelect(true);
     }
   };
 
   const handleCellMouseEnter = (r: number, c: number) => {
-    if (draggingSelect) {
+    if (draggingFormulaRef) {
+      onFormulaCellPointerDrag({ row: r, col: c });
+    } else if (draggingSelect) {
       onSelect({ start: selection.start, end: { row: r, col: c } });
     } else if (isDraggingFill) {
       // Snap fill extension strictly vertical or horizontal from source range
@@ -329,6 +419,18 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                   const selLeft = selected && c === norm.minCol;
                   const selRight = selected && c === norm.maxCol;
 
+                  // Highlight cells referenced inside the active formula
+                  const matchedRef =
+                    !isEditing && refHighlights.length > 0
+                      ? refHighlights.find(
+                          (h) =>
+                            r >= h.minRow &&
+                            r <= h.maxRow &&
+                            c >= h.minCol &&
+                            c <= h.maxCol,
+                        )
+                      : undefined;
+
                   const display = formatDisplayValue(val, style);
 
                   return (
@@ -337,19 +439,37 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                       data-cell={k}
                       onMouseDown={(e) => handleCellMouseDown(e, r, c)}
                       onMouseEnter={() => handleCellMouseEnter(r, c)}
-                      onDoubleClick={() => onStartEdit({ row: r, col: c })}
+                      onDoubleClick={() => {
+                        if (!isFormulaMode) onStartEdit({ row: r, col: c });
+                      }}
                       style={tdStyle}
                       className={`relative border-b border-r border-slate-200 px-2 py-0 text-[13px] leading-tight align-middle tabular-nums ${
                         isFrozenRow ? 'sticky z-[15]' : ''
                       } ${style?.wrap ? 'whitespace-normal break-words py-1' : 'whitespace-nowrap overflow-hidden text-ellipsis'} ${
                         isErr ? 'font-medium' : ''
-                      } ${inFill ? 'bg-emerald-50/70' : ''}`}
+                      } ${inFill ? 'bg-emerald-50/70' : ''} ${
+                        isFormulaMode && !isEditing ? 'cursor-crosshair' : ''
+                      }`}
                     >
                       {isEditing ? (
                         <input
                           ref={inputRef}
                           value={editValue}
-                          onChange={(e) => onEditChange(e.target.value)}
+                          onFocus={onCellInputFocus}
+                          onChange={(e) => {
+                            onEditChange(e.target.value);
+                            onCellCaretChange(
+                              e.target.selectionStart ?? e.target.value.length,
+                              e.target.selectionEnd ?? e.target.value.length,
+                            );
+                          }}
+                          onSelect={(e) => {
+                            const el = e.currentTarget;
+                            onCellCaretChange(
+                              el.selectionStart ?? el.value.length,
+                              el.selectionEnd ?? el.value.length,
+                            );
+                          }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
@@ -378,6 +498,24 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                           {selLeft && <span className="pointer-events-none absolute inset-y-0 left-0 w-[2px] bg-[#0D6E52] z-10" />}
                           {selRight && <span className="pointer-events-none absolute inset-y-0 right-0 w-[2px] bg-[#0D6E52] z-10" />}
                         </>
+                      )}
+
+                      {/* Formula Reference Highlight Overlay */}
+                      {matchedRef && (
+                        <span
+                          className="pointer-events-none absolute inset-0 z-[12]"
+                          style={{
+                            backgroundColor: `${matchedRef.color}14`,
+                            borderTop:
+                              r === matchedRef.minRow ? `2px dashed ${matchedRef.color}` : undefined,
+                            borderBottom:
+                              r === matchedRef.maxRow ? `2px dashed ${matchedRef.color}` : undefined,
+                            borderLeft:
+                              c === matchedRef.minCol ? `2px dashed ${matchedRef.color}` : undefined,
+                            borderRight:
+                              c === matchedRef.maxCol ? `2px dashed ${matchedRef.color}` : undefined,
+                          }}
+                        />
                       )}
 
                       {/* Range Fill Overlay Outline */}

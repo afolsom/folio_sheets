@@ -133,7 +133,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
       return (
         <div key={entry.path}>
           <div
-            draggable
+            draggable={!isMenuOpen}
             onDragStart={(e) => handleDragStart(e, entry.path)}
             onDragOver={(e) => {
               if (!isDir) return;
@@ -219,6 +219,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
               <div
                 ref={menuRef}
                 className="absolute right-2 top-full z-30 mt-0.5 w-44 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-xs text-slate-700"
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
               >
                 {isDir && (
