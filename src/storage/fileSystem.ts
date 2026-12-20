@@ -120,12 +120,24 @@ export function classifyFileKind(name: string): FileKind {
   }
   if (lower.endsWith('.csv')) return 'csv';
   if (lower.endsWith('.tsv')) return 'tsv';
+  if (
+    lower.endsWith('.db') ||
+    lower.endsWith('.sqlite') ||
+    lower.endsWith('.sqlite3') ||
+    lower.endsWith('.s3db')
+  ) {
+    return 'sqlite';
+  }
   return 'text';
 }
 
 export function isSpreadsheetFile(name: string): boolean {
   const kind = classifyFileKind(name);
   return kind === 'workbook' || kind === 'csv' || kind === 'tsv';
+}
+
+export function isSqliteFile(name: string): boolean {
+  return classifyFileKind(name) === 'sqlite';
 }
 
 export function normalizePath(p: string): string {
@@ -443,6 +455,23 @@ export async function readWorkspaceFile(
   const rec = await idbGet<VfsRecord>(STORE_VFS, clean);
   if (!rec || rec.type !== 'file') throw new Error(`File not found: ${clean}`);
   return rec.content ?? '';
+}
+
+export async function readWorkspaceFileBinary(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  filePath: string,
+): Promise<ArrayBuffer> {
+  const clean = normalizePath(filePath);
+  if (backend === 'local' && localRoot) {
+    const handle = await resolveFileHandle(localRoot, clean, false);
+    const file = await handle.getFile();
+    return file.arrayBuffer();
+  }
+  const rec = await idbGet<VfsRecord>(STORE_VFS, clean);
+  if (!rec || rec.type !== 'file') throw new Error(`File not found: ${clean}`);
+  const encoded = new TextEncoder().encode(rec.content ?? '');
+  return encoded.buffer;
 }
 
 export async function writeWorkspaceFile(

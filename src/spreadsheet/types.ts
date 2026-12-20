@@ -78,7 +78,7 @@ export type EvalValue = string | number | boolean | null | { error: string };
 
 export type StorageBackend = 'local' | 'browser';
 
-export type FileKind = 'workbook' | 'csv' | 'tsv' | 'text';
+export type FileKind = 'workbook' | 'csv' | 'tsv' | 'sqlite' | 'text';
 
 export interface WorkspaceEntry {
   name: string;

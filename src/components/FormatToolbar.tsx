@@ -5,6 +5,7 @@ import {
   ArrowDownZA,
   ArrowUpAZ,
   Bold,
+  Database,
   Download,
   Eraser,
   Grid,
@@ -48,6 +49,7 @@ interface FormatToolbarProps {
   onDeleteCol: () => void;
   onToggleFreeze: () => void;
   onOpenFind: () => void;
+  onOpenSqlite: () => void;
   onImportCsv: () => void;
   onExportCsv: () => void;
 }
@@ -103,6 +105,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onDeleteCol,
   onToggleFreeze,
   onOpenFind,
+  onOpenSqlite,
   onImportCsv,
   onExportCsv,
 }) => {
@@ -351,11 +354,20 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
 
       <div className="flex-1 min-w-2" />
 
-      {/* CSV Import / Export */}
+      {/* SQLite & CSV Import / Export */}
+      <button
+        type="button"
+        onClick={onOpenSqlite}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap cursor-pointer"
+        title="Connect SQLite database and run SQL queries"
+      >
+        <Database className="h-3.5 w-3.5" />
+        <span>SQLite</span>
+      </button>
       <button
         type="button"
         onClick={onImportCsv}
-        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap cursor-pointer"
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap cursor-pointer ml-1"
         title="Import CSV file"
       >
         <Upload className="h-3.5 w-3.5" />

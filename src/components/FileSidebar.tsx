@@ -1,6 +1,7 @@
 import {
   ChevronDown,
   ChevronRight,
+  Database,
   FilePlus,
   FileSpreadsheet,
   FileText,
@@ -17,7 +18,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import type { StorageBackend, WorkspaceEntry } from '../spreadsheet/types';
-import { isSpreadsheetFile, supportsLocalFolderAccess } from '../storage/fileSystem';
+import { isSpreadsheetFile, isSqliteFile, supportsLocalFolderAccess } from '../storage/fileSystem';
 
 interface FileSidebarProps {
   open: boolean;
@@ -126,7 +127,8 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
       const isDir = entry.type === 'directory';
       const isOpen = expanded.has(entry.path);
       const isActive = activeFilePath === entry.path;
-      const isSupported = isDir || isSpreadsheetFile(entry.name);
+      const isDb = !isDir && isSqliteFile(entry.name);
+      const isSupported = isDir || isSpreadsheetFile(entry.name) || isDb;
       const isMenuOpen = menuPath === entry.path;
       const isDropOver = dropTarget === entry.path;
 
@@ -189,7 +191,9 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
               ) : (
                 <>
                   <span className="w-3.5 shrink-0" />
-                  {entry.kind === 'workbook' ? (
+                  {isDb ? (
+                    <Database className="h-4 w-4 shrink-0 text-[#0D6E52]" />
+                  ) : entry.kind === 'workbook' ? (
                     <FileSpreadsheet className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#0D6E52]' : 'text-emerald-600'}`} />
                   ) : (
                     <FileText className={`h-4 w-4 shrink-0 ${isSupported ? 'text-slate-500' : 'text-slate-300'}`} />

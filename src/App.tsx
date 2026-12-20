@@ -1,6 +1,7 @@
 import {
   Check,
   ChevronRight,
+  Database,
   FolderOpen,
   FunctionSquare,
   Menu,
@@ -16,6 +17,7 @@ import { FileSidebar } from './components/FileSidebar';
 import { FormatToolbar } from './components/FormatToolbar';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
+import { SqliteExplorerModal } from './components/SqliteExplorerModal';
 import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
 import {
   FORMULA_CATALOG,
@@ -53,6 +55,10 @@ import type {
   WorkspaceEntry,
 } from './spreadsheet/types';
 import {
+  SqliteSession,
+  type SqliteTableInfo,
+} from './spreadsheet/sqliteClient';
+import {
   baseNameOf,
   classifyFileKind,
   clearLastOpenedPath,
@@ -69,6 +75,7 @@ import {
   pickLocalRootDirectory,
   queryDirPermission,
   readWorkspaceFile,
+  readWorkspaceFileBinary,
   requestDirPermission,
   saveLastOpenedPath,
   writeWorkspaceFile,
@@ -110,6 +117,15 @@ export default function App() {
   // Modals & Toast
   const [modal, setModal] = useState<ModalState>({ type: 'none' });
   const [toast, setToast] = useState<{ text: string; tone?: 'ok' | 'err' } | null>(null);
+
+  // SQLite Explorer state
+  const [sqliteOpen, setSqliteOpen] = useState(false);
+  const [sqliteSession, setSqliteSession] = useState<SqliteSession | null>(null);
+  const [sqliteTables, setSqliteTables] = useState<SqliteTableInfo[]>([]);
+  const [sqliteLoading, setSqliteLoading] = useState(false);
+  const [sqliteError, setSqliteError] = useState<string | null>(null);
+  const sqliteSessionRef = useRef<SqliteSession | null>(null);
+  sqliteSessionRef.current = sqliteSession;
 
   const csvInputRef = useRef<HTMLInputElement>(null);
   const fnMenuRef = useRef<HTMLDivElement>(null);
@@ -192,6 +208,52 @@ export default function App() {
     [backend, localRoot, showToast],
   );
 
+  // Clean up SQLite WASM instance on unmount
+  useEffect(() => {
+    return () => {
+      sqliteSessionRef.current?.close();
+    };
+  }, []);
+
+  const workspaceDbFiles = useMemo(() => findAllSqliteFiles(entries), [entries]);
+
+  const openSqliteFromBytes = useCallback(
+    async (bytes: ArrayBuffer, fileName: string, sourcePath: string | null) => {
+      setSqliteOpen(true);
+      setSqliteLoading(true);
+      setSqliteError(null);
+      try {
+        const nextSession = await SqliteSession.open(bytes, fileName, sourcePath);
+        const tables = nextSession.listTables();
+        sqliteSessionRef.current?.close();
+        setSqliteSession(nextSession);
+        setSqliteTables(tables);
+      } catch (err) {
+        setSqliteError(
+          err instanceof Error ? err.message : 'Could not open SQLite database file.',
+        );
+      } finally {
+        setSqliteLoading(false);
+      }
+    },
+    [],
+  );
+
+  const handlePickLocalDbFile = useCallback(
+    async (file: File) => {
+      const buf = await file.arrayBuffer();
+      await openSqliteFromBytes(buf, file.name, null);
+    },
+    [openSqliteFromBytes],
+  );
+
+  const handleDisconnectSqlite = useCallback(() => {
+    sqliteSessionRef.current?.close();
+    setSqliteSession(null);
+    setSqliteTables([]);
+    setSqliteError(null);
+  }, []);
+
   const openFile = useCallback(
     async (
       entryPath: string,
@@ -201,8 +263,13 @@ export default function App() {
       try {
         const name = baseNameOf(entryPath);
         const kind = classifyFileKind(name);
+        if (kind === 'sqlite') {
+          const bytes = await readWorkspaceFileBinary(useBackend, handle, entryPath);
+          await openSqliteFromBytes(bytes, name, entryPath);
+          return;
+        }
         if (kind === 'text') {
-          showToast('Only .lgrid.json, .csv, and .tsv files can be opened in the grid', 'err');
+          showToast('Only .lgrid.json, .csv, .tsv, and SQLite .db files can be opened', 'err');
           return;
         }
         const content = await readWorkspaceFile(useBackend, handle, entryPath);
@@ -228,7 +295,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : 'Could not open file', 'err');
       }
     },
-    [backend, localRoot, showToast],
+    [backend, localRoot, showToast, openSqliteFromBytes],
   );
 
   const isPathDeleted = useCallback((path: string) => {
@@ -1484,6 +1551,14 @@ export default function App() {
                 >
                   Import CSV
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setSqliteOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] cursor-pointer"
+                >
+                  <Database className="h-3.5 w-3.5" />
+                  Connect SQLite
+                </button>
               </div>
             </div>
           ) : (
@@ -1513,6 +1588,7 @@ export default function App() {
                   updateActiveSheet((s) => ({ ...s, frozenRows: s.frozenRows > 0 ? 0 : 1 }))
                 }
                 onOpenFind={() => setModal({ type: 'find-replace' })}
+                onOpenSqlite={() => setSqliteOpen(true)}
                 onImportCsv={() => csvInputRef.current?.click()}
                 onExportCsv={() => setModal({ type: 'export-csv' })}
               />
@@ -1787,6 +1863,87 @@ export default function App() {
         }
       />
 
+      {/* SQLite Explorer Modal */}
+      <SqliteExplorerModal
+        open={sqliteOpen}
+        session={sqliteSession}
+        tables={sqliteTables}
+        workspaceDbFiles={workspaceDbFiles}
+        hasActiveSheet={!!activeSheet}
+        loading={sqliteLoading}
+        errorMessage={sqliteError}
+        onClose={() => setSqliteOpen(false)}
+        onPickLocalDbFile={(file) => void handlePickLocalDbFile(file)}
+        onOpenWorkspaceDb={(entry) => void openFile(entry.path)}
+        onDisconnect={handleDisconnectSqlite}
+        onInsertResult={(result, tabName, mode) => {
+          const allRows = [result.columns, ...result.rows];
+          const built = rowsToSheet(allRows, tabName);
+
+          // Style header row cleanly and auto-size columns from content
+          const colWidths: Record<number, number> = {};
+          result.columns.forEach((col, c) => {
+            const key = cellKey(0, c);
+            built.cells[key] = {
+              raw: col,
+              style: {
+                bold: true,
+                bg: '#ECFDF5',
+                color: '#065F46',
+                borders: { bottom: '#0D6E52' },
+              },
+            };
+            let maxLen = col.length;
+            const sampleLimit = Math.min(result.rows.length, 40);
+            for (let r = 0; r < sampleLimit; r++) {
+              maxLen = Math.max(maxLen, (result.rows[r][c] || '').length);
+            }
+            colWidths[c] = Math.min(260, Math.max(100, Math.round(maxLen * 8 + 24)));
+          });
+          built.colWidths = colWidths;
+          built.frozenRows = 1;
+
+          if (!doc) {
+            void (async () => {
+              const wb = createEmptyWorkbook(tabName);
+              wb.sheets = [built];
+              wb.activeSheetId = built.id;
+              const targetPath = await createWorkspaceSpreadsheet(
+                backend,
+                localRoot,
+                '',
+                tabName,
+                'workbook',
+              );
+              await writeWorkspaceFile(
+                backend,
+                localRoot,
+                targetPath,
+                JSON.stringify(wb, null, 2),
+              );
+              await refreshTree();
+              await openFile(targetPath);
+              showToast(`Inserted ${result.rowCount} rows into “${tabName}”`);
+            })();
+            return;
+          }
+
+          if (mode === 'new-sheet') {
+            updateWorkbook((wb) => ({
+              ...wb,
+              sheets: [...wb.sheets, built],
+              activeSheetId: built.id,
+            }));
+            setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+            showToast(`Added tab “${tabName}” (${result.rowCount} rows)`);
+          } else {
+            updateActiveSheet((cur) => ({ ...built, id: cur.id, name: cur.name }));
+            setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+            showToast(`Inserted ${result.rowCount} rows into “${activeSheet?.name || tabName}”`);
+          }
+        }}
+      />
+
       {/* Offline Banner */}
       <OfflineIndicator />
 
@@ -1825,4 +1982,16 @@ function findFirstSpreadsheet(items: WorkspaceEntry[]): WorkspaceEntry | null {
     }
   }
   return null;
+}
+
+function findAllSqliteFiles(items: WorkspaceEntry[]): WorkspaceEntry[] {
+  const out: WorkspaceEntry[] = [];
+  for (const item of items) {
+    if (item.type === 'file' && item.kind === 'sqlite') {
+      out.push(item);
+    } else if (item.type === 'directory' && item.children) {
+      out.push(...findAllSqliteFiles(item.children));
+    }
+  }
+  return out;
 }
