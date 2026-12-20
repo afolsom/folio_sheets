@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Save,
   Scissors,
+  Share2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,10 +24,20 @@ import { FileSidebar } from './components/FileSidebar';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { ShareModal } from './components/ShareModal';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
 import { SqliteExplorerModal } from './components/SqliteExplorerModal';
 import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
 import { type FormulaDoc, analyzeFormulaAtCaret } from './spreadsheet/formulaDocs';
+import {
+  type ParsedShareTarget,
+  buildWorkspaceShareUrl,
+  clearShareUrlFromAddressBar,
+  findSheetByName,
+  makeUniqueCopyName,
+  parseIncomingShareUrl,
+  parseShareRange,
+} from './spreadsheet/shareLink';
 import {
   FORMULA_CATALOG,
   buildCellData,
@@ -88,10 +99,19 @@ import {
   readWorkspaceFileBinary,
   requestDirPermission,
   saveLastOpenedPath,
+  supportsLocalFolderAccess,
   writeWorkspaceFile,
 } from './storage/fileSystem';
 
 const MAX_HISTORY = 60;
+
+interface LaunchParamsLike {
+  targetURL?: string;
+}
+
+interface LaunchQueueLike {
+  setConsumer: (consumer: (params: LaunchParamsLike) => void) => void;
+}
 
 export default function App() {
   // Workspace / Storage state
@@ -126,6 +146,9 @@ export default function App() {
 
   // Modals & Toast
   const [modal, setModal] = useState<ModalState>({ type: 'none' });
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [confirmDiscardPreview, setConfirmDiscardPreview] = useState(false);
+  const [missingLinkPath, setMissingLinkPath] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone?: 'ok' | 'err' } | null>(null);
 
   // SQLite Explorer state
@@ -141,6 +164,10 @@ export default function App() {
   const csvInputRef = useRef<HTMLInputElement>(null);
   const sqlRefreshInputRef = useRef<HTMLInputElement>(null);
   const pendingSqlRefreshRef = useRef<{ sheetId: string; source: SheetSqlSource } | null>(null);
+  const pendingLinkTargetRef = useRef<Extract<ParsedShareTarget, { kind: 'workspace' }> | null>(
+    null,
+  );
+  const queuedLaunchUrlRef = useRef<string | null>(null);
   const fnMenuRef = useRef<HTMLDivElement>(null);
   const formulaBarRef = useRef<HTMLInputElement>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -287,6 +314,7 @@ export default function App() {
       entryPath: string,
       useBackend: StorageBackend = backend,
       handle: FileSystemDirectoryHandle | null = localRoot,
+      deepLink?: { sheet?: string; range?: string },
     ) => {
       try {
         const name = baseNameOf(entryPath);
@@ -304,6 +332,20 @@ export default function App() {
         const sheetName = name.replace(/\.(lgrid\.json|sheet\.json|lgrid|csv|tsv)$/i, '') || 'Sheet 1';
         const workbook = parseWorkbookContent(content, kind, sheetName);
 
+        const matchedSheet = findSheetByName(workbook.sheets, deepLink?.sheet);
+        if (matchedSheet) {
+          workbook.activeSheetId = matchedSheet.id;
+        }
+        const activeTargetSheet =
+          workbook.sheets.find((s) => s.id === workbook.activeSheetId) ?? workbook.sheets[0];
+        const nextSelection =
+          (activeTargetSheet &&
+            parseShareRange(
+              deepLink?.range,
+              activeTargetSheet.rowCount,
+              activeTargetSheet.colCount,
+            )) || { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } };
+
         setDoc({
           path: entryPath,
           name,
@@ -316,7 +358,9 @@ export default function App() {
         setHistory([]);
         setFuture([]);
         setEditingCell(null);
-        setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+        setConfirmDiscardPreview(false);
+        setMissingLinkPath(null);
+        setSelection(nextSelection);
         setSaveState('saved');
         await saveLastOpenedPath(useBackend, entryPath);
       } catch (err) {
@@ -326,6 +370,107 @@ export default function App() {
     [backend, localRoot, showToast, openSqliteFromBytes],
   );
 
+  const openSnapshotPreview = useCallback(
+    (target: Extract<ParsedShareTarget, { kind: 'snapshot' }>, useBackend: StorageBackend) => {
+      const workbook: WorkbookData = {
+        ...target.workbook,
+        sheets: target.workbook.sheets.map((s) => ({ ...s })),
+      };
+      const matchedSheet = findSheetByName(workbook.sheets, target.sheet);
+      if (matchedSheet) {
+        workbook.activeSheetId = matchedSheet.id;
+      }
+      const activeTargetSheet =
+        workbook.sheets.find((s) => s.id === workbook.activeSheetId) ?? workbook.sheets[0];
+      const nextSelection =
+        (activeTargetSheet &&
+          parseShareRange(
+            target.range,
+            activeTargetSheet.rowCount,
+            activeTargetSheet.colCount,
+          )) || { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } };
+
+      setDoc({
+        path: `__preview__/${target.name}`,
+        name: target.name,
+        backend: useBackend,
+        fileType: target.fileType,
+        workbook,
+        isDirty: false,
+        isPreview: true,
+      });
+      setHistory([]);
+      setFuture([]);
+      setEditingCell(null);
+      setConfirmDiscardPreview(false);
+      setMissingLinkPath(null);
+      setSelection(nextSelection);
+      setSaveState('saved');
+      clearShareUrlFromAddressBar();
+      showToast(`Opened shared preview “${target.name}”`);
+    },
+    [showToast],
+  );
+
+  const applyShareTarget = useCallback(
+    async (
+      target: ParsedShareTarget,
+      useBackend: StorageBackend,
+      handle: FileSystemDirectoryHandle | null,
+      entryList: WorkspaceEntry[],
+      hasPendingReconnect: boolean,
+    ): Promise<boolean> => {
+      if (target.kind === 'snapshot') {
+        openSnapshotPreview(target, useBackend);
+        return true;
+      }
+
+      const found = findEntryByPath(entryList, target.path);
+      if (found && found.type === 'file') {
+        pendingLinkTargetRef.current = null;
+        await openFile(found.path, useBackend, handle, {
+          sheet: target.sheet,
+          range: target.range,
+        });
+        clearShareUrlFromAddressBar();
+        return true;
+      }
+
+      if (hasPendingReconnect) {
+        pendingLinkTargetRef.current = target;
+        clearShareUrlFromAddressBar();
+        showToast(`Reconnect your local folder to open “${baseNameOf(target.path)}”`);
+        return false;
+      }
+
+      pendingLinkTargetRef.current = null;
+      setMissingLinkPath(target.path);
+      clearShareUrlFromAddressBar();
+      return false;
+    },
+    [openFile, openSnapshotPreview, showToast],
+  );
+
+  const handleIncomingShareUrl = useCallback(
+    async (rawUrl: string) => {
+      try {
+        const target = await parseIncomingShareUrl(rawUrl);
+        if (!target) return;
+        await applyShareTarget(target, backend, localRoot, entries, Boolean(pendingHandle));
+      } catch (err) {
+        clearShareUrlFromAddressBar();
+        showToast(
+          err instanceof Error ? err.message : 'Could not open share link.',
+          'err',
+        );
+      }
+    },
+    [applyShareTarget, backend, localRoot, entries, pendingHandle, showToast],
+  );
+
+  const handleIncomingShareUrlRef = useRef(handleIncomingShareUrl);
+  handleIncomingShareUrlRef.current = handleIncomingShareUrl;
+
   const isPathDeleted = useCallback((path: string) => {
     for (const del of deletedPathsRef.current) {
       if (path === del || path.startsWith(`${del}/`)) return true;
@@ -333,10 +478,70 @@ export default function App() {
     return false;
   }, []);
 
+  const handleSavePreviewCopy = useCallback(async () => {
+    if (!doc || !doc.isPreview) return;
+    try {
+      const rootNames = entries.filter((e) => e.type === 'file').map((e) => e.name);
+      const uniqueName = makeUniqueCopyName(doc.name, rootNames);
+      const content = serializeWorkbookContent(doc.workbook, doc.fileType);
+      await writeWorkspaceFile(
+        backend,
+        backend === 'local' ? localRoot : null,
+        uniqueName,
+        content,
+      );
+      await refreshTree(backend, localRoot);
+      const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setDoc({
+        path: uniqueName,
+        name: uniqueName,
+        backend,
+        fileType: doc.fileType,
+        workbook: doc.workbook,
+        isDirty: false,
+        lastSavedAt: stamp,
+      });
+      setConfirmDiscardPreview(false);
+      setSaveState('saved');
+      await saveLastOpenedPath(backend, uniqueName);
+      clearShareUrlFromAddressBar();
+      showToast(`Saved copy as “${uniqueName}”`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save copy', 'err');
+    }
+  }, [doc, entries, backend, localRoot, refreshTree, showToast]);
+
+  const handleClosePreview = useCallback(async () => {
+    if (!doc?.isPreview) return;
+    setConfirmDiscardPreview(false);
+    setEditingCell(null);
+    setHistory([]);
+    setFuture([]);
+    clearShareUrlFromAddressBar();
+
+    const last = await getLastOpenedPath();
+    if (last && last.backend === backend && findEntryByPath(entries, last.path)) {
+      await openFile(last.path, backend, localRoot);
+      return;
+    }
+    const first = findFirstSpreadsheet(entries);
+    if (first) {
+      await openFile(first.path, backend, localRoot);
+      return;
+    }
+    setDoc(null);
+  }, [doc?.isPreview, backend, localRoot, entries, openFile]);
+
   const saveDocument = useCallback(
     async (targetDoc?: OpenDocument) => {
       const d = targetDoc || doc;
       if (!d || isPathDeleted(d.path)) return;
+      if (d.isPreview) {
+        if (!targetDoc) {
+          await handleSavePreviewCopy();
+        }
+        return;
+      }
       try {
         setSaveState('saving');
         const content = serializeWorkbookContent(d.workbook, d.fileType);
@@ -359,12 +564,12 @@ export default function App() {
         showToast(err instanceof Error ? err.message : 'Failed to save file', 'err');
       }
     },
-    [doc, localRoot, showToast, isPathDeleted],
+    [doc, localRoot, showToast, isPathDeleted, handleSavePreviewCopy],
   );
 
-  // Auto-save debounced whenever doc changes
+  // Auto-save debounced whenever doc changes (skipped in preview mode)
   useEffect(() => {
-    if (!doc || !doc.isDirty) return;
+    if (!doc || !doc.isDirty || doc.isPreview) return;
     if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = window.setTimeout(() => {
       void saveDocument(doc);
@@ -374,11 +579,49 @@ export default function App() {
     };
   }, [doc, saveDocument]);
 
-  // --- Boot: Restore Saved Local Folder or Browser Workspace ---
+  // --- PWA launchQueue listener for installed desktop/mobile app link launches ---
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const w = window as unknown as { launchQueue?: LaunchQueueLike };
+    if (!w.launchQueue?.setConsumer) return;
+    w.launchQueue.setConsumer((launchParams) => {
+      const targetURL = launchParams?.targetURL;
+      if (!targetURL) return;
+      if (isInitializing) {
+        queuedLaunchUrlRef.current = targetURL;
+      } else {
+        void handleIncomingShareUrlRef.current(targetURL);
+      }
+    });
+  }, [isInitializing]);
+
+  // Process any launchQueue URL that arrived while workspace was still initializing
+  useEffect(() => {
+    if (isInitializing) return;
+    const queued = queuedLaunchUrlRef.current;
+    if (!queued) return;
+    queuedLaunchUrlRef.current = null;
+    void handleIncomingShareUrlRef.current(queued);
+  }, [isInitializing]);
+
+  // --- Boot: Restore Saved Local Folder or Browser Workspace + Handle Share Links ---
   useEffect(() => {
     let active = true;
     const init = async () => {
       try {
+        let initialTarget: ParsedShareTarget | null = null;
+        try {
+          initialTarget = await parseIncomingShareUrl(window.location.href);
+        } catch (err) {
+          clearShareUrlFromAddressBar();
+          if (active) {
+            showToast(
+              err instanceof Error ? err.message : 'Could not open share link.',
+              'err',
+            );
+          }
+        }
+
         const savedHandle = await getSavedRootHandle();
         const lastOpened = await getLastOpenedPath();
 
@@ -388,6 +631,16 @@ export default function App() {
             setLocalRoot(savedHandle);
             setBackend('local');
             const list = await refreshTree('local', savedHandle);
+            if (initialTarget) {
+              const handled = await applyShareTarget(
+                initialTarget,
+                'local',
+                savedHandle,
+                list,
+                false,
+              );
+              if (handled) return;
+            }
             if (lastOpened && lastOpened.backend === 'local') {
               try {
                 await openFile(lastOpened.path, 'local', savedHandle);
@@ -408,6 +661,17 @@ export default function App() {
         // Fall back to Browser Workspace
         if (!active) return;
         const list = await refreshTree('browser', null);
+        if (initialTarget) {
+          const hasPending = Boolean(savedHandle);
+          const handled = await applyShareTarget(
+            initialTarget,
+            'browser',
+            null,
+            list,
+            hasPending,
+          );
+          if (handled) return;
+        }
         if (lastOpened && lastOpened.backend === 'browser') {
           try {
             await openFile(lastOpened.path, 'browser', null);
@@ -439,6 +703,21 @@ export default function App() {
       setPendingHandle(null);
       setBackend('local');
       const list = await refreshTree('local', handle);
+      const pendingPath = pendingLinkTargetRef.current?.path ?? missingLinkPath;
+      if (pendingPath) {
+        const target = pendingLinkTargetRef.current ?? { kind: 'workspace' as const, path: pendingPath };
+        const found = findEntryByPath(list, target.path);
+        if (found && found.type === 'file') {
+          pendingLinkTargetRef.current = null;
+          setMissingLinkPath(null);
+          await openFile(found.path, 'local', handle, {
+            sheet: target.sheet,
+            range: target.range,
+          });
+          showToast(`Connected to “${handle.name}” and opened ${found.name}`);
+          return;
+        }
+      }
       const first = findFirstSpreadsheet(list);
       if (first) {
         await openFile(first.path, 'local', handle);
@@ -460,6 +739,20 @@ export default function App() {
       setPendingHandle(null);
       setBackend('local');
       const list = await refreshTree('local', pendingHandle);
+      const pendingTarget = pendingLinkTargetRef.current;
+      if (pendingTarget) {
+        pendingLinkTargetRef.current = null;
+        const found = findEntryByPath(list, pendingTarget.path);
+        if (found && found.type === 'file') {
+          await openFile(found.path, 'local', pendingHandle, {
+            sheet: pendingTarget.sheet,
+            range: pendingTarget.range,
+          });
+          showToast(`Reconnected “${pendingHandle.name}” and opened ${found.name}`);
+          return;
+        }
+        setMissingLinkPath(pendingTarget.path);
+      }
       const last = await getLastOpenedPath();
       if (last && last.backend === 'local') {
         await openFile(last.path, 'local', pendingHandle);
@@ -477,12 +770,29 @@ export default function App() {
     await clearSavedRootHandle();
     setLocalRoot(null);
     setPendingHandle(null);
+    pendingLinkTargetRef.current = null;
     setBackend('browser');
     const list = await refreshTree('browser', null);
     const first = findFirstSpreadsheet(list);
     if (first) await openFile(first.path, 'browser', null);
     showToast('Switched to Browser Workspace');
   };
+
+  const handleCopyWorkspaceLink = useCallback(
+    async (entry: WorkspaceEntry) => {
+      const built = buildWorkspaceShareUrl({
+        path: entry.path,
+        format: 'https',
+      });
+      try {
+        await navigator.clipboard.writeText(built.url);
+        showToast(`Copied link to “${entry.name}”`);
+      } catch {
+        showToast('Could not copy link to clipboard', 'err');
+      }
+    },
+    [showToast],
+  );
 
   // --- Immutable Workbook Update with History ---
   const updateWorkbook = useCallback(
@@ -1750,6 +2060,18 @@ export default function App() {
           {doc && (
             <button
               type="button"
+              onClick={() => setShareModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
+              title="Create share link"
+              aria-label="Share"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Share</span>
+            </button>
+          )}
+          {doc && !doc.isPreview && (
+            <button
+              type="button"
               onClick={() => void saveDocument()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-50 whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
               title="Save now (Ctrl+S)"
@@ -1774,7 +2096,7 @@ export default function App() {
           backend={backend}
           rootName={localRoot?.name || 'Local Folder'}
           entries={entries}
-          activeFilePath={doc?.path ?? null}
+          activeFilePath={doc?.isPreview ? null : doc?.path ?? null}
           pendingReconnectName={pendingHandle?.name ?? null}
           onReconnect={() => void handleReconnectFolder()}
           onConnectLocalFolder={() => void handleConnectLocalFolder()}
@@ -1786,11 +2108,39 @@ export default function App() {
           onRequestMove={(entry) => setModal({ type: 'move', entry })}
           onRequestRename={(entry) => setModal({ type: 'rename', entry })}
           onRequestDelete={(entry) => setModal({ type: 'delete', entry })}
+          onCopyLink={(entry) => void handleCopyWorkspaceLink(entry)}
           onDragMove={(src, dest) => void handleDragMove(src, dest)}
         />
 
         {/* Spreadsheet Viewport */}
         <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-white">
+          {missingLinkPath && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 shrink-0">
+              <div className="min-w-0 flex-1">
+                <span>Could not find linked file: </span>
+                <span className="font-mono font-medium break-all">{missingLinkPath}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {supportsLocalFolderAccess() && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectLocalFolder()}
+                    className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
+                  >
+                    Connect folder
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMissingLinkPath(null)}
+                  className="rounded-md p-1 text-amber-700 hover:bg-amber-100 cursor-pointer"
+                  aria-label="Dismiss missing file notice"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {isInitializing ? (
             <div className="flex flex-1 items-center justify-center text-sm text-slate-400">
               Loading workspace…
@@ -1862,6 +2212,64 @@ export default function App() {
                 onImportCsv={() => csvInputRef.current?.click()}
                 onExportCsv={() => setModal({ type: 'export-csv' })}
               />
+
+              {/* Shared Snapshot Preview Banner */}
+              {doc.isPreview && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46] shrink-0">
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <span className="font-semibold shrink-0">Viewing shared snapshot</span>
+                    <span aria-hidden="true" className="text-emerald-400">·</span>
+                    <span className="truncate font-mono">{doc.name}</span>
+                    {doc.isDirty && (
+                      <>
+                        <span aria-hidden="true" className="text-emerald-400">·</span>
+                        <span className="shrink-0 text-emerald-700">Edited</span>
+                      </>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {confirmDiscardPreview ? (
+                      <>
+                        <span className="text-[11px] font-medium text-red-700">Discard edits?</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleClosePreview()}
+                          className="rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap cursor-pointer"
+                        >
+                          Discard
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDiscardPreview(false)}
+                          className="rounded-md px-2 py-1 text-xs font-medium text-[#065F46] hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                        >
+                          Keep
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleSavePreviewCopy()}
+                          className="rounded-md bg-[#0D6E52] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0A5842] whitespace-nowrap cursor-pointer"
+                        >
+                          Save a Copy
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (doc.isDirty) setConfirmDiscardPreview(true);
+                            else void handleClosePreview();
+                          }}
+                          className="rounded-md border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-medium text-[#065F46] hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                        >
+                          Close preview
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Formula Bar */}
               <div className="relative flex h-11 sm:h-9 shrink-0 items-center border-b border-slate-200 bg-white">
@@ -2510,6 +2918,16 @@ export default function App() {
         }}
       />
 
+      {/* Share Link Modal */}
+      <ShareModal
+        open={shareModalOpen}
+        doc={doc}
+        selection={selection}
+        onClose={() => setShareModalOpen(false)}
+        onToast={showToast}
+        onOpenExportCsv={() => setModal({ type: 'export-csv' })}
+      />
+
       {/* Offline Banner */}
       <OfflineIndicator />
 
@@ -2569,6 +2987,18 @@ function buildSheetFromQueryResult(
     built.sqlSource = sqlSource;
   }
   return built;
+}
+
+function findEntryByPath(items: WorkspaceEntry[], targetPath: string): WorkspaceEntry | null {
+  const normalized = targetPath.replace(/^\/+/, '');
+  for (const item of items) {
+    if (item.path === normalized) return item;
+    if (item.type === 'directory' && item.children) {
+      const nested = findEntryByPath(item.children, normalized);
+      if (nested) return nested;
+    }
+  }
+  return null;
 }
 
 function findFirstSpreadsheet(items: WorkspaceEntry[]): WorkspaceEntry | null {

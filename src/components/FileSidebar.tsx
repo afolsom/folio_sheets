@@ -10,6 +10,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Link2,
   MoreHorizontal,
   Pencil,
   RefreshCw,
@@ -38,6 +39,7 @@ interface FileSidebarProps {
   onRequestMove: (entry: WorkspaceEntry) => void;
   onRequestRename: (entry: WorkspaceEntry) => void;
   onRequestDelete: (entry: WorkspaceEntry) => void;
+  onCopyLink: (entry: WorkspaceEntry) => void;
   onDragMove: (srcPath: string, destDir: string) => void;
 }
 
@@ -59,6 +61,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   onRequestMove,
   onRequestRename,
   onRequestDelete,
+  onCopyLink,
   onDragMove,
 }) => {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['Templates']));
@@ -254,6 +257,19 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                     </button>
                     <div className="my-1 border-t border-slate-100" />
                   </>
+                )}
+                {!isDir && isSpreadsheetFile(entry.name) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuPath(null);
+                      onCopyLink(entry);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <Link2 className="h-3.5 w-3.5 text-slate-500" />
+                    Copy link
+                  </button>
                 )}
                 <button
                   type="button"

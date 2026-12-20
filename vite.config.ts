@@ -34,6 +34,16 @@ export default defineConfig(() => {
           display: 'standalone',
           start_url: './',
           scope: './',
+          launch_handler: {
+            client_mode: 'focus-existing',
+          },
+          handle_links: 'preferred',
+          protocol_handlers: [
+            {
+              protocol: 'web+foliosheets',
+              url: './?protocol=%s',
+            },
+          ],
           icons: [
             {
               src: './pwa-192x192.png',

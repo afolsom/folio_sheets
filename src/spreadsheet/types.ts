@@ -124,4 +124,5 @@ export interface OpenDocument {
   workbook: WorkbookData;
   isDirty: boolean;
   lastSavedAt?: string;
+  isPreview?: boolean;
 }
