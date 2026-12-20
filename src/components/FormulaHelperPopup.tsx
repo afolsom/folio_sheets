@@ -36,12 +36,15 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
 
   return (
     <div
-      className="absolute left-2 sm:left-20 right-2 sm:right-auto top-9 z-40 sm:w-[460px] max-w-[calc(100vw-16px)] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl"
+      className="absolute left-2 sm:left-20 right-2 sm:right-auto top-11 sm:top-9 z-40 sm:w-[460px] max-w-[calc(100vw-16px)] max-h-[45vh] sm:max-h-[420px] overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-xl"
       role="dialog"
       aria-label="Formula helper"
       onMouseDown={(e) => {
         // Keep focus inside the active formula bar or cell editor
         e.preventDefault();
+      }}
+      onTouchStart={(e) => {
+        e.stopPropagation();
       }}
     >
       {/* Active Function Parameter Guide */}
@@ -80,11 +83,11 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
+              className="shrink-0 inline-flex h-8 w-8 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
               title="Close formula helper"
               aria-label="Close formula helper"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             </button>
           </div>
 
@@ -150,11 +153,11 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
+                className="inline-flex h-8 w-8 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
                 title="Close formula helper"
                 aria-label="Close formula helper"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               </button>
             </div>
           )}

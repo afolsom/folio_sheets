@@ -1,6 +1,9 @@
 import {
+  ArrowDownToLine,
   Check,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
   Database,
   FolderOpen,
   FunctionSquare,
@@ -11,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Scissors,
   Trash2,
   X,
 } from 'lucide-react';
@@ -202,14 +206,18 @@ export default function App() {
   }, [selection]);
 
   useEffect(() => {
-    const closeFn = (e: MouseEvent) => {
+    const closeFn = (e: MouseEvent | TouchEvent) => {
       if (fnMenuRef.current && !fnMenuRef.current.contains(e.target as Node)) {
         setShowFnMenu(false);
       }
     };
     if (showFnMenu) {
       document.addEventListener('mousedown', closeFn);
-      return () => document.removeEventListener('mousedown', closeFn);
+      document.addEventListener('touchstart', closeFn);
+      return () => {
+        document.removeEventListener('mousedown', closeFn);
+        document.removeEventListener('touchstart', closeFn);
+      };
     }
   }, [showFnMenu]);
 
@@ -979,6 +987,8 @@ export default function App() {
     });
   }, [activeSheet, selection, updateActiveSheet]);
 
+  const internalClipboardRef = useRef<string | null>(null);
+
   const copySelectionToClipboard = useCallback(
     async (isCut = false) => {
       if (!activeSheet) return;
@@ -991,15 +1001,83 @@ export default function App() {
         }
         lines.push(vals.join('\t'));
       }
+      const text = lines.join('\n');
+      internalClipboardRef.current = text;
       try {
-        await navigator.clipboard.writeText(lines.join('\n'));
-        if (isCut) clearSelectedCells();
-        else showToast('Copied to clipboard');
+        await navigator.clipboard.writeText(text);
       } catch {
-        // Fallback silently
+        // Internal clipboard still holds the copied/cut content
+      }
+      if (isCut) {
+        clearSelectedCells();
+        showToast('Cut to clipboard');
+      } else {
+        showToast('Copied to clipboard');
       }
     },
     [activeSheet, selection, clearSelectedCells, showToast],
+  );
+
+  const pasteTextAtSelection = useCallback(
+    (text: string) => {
+      if (!activeSheet || !text) return;
+      const rows = parseDelimited(text, text.includes('\t') ? '\t' : ',');
+      const startR = selection.start.row;
+      const startC = selection.start.col;
+      updateActiveSheet((sheet) => {
+        const cells = { ...sheet.cells };
+        rows.forEach((rVals, ri) => {
+          rVals.forEach((val, ci) => {
+            const k = cellKey(startR + ri, startC + ci);
+            cells[k] = val === '' ? { raw: '' } : { raw: val, ...(cells[k]?.style ? { style: cells[k].style } : {}) };
+          });
+        });
+        return {
+          ...sheet,
+          rowCount: Math.max(sheet.rowCount, startR + rows.length + 5),
+          colCount: Math.max(sheet.colCount, startC + (rows[0]?.length || 1) + 2),
+          cells,
+        };
+      });
+    },
+    [activeSheet, selection.start.row, selection.start.col, updateActiveSheet],
+  );
+
+  const pasteFromClipboard = useCallback(async () => {
+    if (!activeSheet) return;
+    let text = '';
+    try {
+      if (navigator.clipboard?.readText) {
+        text = await navigator.clipboard.readText();
+      }
+    } catch {
+      // Fall back to internal clipboard when browser blocks clipboard read
+    }
+    if (!text && internalClipboardRef.current) {
+      text = internalClipboardRef.current;
+    }
+    if (!text) {
+      showToast('Clipboard is empty');
+      return;
+    }
+    pasteTextAtSelection(text);
+    showToast('Pasted');
+  }, [activeSheet, pasteTextAtSelection, showToast]);
+
+  const insertAtFormulaCaret = useCallback(
+    (token: string) => {
+      if (!editingCell) return;
+      const cur = editValue;
+      const start = Math.max(0, Math.min(cur.length, formulaCaretRef.current.start ?? cur.length));
+      const end = Math.max(start, Math.min(cur.length, formulaCaretRef.current.end ?? start));
+      const next = cur.slice(0, start) + token + cur.slice(end);
+      const nextPos = start + token.length;
+      clearFormulaPickState();
+      setEditValue(next);
+      setFormulaCaretPos(nextPos);
+      scheduleCaret(nextPos, activeEditorRef.current);
+    },
+    [editingCell, editValue, clearFormulaPickState, scheduleCaret],
   );
 
   // --- Fill Handle Autofill ---
@@ -1321,24 +1399,7 @@ export default function App() {
       const text = e.clipboardData?.getData('text/plain');
       if (!text) return;
       e.preventDefault();
-      const rows = parseDelimited(text, text.includes('\t') ? '\t' : ',');
-      const startR = selection.start.row;
-      const startC = selection.start.col;
-      updateActiveSheet((sheet) => {
-        const cells = { ...sheet.cells };
-        rows.forEach((rVals, ri) => {
-          rVals.forEach((val, ci) => {
-            const k = cellKey(startR + ri, startC + ci);
-            cells[k] = val === '' ? { raw: '' } : { raw: val, ...(cells[k]?.style ? { style: cells[k].style } : {}) };
-          });
-        });
-        return {
-          ...sheet,
-          rowCount: Math.max(sheet.rowCount, startR + rows.length + 5),
-          colCount: Math.max(sheet.colCount, startC + (rows[0]?.length || 1) + 2),
-          cells,
-        };
-      });
+      pasteTextAtSelection(text);
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -1616,7 +1677,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
             aria-label={sidebarOpen ? 'Hide files sidebar' : 'Show files sidebar'}
             title={sidebarOpen ? 'Hide files' : 'Show files'}
           >
@@ -1803,13 +1864,13 @@ export default function App() {
               />
 
               {/* Formula Bar */}
-              <div className="relative flex h-9 shrink-0 items-center border-b border-slate-200 bg-white">
+              <div className="relative flex h-11 sm:h-9 shrink-0 items-center border-b border-slate-200 bg-white">
                 <form onSubmit={handleAddressJump} className="shrink-0">
                   <input
                     value={addressDraft}
                     onChange={(e) => setAddressDraft(e.target.value.toUpperCase())}
                     onBlur={() => setAddressDraft(formatRangeLabel(selection))}
-                    className="h-9 w-20 border-r border-slate-200 px-2 text-center font-mono text-xs font-semibold text-slate-800 focus:bg-slate-50 focus:outline-none"
+                    className="h-11 sm:h-9 w-16 sm:w-20 border-r border-slate-200 px-1.5 sm:px-2 text-center font-mono text-[16px] sm:text-xs font-semibold text-slate-800 focus:bg-slate-50 focus:outline-none"
                     aria-label="Cell reference"
                     title="Active cell or range (type e.g. D12 and press Enter)"
                   />
@@ -1818,7 +1879,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowFnMenu((v) => !v)}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center border-r border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-[#0D6E52] cursor-pointer"
+                  className="flex h-11 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center border-r border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-[#0D6E52] cursor-pointer"
                   title="Insert formula function"
                   aria-label="Insert formula function"
                 >
@@ -1828,6 +1889,7 @@ export default function App() {
                 <input
                   ref={formulaBarRef}
                   value={formulaBarValue}
+                  enterKeyHint="done"
                   onFocus={() => {
                     activeEditorRef.current = 'bar';
                     if (!editingCell) {
@@ -1877,7 +1939,7 @@ export default function App() {
                     }
                   }}
                   placeholder="Enter value or formula (e.g. =SUM(C2:C8))"
-                  className={`h-full flex-1 min-w-0 px-3 font-mono text-xs placeholder:font-sans placeholder:text-slate-400 focus:outline-none ${
+                  className={`h-full flex-1 min-w-0 px-2.5 sm:px-3 font-mono text-[16px] sm:text-xs placeholder:font-sans placeholder:text-slate-400 focus:outline-none ${
                     !isEditingActiveCell && activeSpillOwner ? 'text-slate-400 italic' : 'text-slate-900'
                   }`}
                   aria-label="Formula bar"
@@ -1887,6 +1949,7 @@ export default function App() {
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
+                    onTouchStart={(e) => e.stopPropagation()}
                     onClick={() => {
                       if (!editingCell) {
                         const k = cellKey(selection.start.row, selection.start.col);
@@ -1902,7 +1965,7 @@ export default function App() {
                       }
                       setFormulaHelperOpen((v) => !v);
                     }}
-                    className={`mr-1.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                    className={`mr-1 inline-flex h-9 w-9 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md transition-colors cursor-pointer ${
                       formulaHelperOpen
                         ? 'bg-[#ECFDF5] text-[#0D6E52]'
                         : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
@@ -1910,8 +1973,41 @@ export default function App() {
                     title={formulaHelperOpen ? 'Hide formula helper' : 'Show formula helper'}
                     aria-label={formulaHelperOpen ? 'Hide formula helper' : 'Show formula helper'}
                   >
-                    <HelpCircle className="h-3.5 w-3.5" />
+                    <HelpCircle className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                   </button>
+                )}
+
+                {editingCell && (
+                  <div className="flex shrink-0 items-center gap-0.5 pr-1 sm:pr-1.5">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onClick={() => {
+                        cancelEdit();
+                        formulaBarRef.current?.blur();
+                      }}
+                      className="inline-flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                      title="Cancel edit (Esc)"
+                      aria-label="Cancel edit"
+                    >
+                      <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onClick={() => {
+                        commitEdit('down');
+                        formulaBarRef.current?.blur();
+                      }}
+                      className="inline-flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded-md bg-[#0D6E52] text-white hover:bg-[#0A5842] cursor-pointer"
+                      title="Confirm edit (Enter)"
+                      aria-label="Confirm edit"
+                    >
+                      <Check className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                    </button>
+                  </div>
                 )}
 
                 {!isEditingActiveCell && activeSpillError && (
@@ -1957,7 +2053,8 @@ export default function App() {
                 {showFnMenu && (
                   <div
                     ref={fnMenuRef}
-                    className="absolute left-20 top-9 z-40 max-h-72 w-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-xl"
+                    onTouchStart={(e) => e.stopPropagation()}
+                    className="absolute left-2 sm:left-20 top-11 sm:top-9 z-40 max-h-[50vh] sm:max-h-72 w-72 max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-xl"
                   >
                     <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 border-b border-slate-100">
                       Insert function
@@ -1970,7 +2067,7 @@ export default function App() {
                           setShowFnMenu(false);
                           startEdit(selection.start, `=${fn.signature}`);
                         }}
-                        className="flex w-full flex-col px-3 py-1.5 text-left hover:bg-[#ECFDF5] cursor-pointer"
+                        className="flex w-full flex-col px-3 py-2.5 sm:py-1.5 text-left hover:bg-[#ECFDF5] cursor-pointer"
                       >
                         <span className="font-mono text-xs font-semibold text-[#065F46]">
                           ={fn.signature}
@@ -2038,17 +2135,193 @@ export default function App() {
                 }
               />
 
+              {/* Mobile Formula Quick-Key Strip (visible while editing on narrow screens) */}
+              {editingCell && (
+                <div className="sm:hidden flex shrink-0 items-center gap-1 overflow-x-auto no-scrollbar border-t border-slate-200 bg-slate-50 px-2 py-1.5">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      cancelEdit();
+                      formulaBarRef.current?.blur();
+                    }}
+                    className="inline-flex h-8 shrink-0 items-center rounded-md border border-slate-200 bg-white px-2.5 text-xs font-semibold text-red-600 active:bg-red-50 cursor-pointer"
+                  >
+                    Esc
+                  </button>
+                  {['=', '+', '-', '*', '/', '(', ')', ',', ':', '"', '#', '$'].map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => insertAtFormulaCaret(sym)}
+                      className="inline-flex h-8 min-w-[34px] shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white px-2 font-mono text-sm font-semibold text-slate-800 active:bg-emerald-50 active:border-[#0D6E52] cursor-pointer"
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      commitEdit('down');
+                      formulaBarRef.current?.blur();
+                    }}
+                    className="inline-flex h-8 shrink-0 items-center rounded-md bg-[#0D6E52] px-3 text-xs font-semibold text-white active:bg-[#0A5842] cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
+
+              {/* Mobile Cell / Selection Action Bar */}
+              {!editingCell && (() => {
+                const selNorm = normalizeRange(selection);
+                const isMultiRow = selNorm.maxRow > selNorm.minRow;
+                const isMultiCol = selNorm.maxCol > selNorm.minCol;
+                const isSingle = !isMultiRow && !isMultiCol;
+                const curRaw = isSingle
+                  ? activeSheet.cells[cellKey(selNorm.minRow, selNorm.minCol)]?.raw ?? ''
+                  : '';
+                const aboveRaw =
+                  isSingle && selNorm.minRow > 0
+                    ? activeSheet.cells[cellKey(selNorm.minRow - 1, selNorm.minCol)]?.raw ?? ''
+                    : '';
+
+                const handleSmartFill = () => {
+                  if (isMultiRow) {
+                    handleFillRange(
+                      {
+                        minRow: selNorm.minRow,
+                        maxRow: selNorm.minRow,
+                        minCol: selNorm.minCol,
+                        maxCol: selNorm.maxCol,
+                      },
+                      selNorm,
+                    );
+                    showToast('Filled down');
+                  } else if (isMultiCol) {
+                    handleFillRange(
+                      {
+                        minRow: selNorm.minRow,
+                        maxRow: selNorm.maxRow,
+                        minCol: selNorm.minCol,
+                        maxCol: selNorm.minCol,
+                      },
+                      selNorm,
+                    );
+                    showToast('Filled right');
+                  } else if (curRaw !== '' && selNorm.minRow + 1 < activeSheet.rowCount) {
+                    handleFillRange(selNorm, {
+                      minRow: selNorm.minRow,
+                      maxRow: selNorm.minRow + 1,
+                      minCol: selNorm.minCol,
+                      maxCol: selNorm.minCol,
+                    });
+                    showToast('Filled down');
+                  } else if (curRaw === '' && aboveRaw !== '') {
+                    handleFillRange(
+                      {
+                        minRow: selNorm.minRow - 1,
+                        maxRow: selNorm.minRow - 1,
+                        minCol: selNorm.minCol,
+                        maxCol: selNorm.minCol,
+                      },
+                      {
+                        minRow: selNorm.minRow - 1,
+                        maxRow: selNorm.minRow,
+                        minCol: selNorm.minCol,
+                        maxCol: selNorm.minCol,
+                      },
+                    );
+                    showToast('Filled from above');
+                  } else {
+                    showToast('Select a cell with content or a range to fill');
+                  }
+                };
+
+                const fillTitle = isMultiRow
+                  ? 'Fill first row down across selection'
+                  : isMultiCol
+                    ? 'Fill first column right across selection'
+                    : curRaw !== ''
+                      ? 'Fill down into next row'
+                      : 'Fill down from cell above';
+
+                return (
+                  <div className="md:hidden flex shrink-0 items-center justify-between gap-2 border-t border-emerald-200/80 bg-[#ECFDF5] px-2.5 py-1.5">
+                    <div className="flex items-center gap-2 min-w-0 text-[11px] font-mono tabular-nums text-[#065F46] overflow-x-auto no-scrollbar">
+                      <span className="font-semibold shrink-0">{formatRangeLabel(selection)}</span>
+                      {!isSingle && selectionStats && selectionStats.numericCount > 0 ? (
+                        <span className="shrink-0">
+                          Sum {selectionStats.sum.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                        </span>
+                      ) : !isSingle && selectionStats && selectionStats.count > 1 ? (
+                        <span className="shrink-0">{selectionStats.count} cells</span>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void copySelectionToClipboard(false)}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-emerald-200 bg-white text-slate-700 active:bg-emerald-100 cursor-pointer"
+                        title="Copy"
+                        aria-label="Copy"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void copySelectionToClipboard(true)}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-emerald-200 bg-white text-slate-700 active:bg-emerald-100 cursor-pointer"
+                        title="Cut"
+                        aria-label="Cut"
+                      >
+                        <Scissors className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void pasteFromClipboard()}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-emerald-200 bg-white text-slate-700 active:bg-emerald-100 cursor-pointer"
+                        title="Paste"
+                        aria-label="Paste"
+                      >
+                        <ClipboardPaste className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSmartFill}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-emerald-200 bg-white text-[#065F46] active:bg-emerald-100 cursor-pointer"
+                        title={fillTitle}
+                        aria-label={fillTitle}
+                      >
+                        <ArrowDownToLine className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={clearSelectedCells}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-red-200 bg-white text-red-600 active:bg-red-50 cursor-pointer"
+                        title="Clear"
+                        aria-label="Clear"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Bottom Sheet Tabs & Selection Summary Bar */}
-              <footer className="flex h-9 shrink-0 items-center justify-between border-t border-slate-200 bg-slate-50 px-2 gap-2">
+              <footer className="flex h-auto min-h-[44px] sm:min-h-0 sm:h-9 shrink-0 items-center justify-between border-t border-slate-200 bg-slate-50 px-2 py-1 sm:py-0 pb-[max(0.25rem,env(safe-area-inset-bottom))] sm:pb-0 gap-2">
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
                   <button
                     type="button"
                     onClick={handleAddSheet}
-                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
+                    className="inline-flex h-8 w-8 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
                     title="Add sheet"
                     aria-label="Add sheet"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                   </button>
 
                   {doc.workbook.sheets.map((s) => {
@@ -2057,7 +2330,7 @@ export default function App() {
                     return (
                       <div
                         key={s.id}
-                        className={`group flex items-center gap-1 rounded-md px-2.5 h-7 text-xs shrink-0 transition-colors ${
+                        className={`group flex items-center gap-1 rounded-md px-2.5 h-8 sm:h-7 text-xs shrink-0 transition-colors ${
                           active
                             ? 'bg-white text-[#065F46] font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-slate-200'
                             : 'text-slate-600 hover:bg-slate-200/70'

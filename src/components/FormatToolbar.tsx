@@ -113,21 +113,25 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   const barRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const close = (e: MouseEvent) => {
+    const close = (e: MouseEvent | TouchEvent) => {
       if (barRef.current && !barRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
     };
     if (openMenu) {
       document.addEventListener('mousedown', close);
-      return () => document.removeEventListener('mousedown', close);
+      document.addEventListener('touchstart', close);
+      return () => {
+        document.removeEventListener('mousedown', close);
+        document.removeEventListener('touchstart', close);
+      };
     }
   }, [openMenu]);
 
   const btnBase =
-    'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-700 transition-colors hover:bg-slate-200/80 disabled:opacity-35 disabled:pointer-events-none cursor-pointer';
+    'inline-flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-md text-slate-700 transition-colors hover:bg-slate-200/80 active:bg-slate-200 disabled:opacity-35 disabled:pointer-events-none cursor-pointer';
   const btnActive = 'bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]';
-  const divider = 'mx-1 h-4 w-px shrink-0 bg-slate-200';
+  const divider = 'mx-1 h-5 sm:h-4 w-px shrink-0 bg-slate-200';
 
   return (
     <div
@@ -148,7 +152,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       <select
         value={activeStyle.numFormat ?? 'auto'}
         onChange={(e) => onSetNumFormat(e.target.value as NumberFormatType)}
-        className="h-7 shrink-0 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 focus:border-[#0D6E52] focus:outline-none cursor-pointer"
+        className="h-9 sm:h-7 shrink-0 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 focus:border-[#0D6E52] focus:outline-none cursor-pointer"
         aria-label="Number format"
       >
         {NUM_FORMATS.map((f) => (
@@ -160,7 +164,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       <button
         type="button"
         onClick={() => onAdjustDecimals(-1)}
-        className="inline-flex h-7 px-1.5 shrink-0 items-center justify-center rounded-md text-[11px] font-mono font-medium text-slate-700 hover:bg-slate-200/80 cursor-pointer"
+        className="inline-flex h-9 px-2.5 sm:h-7 sm:px-1.5 shrink-0 items-center justify-center rounded-md text-xs sm:text-[11px] font-mono font-medium text-slate-700 hover:bg-slate-200/80 active:bg-slate-200 cursor-pointer"
         title="Decrease decimal places"
       >
         .0
@@ -168,7 +172,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       <button
         type="button"
         onClick={() => onAdjustDecimals(1)}
-        className="inline-flex h-7 px-1.5 shrink-0 items-center justify-center rounded-md text-[11px] font-mono font-medium text-slate-700 hover:bg-slate-200/80 cursor-pointer"
+        className="inline-flex h-9 px-2.5 sm:h-7 sm:px-1.5 shrink-0 items-center justify-center rounded-md text-xs sm:text-[11px] font-mono font-medium text-slate-700 hover:bg-slate-200/80 active:bg-slate-200 cursor-pointer"
         title="Increase decimal places"
       >
         .00
@@ -307,7 +311,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       <button
         type="button"
         onClick={() => setOpenMenu(openMenu === 'rows' ? null : 'rows')}
-        className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-slate-700 hover:bg-slate-200/80 cursor-pointer ${
+        className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1 rounded-md px-2.5 sm:px-2 text-xs font-medium text-slate-700 hover:bg-slate-200/80 active:bg-slate-200 cursor-pointer ${
           openMenu === 'rows' ? 'bg-slate-200' : ''
         }`}
         title="Insert or delete rows and columns"
@@ -358,7 +362,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       <button
         type="button"
         onClick={onOpenSqlite}
-        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap cursor-pointer"
+        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer"
         title="Connect SQLite database and run SQL queries"
       >
         <Database className="h-3.5 w-3.5" />
@@ -367,7 +371,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       <button
         type="button"
         onClick={onImportCsv}
-        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap cursor-pointer ml-1"
+        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer ml-1"
         title="Import CSV file"
       >
         <Upload className="h-3.5 w-3.5" />
@@ -376,7 +380,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       <button
         type="button"
         onClick={onExportCsv}
-        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap cursor-pointer ml-1"
+        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer ml-1"
         title="Export active sheet as CSV"
       >
         <Download className="h-3.5 w-3.5" />
@@ -385,9 +389,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
 
       {/* Popover Menus rendered relative to fixed viewport so overflow-x-auto never clips them */}
       {openMenu === 'text' && (
-        <div className="fixed top-[88px] left-4 sm:left-80 z-40 rounded-lg border border-slate-200 bg-white p-2 shadow-lg">
+        <div className="fixed inset-x-3 top-[102px] sm:inset-x-auto sm:top-[88px] sm:left-80 z-40 rounded-lg border border-slate-200 bg-white p-2.5 sm:p-2 shadow-lg">
           <div className="text-[11px] font-medium text-slate-500 px-1 mb-1.5">Text color</div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-1.5">
             {TEXT_COLORS.map((c) => (
               <button
                 key={c.label}
@@ -397,7 +401,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
                   onSetColor(c.value || undefined);
                   setOpenMenu(null);
                 }}
-                className="h-6 w-6 rounded-md border border-slate-300 flex items-center justify-center hover:scale-110 transition-transform cursor-pointer"
+                className="h-8 w-8 sm:h-6 sm:w-6 rounded-md border border-slate-300 flex items-center justify-center hover:scale-110 transition-transform cursor-pointer"
                 style={{ backgroundColor: c.value || '#0F172A' }}
               />
             ))}
@@ -406,9 +410,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       )}
 
       {openMenu === 'fill' && (
-        <div className="fixed top-[88px] left-12 sm:left-80 z-40 rounded-lg border border-slate-200 bg-white p-2 shadow-lg">
+        <div className="fixed inset-x-3 top-[102px] sm:inset-x-auto sm:top-[88px] sm:left-80 z-40 rounded-lg border border-slate-200 bg-white p-2.5 sm:p-2 shadow-lg">
           <div className="text-[11px] font-medium text-slate-500 px-1 mb-1.5">Cell fill</div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-1.5">
             {FILL_COLORS.map((c) => (
               <button
                 key={c.label}
@@ -418,7 +422,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
                   onSetBg(c.value || undefined);
                   setOpenMenu(null);
                 }}
-                className="h-6 w-6 rounded-md border border-slate-300 hover:scale-110 transition-transform cursor-pointer"
+                className="h-8 w-8 sm:h-6 sm:w-6 rounded-md border border-slate-300 hover:scale-110 transition-transform cursor-pointer"
                 style={{ backgroundColor: c.value || '#FFFFFF' }}
               />
             ))}
@@ -427,7 +431,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       )}
 
       {openMenu === 'border' && (
-        <div className="fixed top-[88px] left-20 sm:left-96 z-40 w-44 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-xs text-slate-700">
+        <div className="fixed inset-x-3 top-[102px] sm:inset-x-auto sm:top-[88px] sm:left-96 sm:w-44 z-40 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-sm sm:text-xs text-slate-700">
           {(
             [
               ['all', 'All borders'],
@@ -445,7 +449,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
                 onSetBorders(preset);
                 setOpenMenu(null);
               }}
-              className="flex w-full items-center px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+              className="flex w-full items-center px-3 py-2.5 sm:py-1.5 hover:bg-slate-100 active:bg-slate-100 cursor-pointer"
             >
               {label}
             </button>
@@ -454,14 +458,14 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       )}
 
       {openMenu === 'rows' && (
-        <div className="fixed top-[88px] right-4 sm:right-auto sm:left-[480px] z-40 w-48 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-xs text-slate-700">
+        <div className="fixed inset-x-3 top-[102px] sm:inset-x-auto sm:top-[88px] sm:left-[480px] sm:w-48 z-40 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-sm sm:text-xs text-slate-700">
           <button
             type="button"
             onClick={() => {
               onInsertRow();
               setOpenMenu(null);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+            className="flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 hover:bg-slate-100 cursor-pointer"
           >
             <Rows3 className="h-3.5 w-3.5 text-slate-500" />
             Insert row above
@@ -472,7 +476,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               onDeleteRow();
               setOpenMenu(null);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
+            className="flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" />
             Delete active row
@@ -484,7 +488,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               onInsertCol();
               setOpenMenu(null);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+            className="flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 hover:bg-slate-100 cursor-pointer"
           >
             <Columns3 className="h-3.5 w-3.5 text-slate-500" />
             Insert column left
@@ -495,7 +499,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               onDeleteCol();
               setOpenMenu(null);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
+            className="flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" />
             Delete active column
