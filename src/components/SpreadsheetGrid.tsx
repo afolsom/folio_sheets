@@ -15,6 +15,7 @@ import type {
   NormalizedRange,
   SelectionRange,
   SheetData,
+  SpillRangeInfo,
 } from '../spreadsheet/types';
 
 const FORMULA_REF_COLORS = [
@@ -30,19 +31,25 @@ interface RefHighlight extends NormalizedRange {
   color: string;
 }
 
-function parseFormulaRefHighlights(formula: string): RefHighlight[] {
+function parseFormulaRefHighlights(
+  formula: string,
+  spillRanges: Record<string, SpillRangeInfo>,
+): RefHighlight[] {
   if (!formula.startsWith('=')) return [];
   const highlights: RefHighlight[] = [];
   const seen = new Map<string, string>();
-  // Match string literals (to skip) OR single/range cell references (not followed by '(')
+  // Match string literals (to skip) OR single/range/spill(#) cell references (not followed by '(')
   const re =
-    /("[^"]*")|(\$?[A-Za-z]{1,3}\$?\d{1,6})(?::(\$?[A-Za-z]{1,3}\$?\d{1,6}))?(?!\s*\()/g;
+    /("[^"]*")|(\$?[A-Za-z]{1,3}\$?\d{1,6})(?::(\$?[A-Za-z]{1,3}\$?\d{1,6})|(#))?(?!\s*\()/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(formula)) !== null) {
     if (match[1]) continue; // skip quoted string literals
     const startRef = parseCellRef(match[2]);
     if (!startRef) continue;
-    const endRef = match[3] ? parseCellRef(match[3]) : startRef;
+    const isSpillRef = match[4] === '#';
+    const anchorKey = cellKey(startRef.row, startRef.col);
+    const spill = isSpillRef ? spillRanges[anchorKey] : undefined;
+    const endRef = !isSpillRef && match[3] ? parseCellRef(match[3]) : startRef;
     if (!endRef) continue;
     const token = match[0].toUpperCase();
     let color = seen.get(token);
@@ -50,13 +57,23 @@ function parseFormulaRefHighlights(formula: string): RefHighlight[] {
       color = FORMULA_REF_COLORS[seen.size % FORMULA_REF_COLORS.length];
       seen.set(token, color);
     }
-    highlights.push({
-      minRow: Math.min(startRef.row, endRef.row),
-      maxRow: Math.max(startRef.row, endRef.row),
-      minCol: Math.min(startRef.col, endRef.col),
-      maxCol: Math.max(startRef.col, endRef.col),
-      color,
-    });
+    if (spill) {
+      highlights.push({
+        minRow: spill.minRow,
+        maxRow: spill.maxRow,
+        minCol: spill.minCol,
+        maxCol: spill.maxCol,
+        color,
+      });
+    } else {
+      highlights.push({
+        minRow: Math.min(startRef.row, endRef.row),
+        maxRow: Math.max(startRef.row, endRef.row),
+        minCol: Math.min(startRef.col, endRef.col),
+        maxCol: Math.max(startRef.col, endRef.col),
+        color,
+      });
+    }
   }
   return highlights;
 }
@@ -64,6 +81,9 @@ function parseFormulaRefHighlights(formula: string): RefHighlight[] {
 interface SpreadsheetGridProps {
   sheet: SheetData;
   evaluated: Record<string, EvalValue>;
+  spilledFrom: Record<string, string>;
+  spillRanges: Record<string, SpillRangeInfo>;
+  spillErrors: Record<string, string>;
   selection: SelectionRange;
   editingCell: CellAddress | null;
   editValue: string;
@@ -87,6 +107,9 @@ interface SpreadsheetGridProps {
 export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
   sheet,
   evaluated,
+  spilledFrom,
+  spillRanges,
+  spillErrors,
   selection,
   editingCell,
   editValue,
@@ -116,9 +139,18 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
 
   const isFormulaMode = editingCell !== null && editValue.startsWith('=');
   const refHighlights = useMemo(
-    () => (isFormulaMode ? parseFormulaRefHighlights(editValue) : []),
-    [isFormulaMode, editValue],
+    () => (isFormulaMode ? parseFormulaRefHighlights(editValue, spillRanges) : []),
+    [isFormulaMode, editValue, spillRanges],
   );
+
+  // Highlight the full dynamic array spill boundary when the active cell is an anchor or spilled child
+  const activeSpillRange = useMemo(() => {
+    const activeKey = cellKey(selection.start.row, selection.start.col);
+    if (spillRanges[activeKey]) return spillRanges[activeKey];
+    const owner = spilledFrom[activeKey];
+    if (owner && spillRanges[owner]) return spillRanges[owner];
+    return null;
+  }, [selection.start.row, selection.start.col, spillRanges, spilledFrom]);
 
   const norm = useMemo(() => normalizeRange(selection), [selection]);
   const cols = useMemo(() => Array.from({ length: sheet.colCount }, (_, i) => i), [sheet.colCount]);
@@ -381,6 +413,16 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                     .filter(Boolean)
                     .join(' ');
 
+                  const isSpillChild = k in spilledFrom;
+                  const isSpillAnchor = k in spillRanges;
+                  const spillErrMsg = spillErrors[k];
+                  const inActiveSpill =
+                    activeSpillRange !== null &&
+                    r >= activeSpillRange.minRow &&
+                    r <= activeSpillRange.maxRow &&
+                    c >= activeSpillRange.minCol &&
+                    c <= activeSpillRange.maxCol;
+
                   const tdStyle: React.CSSProperties = {
                     backgroundColor:
                       isActive && !isMulti
@@ -390,7 +432,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                             ? style.bg
                             : '#ECFDF5'
                           : style?.bg || '#FFFFFF',
-                    color: isErr ? '#DC2626' : style?.color || '#0F172A',
+                    color: isErr
+                      ? '#DC2626'
+                      : style?.color || (isSpillChild ? '#334155' : '#0F172A'),
                     textAlign: align,
                     fontWeight: style?.bold ? 600 : 400,
                     fontStyle: style?.italic ? 'italic' : 'normal',
@@ -432,11 +476,17 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                       : undefined;
 
                   const display = formatDisplayValue(val, style);
+                  const cellTitle = spillErrMsg
+                    ? `#SPILL! — ${spillErrMsg}`
+                    : isSpillChild
+                      ? `Spilled from ${spilledFrom[k]}`
+                      : undefined;
 
                   return (
                     <td
                       key={c}
                       data-cell={k}
+                      title={cellTitle}
                       onMouseDown={(e) => handleCellMouseDown(e, r, c)}
                       onMouseEnter={() => handleCellMouseEnter(r, c)}
                       onDoubleClick={() => {
@@ -488,6 +538,32 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                         <span className="block w-full overflow-hidden text-ellipsis min-h-[1em]">
                           {display}
                         </span>
+                      )}
+
+                      {/* Dynamic array spill range outline when active cell is inside it */}
+                      {inActiveSpill && activeSpillRange && !isEditing && (
+                        <>
+                          {r === activeSpillRange.minRow && (
+                            <span className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] bg-[#0284C7]/75 z-[9]" />
+                          )}
+                          {r === activeSpillRange.maxRow && (
+                            <span className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] bg-[#0284C7]/75 z-[9]" />
+                          )}
+                          {c === activeSpillRange.minCol && (
+                            <span className="pointer-events-none absolute inset-y-0 left-0 w-[1.5px] bg-[#0284C7]/75 z-[9]" />
+                          )}
+                          {c === activeSpillRange.maxCol && (
+                            <span className="pointer-events-none absolute inset-y-0 right-0 w-[1.5px] bg-[#0284C7]/75 z-[9]" />
+                          )}
+                        </>
+                      )}
+
+                      {/* Subtle anchor dot indicator on cells that spill a dynamic array */}
+                      {isSpillAnchor && !isEditing && (
+                        <span
+                          className="pointer-events-none absolute right-[2px] top-[2px] h-1 w-1 rounded-full bg-[#0284C7]/70 z-[11]"
+                          aria-hidden="true"
+                        />
                       )}
 
                       {/* Crisp selection box borders */}

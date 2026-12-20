@@ -26,7 +26,7 @@ import {
   cellKey,
   createEmptySheet,
   createEmptyWorkbook,
-  evaluateSheet,
+  evaluateSheetWithSpills,
   formatDisplayValue,
   formatRangeLabel,
   getSelectionStats,
@@ -169,10 +169,18 @@ export default function App() {
     return doc.workbook.sheets.find((s) => s.id === doc.workbook.activeSheetId) || doc.workbook.sheets[0];
   }, [doc]);
 
-  const evaluated = useMemo(() => {
-    if (!activeSheet) return {};
-    return evaluateSheet(activeSheet);
+  const evalResult = useMemo(() => {
+    if (!activeSheet) {
+      return {
+        values: {},
+        spilledFrom: {},
+        spillRanges: {},
+        spillErrors: {},
+      };
+    }
+    return evaluateSheetWithSpills(activeSheet);
   }, [activeSheet]);
+  const evaluated = evalResult.values;
 
   const activeKey = cellKey(selection.start.row, selection.start.col);
   const activeCell = activeSheet?.cells[activeKey];
@@ -1509,10 +1517,15 @@ export default function App() {
     setSelection({ start: { row: r, col: c }, end: { row: r, col: c } });
   };
 
-  const formulaBarValue =
-    editingCell && editingCell.row === selection.start.row && editingCell.col === selection.start.col
-      ? editValue
-      : activeCell?.raw ?? '';
+  const activeSpillOwner = evalResult.spilledFrom[activeKey];
+  const activeSpillError = evalResult.spillErrors[activeKey];
+  const activeSpillAnchorRange = evalResult.spillRanges[activeKey];
+  const isEditingActiveCell =
+    editingCell && editingCell.row === selection.start.row && editingCell.col === selection.start.col;
+
+  const formulaBarValue = isEditingActiveCell
+    ? editValue
+    : activeCell?.raw ?? (activeSpillOwner ? evalResult.spillRanges[activeSpillOwner]?.formula ?? '' : '');
 
   const breadcrumbParts = doc ? doc.path.split('/') : [];
 
@@ -1779,11 +1792,47 @@ export default function App() {
                     }
                   }}
                   placeholder="Enter value or formula (e.g. =SUM(C2:C8))"
-                  className="h-full flex-1 min-w-0 px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
+                  className={`h-full flex-1 min-w-0 px-3 font-mono text-xs placeholder:font-sans placeholder:text-slate-400 focus:outline-none ${
+                    !isEditingActiveCell && activeSpillOwner ? 'text-slate-400 italic' : 'text-slate-900'
+                  }`}
                   aria-label="Formula bar"
                 />
 
-                {doc.fileType === 'csv' && (
+                {!isEditingActiveCell && activeSpillError && (
+                  <span
+                    className="hidden sm:inline-block shrink-0 pr-3 text-[11px] font-medium text-red-600 whitespace-nowrap max-w-[260px] truncate"
+                    title={activeSpillError}
+                  >
+                    {activeSpillError}
+                  </span>
+                )}
+
+                {!isEditingActiveCell && activeSpillOwner && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ref = parseCellRef(activeSpillOwner);
+                      if (ref) {
+                        setSelection({ start: { row: ref.row, col: ref.col }, end: { row: ref.row, col: ref.col } });
+                      }
+                    }}
+                    className="hidden sm:inline-flex shrink-0 items-center gap-1 pr-3 text-[11px] font-medium text-[#0284C7] hover:underline whitespace-nowrap cursor-pointer"
+                    title={`Select anchor cell ${activeSpillOwner} to edit formula`}
+                  >
+                    Spilled from {activeSpillOwner}
+                  </button>
+                )}
+
+                {!isEditingActiveCell && activeSpillAnchorRange && (
+                  <span className="hidden md:inline-block shrink-0 pr-3 text-[11px] text-[#0284C7] font-mono tabular-nums whitespace-nowrap">
+                    Spills {formatRangeLabel({
+                      start: { row: activeSpillAnchorRange.minRow, col: activeSpillAnchorRange.minCol },
+                      end: { row: activeSpillAnchorRange.maxRow, col: activeSpillAnchorRange.maxCol },
+                    })}
+                  </span>
+                )}
+
+                {doc.fileType === 'csv' && !activeSpillOwner && !activeSpillError && !activeSpillAnchorRange && (
                   <span className="hidden lg:inline-block shrink-0 pr-3 text-[11px] text-slate-400 whitespace-nowrap">
                     CSV mode · Save as .lgrid.json to keep formatting
                   </span>
@@ -1821,6 +1870,9 @@ export default function App() {
               <SpreadsheetGrid
                 sheet={activeSheet}
                 evaluated={evaluated}
+                spilledFrom={evalResult.spilledFrom}
+                spillRanges={evalResult.spillRanges}
+                spillErrors={evalResult.spillErrors}
                 selection={selection}
                 editingCell={editingCell}
                 editValue={editValue}

@@ -6,6 +6,8 @@ import type {
   NormalizedRange,
   SelectionRange,
   SheetData,
+  SheetEvalResult,
+  SpillRangeInfo,
   WorkbookData,
 } from './types';
 
@@ -79,8 +81,12 @@ type TokenType =
   | 'op'
   | 'lparen'
   | 'rparen'
+  | 'lbrace'
+  | 'rbrace'
   | 'comma'
+  | 'semicolon'
   | 'colon'
+  | 'hash'
   | 'percent'
   | 'eof';
 
@@ -145,13 +151,33 @@ function tokenize(input: string): Token[] {
       i++;
       continue;
     }
+    if (ch === '{') {
+      tokens.push({ type: 'lbrace', value: '{' });
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      tokens.push({ type: 'rbrace', value: '}' });
+      i++;
+      continue;
+    }
     if (ch === ',') {
       tokens.push({ type: 'comma', value: ',' });
       i++;
       continue;
     }
+    if (ch === ';') {
+      tokens.push({ type: 'semicolon', value: ';' });
+      i++;
+      continue;
+    }
     if (ch === ':') {
       tokens.push({ type: 'colon', value: ':' });
+      i++;
+      continue;
+    }
+    if (ch === '#') {
+      tokens.push({ type: 'hash', value: '#' });
       i++;
       continue;
     }
@@ -196,7 +222,45 @@ function tokenize(input: string): Token[] {
   return tokens;
 }
 
-type EvalArg = EvalValue | EvalValue[];
+type EvalMatrix = EvalValue[][];
+
+const MAX_ARRAY_CELLS = 50000;
+
+function isMultiCell(m: EvalMatrix): boolean {
+  return m.length > 1 || (m[0]?.length ?? 0) > 1;
+}
+
+function scalarMatrix(v: EvalValue): EvalMatrix {
+  return [[v]];
+}
+
+function matrixScalar(m: EvalMatrix): EvalValue {
+  return m[0]?.[0] ?? null;
+}
+
+function matrixFlatten(m: EvalMatrix): EvalValue[] {
+  const out: EvalValue[] = [];
+  for (let r = 0; r < m.length; r++) {
+    const row = m[r];
+    for (let c = 0; c < row.length; c++) {
+      out.push(row[c]);
+    }
+  }
+  return out;
+}
+
+function flattenArgs(args: EvalMatrix[]): EvalValue[] {
+  const out: EvalValue[] = [];
+  for (const m of args) {
+    for (let r = 0; r < m.length; r++) {
+      const row = m[r];
+      for (let c = 0; c < row.length; c++) {
+        out.push(row[c]);
+      }
+    }
+  }
+  return out;
+}
 
 function toNumber(v: EvalValue): number {
   if (isErrorValue(v)) throw new Error(v.error);
@@ -231,11 +295,85 @@ function toString(v: EvalValue): string {
   return String(v);
 }
 
-function flattenArgs(args: EvalArg[]): EvalValue[] {
-  const out: EvalValue[] = [];
-  for (const a of args) {
-    if (Array.isArray(a)) out.push(...a);
-    else out.push(a);
+function toBool(v: EvalValue): boolean {
+  if (isErrorValue(v)) throw new Error(v.error);
+  if (typeof v === 'boolean') return v;
+  if (v === null || v === '') return false;
+  return toNumber(v) !== 0;
+}
+
+function safeEvalScalar(fn: () => EvalValue): EvalValue {
+  try {
+    return fn();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '#ERROR!';
+    return { error: msg.startsWith('#') ? msg : '#ERROR!' };
+  }
+}
+
+function broadcastUnary(m: EvalMatrix, fn: (a: EvalValue) => EvalValue): EvalMatrix {
+  return m.map((row) => row.map((v) => safeEvalScalar(() => fn(v))));
+}
+
+function broadcastBinary(
+  a: EvalMatrix,
+  b: EvalMatrix,
+  fn: (va: EvalValue, vb: EvalValue) => EvalValue,
+): EvalMatrix {
+  const ar = a.length;
+  const ac = a[0]?.length ?? 0;
+  const br = b.length;
+  const bc = b[0]?.length ?? 0;
+  const rows = Math.max(ar, br);
+  const cols = Math.max(ac, bc);
+  if (rows * cols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
+
+  const out: EvalMatrix = [];
+  for (let r = 0; r < rows; r++) {
+    const row: EvalValue[] = [];
+    for (let c = 0; c < cols; c++) {
+      const aHas = (ar === 1 || r < ar) && (ac === 1 || c < ac);
+      const bHas = (br === 1 || r < br) && (bc === 1 || c < bc);
+      if (!aHas || !bHas) {
+        row.push({ error: '#N/A' });
+        continue;
+      }
+      const va = a[ar === 1 ? 0 : r][ac === 1 ? 0 : c];
+      const vb = b[br === 1 ? 0 : r][bc === 1 ? 0 : c];
+      row.push(safeEvalScalar(() => fn(va, vb)));
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function broadcastArgs(args: EvalMatrix[], fn: (vals: EvalValue[]) => EvalValue): EvalMatrix {
+  let rows = 1;
+  let cols = 1;
+  for (const m of args) {
+    rows = Math.max(rows, m.length);
+    cols = Math.max(cols, m[0]?.length ?? 0);
+  }
+  if (rows * cols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
+
+  const out: EvalMatrix = [];
+  for (let r = 0; r < rows; r++) {
+    const row: EvalValue[] = [];
+    for (let c = 0; c < cols; c++) {
+      const vals: EvalValue[] = [];
+      let missing = false;
+      for (const m of args) {
+        const mr = m.length;
+        const mc = m[0]?.length ?? 0;
+        if ((mr !== 1 && r >= mr) || (mc !== 1 && c >= mc)) {
+          missing = true;
+          break;
+        }
+        vals.push(m[mr === 1 ? 0 : r][mc === 1 ? 0 : c]);
+      }
+      row.push(missing ? { error: '#N/A' } : safeEvalScalar(() => fn(vals)));
+    }
+    out.push(row);
   }
   return out;
 }
@@ -298,333 +436,1063 @@ function compareValues(a: EvalValue, b: EvalValue): number {
   return String(a ?? '').toLowerCase().localeCompare(String(b ?? '').toLowerCase());
 }
 
-function callFunction(name: string, rawArgs: EvalArg[], lazyIf?: () => EvalValue): EvalValue {
-  if (name === 'IF' && lazyIf) return lazyIf();
+function compareForSort(a: EvalValue, b: EvalValue): number {
+  const aBlank = a === null || a === '';
+  const bBlank = b === null || b === '';
+  if (aBlank && bBlank) return 0;
+  if (aBlank) return 1;
+  if (bBlank) return -1;
+  const aErr = isErrorValue(a);
+  const bErr = isErrorValue(b);
+  if (aErr && bErr) return a.error.localeCompare(b.error);
+  if (aErr) return 1;
+  if (bErr) return -1;
+  const na = typeof a === 'number' ? a : toNumberStrictOrNull(a);
+  const nb = typeof b === 'number' ? b : toNumberStrictOrNull(b);
+  if (na !== null && nb !== null) return na - nb;
+  if (na !== null) return -1;
+  if (nb !== null) return 1;
+  if (typeof a === 'boolean' && typeof b === 'boolean') return (a ? 1 : 0) - (b ? 1 : 0);
+  if (typeof a === 'boolean') return 1;
+  if (typeof b === 'boolean') return -1;
+  return String(a).toLowerCase().localeCompare(String(b).toLowerCase());
+}
 
+function canonicalValueKey(v: EvalValue): string {
+  if (v === null || v === '') return 'blank:';
+  if (isErrorValue(v)) return `err:${v.error}`;
+  if (typeof v === 'boolean') return `bool:${v ? '1' : '0'}`;
+  if (typeof v === 'number') return `num:${Object.is(v, -0) ? 0 : v}`;
+  return `str:${v.toLowerCase()}`;
+}
+
+function transposeMatrix(m: EvalMatrix): EvalMatrix {
+  const rows = m.length;
+  const cols = m[0]?.length ?? 0;
+  if (rows === 0 || cols === 0) return scalarMatrix(null);
+  const out: EvalMatrix = [];
+  for (let c = 0; c < cols; c++) {
+    const row: EvalValue[] = [];
+    for (let r = 0; r < rows; r++) {
+      row.push(m[r][c]);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function valuesEqualLoose(a: EvalValue, b: EvalValue): boolean {
+  if (isErrorValue(a) || isErrorValue(b)) return false;
+  return compareValues(a, b) === 0;
+}
+
+function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
   switch (name) {
+    // --- Aggregate Functions (collapse matrices to scalars) ---
     case 'SUM': {
       let total = 0;
       for (const v of flattenArgs(rawArgs)) {
-        if (isErrorValue(v)) return v;
+        if (isErrorValue(v)) return scalarMatrix(v);
         const n = toNumberStrictOrNull(v);
         if (n !== null) total += n;
       }
-      return total;
+      return scalarMatrix(total);
     }
     case 'AVERAGE':
     case 'AVG': {
       let total = 0;
       let count = 0;
       for (const v of flattenArgs(rawArgs)) {
-        if (isErrorValue(v)) return v;
+        if (isErrorValue(v)) return scalarMatrix(v);
         const n = toNumberStrictOrNull(v);
         if (n !== null) {
           total += n;
           count++;
         }
       }
-      return count === 0 ? { error: '#DIV/0!' } : total / count;
+      return scalarMatrix(count === 0 ? { error: '#DIV/0!' } : total / count);
     }
     case 'MIN': {
       let min: number | null = null;
       for (const v of flattenArgs(rawArgs)) {
-        if (isErrorValue(v)) return v;
+        if (isErrorValue(v)) return scalarMatrix(v);
         const n = toNumberStrictOrNull(v);
         if (n !== null) min = min === null ? n : Math.min(min, n);
       }
-      return min ?? 0;
+      return scalarMatrix(min ?? 0);
     }
     case 'MAX': {
       let max: number | null = null;
       for (const v of flattenArgs(rawArgs)) {
-        if (isErrorValue(v)) return v;
+        if (isErrorValue(v)) return scalarMatrix(v);
         const n = toNumberStrictOrNull(v);
         if (n !== null) max = max === null ? n : Math.max(max, n);
       }
-      return max ?? 0;
+      return scalarMatrix(max ?? 0);
     }
     case 'MEDIAN': {
       const nums: number[] = [];
       for (const v of flattenArgs(rawArgs)) {
-        if (isErrorValue(v)) return v;
+        if (isErrorValue(v)) return scalarMatrix(v);
         const n = toNumberStrictOrNull(v);
         if (n !== null) nums.push(n);
       }
-      if (nums.length === 0) return { error: '#NUM!' };
+      if (nums.length === 0) return scalarMatrix({ error: '#NUM!' });
       nums.sort((a, b) => a - b);
       const mid = Math.floor(nums.length / 2);
-      return nums.length % 2 === 0 ? (nums[mid - 1] + nums[mid]) / 2 : nums[mid];
+      return scalarMatrix(nums.length % 2 === 0 ? (nums[mid - 1] + nums[mid]) / 2 : nums[mid]);
     }
     case 'PRODUCT': {
       let prod = 1;
       let found = false;
       for (const v of flattenArgs(rawArgs)) {
-        if (isErrorValue(v)) return v;
+        if (isErrorValue(v)) return scalarMatrix(v);
         const n = toNumberStrictOrNull(v);
         if (n !== null) {
           prod *= n;
           found = true;
         }
       }
-      return found ? prod : 0;
+      return scalarMatrix(found ? prod : 0);
     }
     case 'SUMPRODUCT': {
-      const arrays = rawArgs.map((a) => (Array.isArray(a) ? a : [a]));
-      if (arrays.length === 0) return 0;
+      const arrays = rawArgs.map((a) => matrixFlatten(a));
+      if (arrays.length === 0) return scalarMatrix(0);
       const len = arrays[0].length;
       let sum = 0;
       for (let idx = 0; idx < len; idx++) {
         let p = 1;
         for (const arr of arrays) {
           const v = arr[idx] ?? 0;
-          if (isErrorValue(v)) return v;
+          if (isErrorValue(v)) return scalarMatrix(v);
           const n = toNumberStrictOrNull(v);
           p *= n ?? 0;
         }
         sum += p;
       }
-      return sum;
+      return scalarMatrix(sum);
     }
     case 'COUNT': {
       let count = 0;
       for (const v of flattenArgs(rawArgs)) {
         if (toNumberStrictOrNull(v) !== null) count++;
       }
-      return count;
+      return scalarMatrix(count);
     }
     case 'COUNTA': {
       let count = 0;
       for (const v of flattenArgs(rawArgs)) {
         if (v !== null && v !== '') count++;
       }
-      return count;
+      return scalarMatrix(count);
     }
     case 'COUNTIF': {
-      if (rawArgs.length < 2) return { error: '#VALUE!' };
-      const range = Array.isArray(rawArgs[0]) ? rawArgs[0] : [rawArgs[0]];
-      const criteria = Array.isArray(rawArgs[1]) ? rawArgs[1][0] ?? null : rawArgs[1];
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const range = matrixFlatten(rawArgs[0]);
+      const criteriaArg = rawArgs[1];
+      if (isMultiCell(criteriaArg)) {
+        return broadcastUnary(criteriaArg, (crit) => {
+          let count = 0;
+          for (const v of range) {
+            if (matchesCriteria(v, crit)) count++;
+          }
+          return count;
+        });
+      }
+      const criteria = matrixScalar(criteriaArg);
       let count = 0;
       for (const v of range) {
         if (matchesCriteria(v, criteria)) count++;
       }
-      return count;
+      return scalarMatrix(count);
     }
     case 'SUMIF': {
-      if (rawArgs.length < 2) return { error: '#VALUE!' };
-      const range = Array.isArray(rawArgs[0]) ? rawArgs[0] : [rawArgs[0]];
-      const criteria = Array.isArray(rawArgs[1]) ? rawArgs[1][0] ?? null : rawArgs[1];
-      const sumRange =
-        rawArgs.length >= 3
-          ? Array.isArray(rawArgs[2])
-            ? rawArgs[2]
-            : [rawArgs[2]]
-          : range;
-      let total = 0;
-      for (let idx = 0; idx < range.length; idx++) {
-        if (matchesCriteria(range[idx], criteria)) {
-          const n = toNumberStrictOrNull(sumRange[idx] ?? null);
-          if (n !== null) total += n;
-        }
-      }
-      return total;
-    }
-    case 'AVERAGEIF': {
-      if (rawArgs.length < 2) return { error: '#VALUE!' };
-      const range = Array.isArray(rawArgs[0]) ? rawArgs[0] : [rawArgs[0]];
-      const criteria = Array.isArray(rawArgs[1]) ? rawArgs[1][0] ?? null : rawArgs[1];
-      const avgRange =
-        rawArgs.length >= 3
-          ? Array.isArray(rawArgs[2])
-            ? rawArgs[2]
-            : [rawArgs[2]]
-          : range;
-      let total = 0;
-      let count = 0;
-      for (let idx = 0; idx < range.length; idx++) {
-        if (matchesCriteria(range[idx], criteria)) {
-          const n = toNumberStrictOrNull(avgRange[idx] ?? null);
-          if (n !== null) {
-            total += n;
-            count++;
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const range = matrixFlatten(rawArgs[0]);
+      const sumRange = rawArgs.length >= 3 ? matrixFlatten(rawArgs[2]) : range;
+      const criteriaArg = rawArgs[1];
+      const computeSum = (crit: EvalValue): number => {
+        let total = 0;
+        for (let idx = 0; idx < range.length; idx++) {
+          if (matchesCriteria(range[idx], crit)) {
+            const n = toNumberStrictOrNull(sumRange[idx] ?? null);
+            if (n !== null) total += n;
           }
         }
+        return total;
+      };
+      if (isMultiCell(criteriaArg)) {
+        return broadcastUnary(criteriaArg, computeSum);
       }
-      return count === 0 ? { error: '#DIV/0!' } : total / count;
+      return scalarMatrix(computeSum(matrixScalar(criteriaArg)));
     }
+    case 'AVERAGEIF': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const range = matrixFlatten(rawArgs[0]);
+      const avgRange = rawArgs.length >= 3 ? matrixFlatten(rawArgs[2]) : range;
+      const criteriaArg = rawArgs[1];
+      const computeAvg = (crit: EvalValue): EvalValue => {
+        let total = 0;
+        let count = 0;
+        for (let idx = 0; idx < range.length; idx++) {
+          if (matchesCriteria(range[idx], crit)) {
+            const n = toNumberStrictOrNull(avgRange[idx] ?? null);
+            if (n !== null) {
+              total += n;
+              count++;
+            }
+          }
+        }
+        return count === 0 ? { error: '#DIV/0!' } : total / count;
+      };
+      if (isMultiCell(criteriaArg)) {
+        return broadcastUnary(criteriaArg, computeAvg);
+      }
+      return scalarMatrix(computeAvg(matrixScalar(criteriaArg)));
+    }
+    case 'COUNTBLANK': {
+      let count = 0;
+      for (const v of flattenArgs(rawArgs)) {
+        if (v === null || v === '') count++;
+      }
+      return scalarMatrix(count);
+    }
+    case 'COUNTIFS': {
+      if (rawArgs.length < 2 || rawArgs.length % 2 !== 0) return scalarMatrix({ error: '#VALUE!' });
+      const pairRanges: EvalValue[][] = [];
+      const criteriaMats: EvalMatrix[] = [];
+      for (let i = 0; i < rawArgs.length; i += 2) {
+        pairRanges.push(matrixFlatten(rawArgs[i]));
+        criteriaMats.push(rawArgs[i + 1]);
+      }
+      const len = pairRanges[0].length;
+      if (!pairRanges.every((r) => r.length === len)) return scalarMatrix({ error: '#VALUE!' });
+      const computeCount = (critVals: EvalValue[]): number => {
+        let count = 0;
+        for (let idx = 0; idx < len; idx++) {
+          let ok = true;
+          for (let p = 0; p < pairRanges.length; p++) {
+            if (!matchesCriteria(pairRanges[p][idx], critVals[p])) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) count++;
+        }
+        return count;
+      };
+      if (criteriaMats.some(isMultiCell)) {
+        return broadcastArgs(criteriaMats, computeCount);
+      }
+      return scalarMatrix(computeCount(criteriaMats.map(matrixScalar)));
+    }
+    case 'SUMIFS': {
+      if (rawArgs.length < 3 || (rawArgs.length - 1) % 2 !== 0) return scalarMatrix({ error: '#VALUE!' });
+      const sumRange = matrixFlatten(rawArgs[0]);
+      const pairRanges: EvalValue[][] = [];
+      const criteriaMats: EvalMatrix[] = [];
+      for (let i = 1; i < rawArgs.length; i += 2) {
+        pairRanges.push(matrixFlatten(rawArgs[i]));
+        criteriaMats.push(rawArgs[i + 1]);
+      }
+      const len = sumRange.length;
+      if (!pairRanges.every((r) => r.length === len)) return scalarMatrix({ error: '#VALUE!' });
+      const computeSumIfs = (critVals: EvalValue[]): EvalValue => {
+        let total = 0;
+        for (let idx = 0; idx < len; idx++) {
+          let ok = true;
+          for (let p = 0; p < pairRanges.length; p++) {
+            if (!matchesCriteria(pairRanges[p][idx], critVals[p])) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) {
+            const v = sumRange[idx];
+            if (isErrorValue(v)) return v;
+            const n = toNumberStrictOrNull(v);
+            if (n !== null) total += n;
+          }
+        }
+        return total;
+      };
+      if (criteriaMats.some(isMultiCell)) {
+        return broadcastArgs(criteriaMats, computeSumIfs);
+      }
+      return scalarMatrix(computeSumIfs(criteriaMats.map(matrixScalar)));
+    }
+    case 'AVERAGEIFS': {
+      if (rawArgs.length < 3 || (rawArgs.length - 1) % 2 !== 0) return scalarMatrix({ error: '#VALUE!' });
+      const avgRange = matrixFlatten(rawArgs[0]);
+      const pairRanges: EvalValue[][] = [];
+      const criteriaMats: EvalMatrix[] = [];
+      for (let i = 1; i < rawArgs.length; i += 2) {
+        pairRanges.push(matrixFlatten(rawArgs[i]));
+        criteriaMats.push(rawArgs[i + 1]);
+      }
+      const len = avgRange.length;
+      if (!pairRanges.every((r) => r.length === len)) return scalarMatrix({ error: '#VALUE!' });
+      const computeAvgIfs = (critVals: EvalValue[]): EvalValue => {
+        let total = 0;
+        let count = 0;
+        for (let idx = 0; idx < len; idx++) {
+          let ok = true;
+          for (let p = 0; p < pairRanges.length; p++) {
+            if (!matchesCriteria(pairRanges[p][idx], critVals[p])) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) {
+            const v = avgRange[idx];
+            if (isErrorValue(v)) return v;
+            const n = toNumberStrictOrNull(v);
+            if (n !== null) {
+              total += n;
+              count++;
+            }
+          }
+        }
+        return count === 0 ? { error: '#DIV/0!' } : total / count;
+      };
+      if (criteriaMats.some(isMultiCell)) {
+        return broadcastArgs(criteriaMats, computeAvgIfs);
+      }
+      return scalarMatrix(computeAvgIfs(criteriaMats.map(matrixScalar)));
+    }
+    case 'MINIFS': {
+      if (rawArgs.length < 3 || (rawArgs.length - 1) % 2 !== 0) return scalarMatrix({ error: '#VALUE!' });
+      const minRange = matrixFlatten(rawArgs[0]);
+      const pairRanges: EvalValue[][] = [];
+      const criteriaMats: EvalMatrix[] = [];
+      for (let i = 1; i < rawArgs.length; i += 2) {
+        pairRanges.push(matrixFlatten(rawArgs[i]));
+        criteriaMats.push(rawArgs[i + 1]);
+      }
+      const len = minRange.length;
+      if (!pairRanges.every((r) => r.length === len)) return scalarMatrix({ error: '#VALUE!' });
+      const computeMinIfs = (critVals: EvalValue[]): EvalValue => {
+        let min: number | null = null;
+        for (let idx = 0; idx < len; idx++) {
+          let ok = true;
+          for (let p = 0; p < pairRanges.length; p++) {
+            if (!matchesCriteria(pairRanges[p][idx], critVals[p])) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) {
+            const v = minRange[idx];
+            if (isErrorValue(v)) return v;
+            const n = toNumberStrictOrNull(v);
+            if (n !== null) min = min === null ? n : Math.min(min, n);
+          }
+        }
+        return min ?? 0;
+      };
+      if (criteriaMats.some(isMultiCell)) {
+        return broadcastArgs(criteriaMats, computeMinIfs);
+      }
+      return scalarMatrix(computeMinIfs(criteriaMats.map(matrixScalar)));
+    }
+    case 'MAXIFS': {
+      if (rawArgs.length < 3 || (rawArgs.length - 1) % 2 !== 0) return scalarMatrix({ error: '#VALUE!' });
+      const maxRange = matrixFlatten(rawArgs[0]);
+      const pairRanges: EvalValue[][] = [];
+      const criteriaMats: EvalMatrix[] = [];
+      for (let i = 1; i < rawArgs.length; i += 2) {
+        pairRanges.push(matrixFlatten(rawArgs[i]));
+        criteriaMats.push(rawArgs[i + 1]);
+      }
+      const len = maxRange.length;
+      if (!pairRanges.every((r) => r.length === len)) return scalarMatrix({ error: '#VALUE!' });
+      const computeMaxIfs = (critVals: EvalValue[]): EvalValue => {
+        let max: number | null = null;
+        for (let idx = 0; idx < len; idx++) {
+          let ok = true;
+          for (let p = 0; p < pairRanges.length; p++) {
+            if (!matchesCriteria(pairRanges[p][idx], critVals[p])) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) {
+            const v = maxRange[idx];
+            if (isErrorValue(v)) return v;
+            const n = toNumberStrictOrNull(v);
+            if (n !== null) max = max === null ? n : Math.max(max, n);
+          }
+        }
+        return max ?? 0;
+      };
+      if (criteriaMats.some(isMultiCell)) {
+        return broadcastArgs(criteriaMats, computeMaxIfs);
+      }
+      return scalarMatrix(computeMaxIfs(criteriaMats.map(matrixScalar)));
+    }
+    case 'SWITCH': {
+      if (rawArgs.length < 3) return scalarMatrix({ error: '#VALUE!' });
+      const exprMat = rawArgs[0];
+      const hasDefault = rawArgs.length % 2 === 0;
+      const pairEnd = hasDefault ? rawArgs.length - 1 : rawArgs.length;
+      const defaultMat = hasDefault ? rawArgs[rawArgs.length - 1] : scalarMatrix({ error: '#N/A' });
+
+      const evalSwitchSingle = (target: EvalValue): EvalMatrix => {
+        if (isErrorValue(target)) return scalarMatrix(target);
+        for (let i = 1; i < pairEnd; i += 2) {
+          const matchVal = matrixScalar(rawArgs[i]);
+          if (valuesEqualLoose(target, matchVal)) {
+            return rawArgs[i + 1];
+          }
+        }
+        return defaultMat;
+      };
+
+      if (isMultiCell(exprMat)) {
+        return broadcastUnary(exprMat, (target) => matrixScalar(evalSwitchSingle(target)));
+      }
+      return evalSwitchSingle(matrixScalar(exprMat));
+    }
+
+    // --- Dynamic Array Functions ---
+    case 'SEQUENCE': {
+      if (rawArgs.length < 1) return scalarMatrix({ error: '#VALUE!' });
+      const rows = Math.trunc(toNumber(matrixScalar(rawArgs[0])));
+      const cols = rawArgs.length >= 2 ? Math.trunc(toNumber(matrixScalar(rawArgs[1]))) : 1;
+      const start = rawArgs.length >= 3 ? toNumber(matrixScalar(rawArgs[2])) : 1;
+      const step = rawArgs.length >= 4 ? toNumber(matrixScalar(rawArgs[3])) : 1;
+      if (rows <= 0 || cols <= 0) return scalarMatrix({ error: '#CALC!' });
+      if (rows * cols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
+      const out: EvalMatrix = [];
+      let cur = start;
+      for (let r = 0; r < rows; r++) {
+        const row: EvalValue[] = [];
+        for (let c = 0; c < cols; c++) {
+          row.push(Math.round(cur * 1e12) / 1e12);
+          cur += step;
+        }
+        out.push(row);
+      }
+      return out;
+    }
+    case 'RANDARRAY': {
+      const rows = rawArgs.length >= 1 ? Math.trunc(toNumber(matrixScalar(rawArgs[0]))) : 1;
+      const cols = rawArgs.length >= 2 ? Math.trunc(toNumber(matrixScalar(rawArgs[1]))) : 1;
+      const min = rawArgs.length >= 3 ? toNumber(matrixScalar(rawArgs[2])) : 0;
+      const max = rawArgs.length >= 4 ? toNumber(matrixScalar(rawArgs[3])) : 1;
+      const whole = rawArgs.length >= 5 ? toBool(matrixScalar(rawArgs[4])) : false;
+      if (rows <= 0 || cols <= 0 || min > max) return scalarMatrix({ error: '#NUM!' });
+      if (rows * cols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
+      if (whole && (!Number.isInteger(min) || !Number.isInteger(max))) {
+        return scalarMatrix({ error: '#VALUE!' });
+      }
+      const out: EvalMatrix = [];
+      for (let r = 0; r < rows; r++) {
+        const row: EvalValue[] = [];
+        for (let c = 0; c < cols; c++) {
+          if (whole) {
+            row.push(Math.floor(Math.random() * (max - min + 1)) + min);
+          } else {
+            row.push(min + Math.random() * (max - min));
+          }
+        }
+        out.push(row);
+      }
+      return out;
+    }
+    case 'FILTER': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const arr = rawArgs[0];
+      const inc = rawArgs[1];
+      const ifEmpty = rawArgs.length >= 3 ? rawArgs[2] : null;
+      const ar = arr.length;
+      const ac = arr[0]?.length ?? 0;
+      const ir = inc.length;
+      const ic = inc[0]?.length ?? 0;
+
+      if (ir === ar && ic === 1) {
+        const out: EvalMatrix = [];
+        for (let r = 0; r < ar; r++) {
+          const v = inc[r][0];
+          if (isErrorValue(v)) return scalarMatrix(v);
+          if (toBool(v)) out.push([...arr[r]]);
+        }
+        if (out.length === 0) return ifEmpty ?? scalarMatrix({ error: '#CALC!' });
+        return out;
+      }
+      if (ir === 1 && ic === ac) {
+        const keepCols: number[] = [];
+        for (let c = 0; c < ac; c++) {
+          const v = inc[0][c];
+          if (isErrorValue(v)) return scalarMatrix(v);
+          if (toBool(v)) keepCols.push(c);
+        }
+        if (keepCols.length === 0) return ifEmpty ?? scalarMatrix({ error: '#CALC!' });
+        return arr.map((row) => keepCols.map((c) => row[c]));
+      }
+      if (ir === 1 && ic === 1) {
+        const v = inc[0][0];
+        if (isErrorValue(v)) return scalarMatrix(v);
+        if (toBool(v)) return arr;
+        return ifEmpty ?? scalarMatrix({ error: '#CALC!' });
+      }
+      return scalarMatrix({ error: '#VALUE!' });
+    }
+    case 'UNIQUE': {
+      if (rawArgs.length < 1) return scalarMatrix({ error: '#VALUE!' });
+      const arr = rawArgs[0];
+      const byCol = rawArgs.length >= 2 ? toBool(matrixScalar(rawArgs[1])) : false;
+      const exactlyOnce = rawArgs.length >= 3 ? toBool(matrixScalar(rawArgs[2])) : false;
+      const working = byCol ? transposeMatrix(arr) : arr;
+      const counts = new Map<string, number>();
+      const keys: string[] = [];
+      for (const row of working) {
+        const k = row.map(canonicalValueKey).join('\u0001');
+        keys.push(k);
+        counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+      const seen = new Set<string>();
+      const out: EvalMatrix = [];
+      for (let i = 0; i < working.length; i++) {
+        const k = keys[i];
+        if (exactlyOnce) {
+          if (counts.get(k) === 1) out.push([...working[i]]);
+        } else if (!seen.has(k)) {
+          seen.add(k);
+          out.push([...working[i]]);
+        }
+      }
+      if (out.length === 0) return scalarMatrix({ error: '#CALC!' });
+      return byCol ? transposeMatrix(out) : out;
+    }
+    case 'SORT': {
+      if (rawArgs.length < 1) return scalarMatrix({ error: '#VALUE!' });
+      const arr = rawArgs[0];
+      const sortIdx = rawArgs.length >= 2 ? Math.trunc(toNumber(matrixScalar(rawArgs[1]))) : 1;
+      const sortOrder = rawArgs.length >= 3 ? Math.trunc(toNumber(matrixScalar(rawArgs[2]))) : 1;
+      const byCol = rawArgs.length >= 4 ? toBool(matrixScalar(rawArgs[3])) : false;
+      if (sortOrder !== 1 && sortOrder !== -1) return scalarMatrix({ error: '#VALUE!' });
+      const working = (byCol ? transposeMatrix(arr) : arr).map((row) => [...row]);
+      const colCount = working[0]?.length ?? 0;
+      if (sortIdx < 1 || sortIdx > colCount) return scalarMatrix({ error: '#VALUE!' });
+      const idx = sortIdx - 1;
+      working.sort((a, b) => {
+        const cmp = compareForSort(a[idx], b[idx]);
+        // Keep blanks and errors at bottom even when descending
+        const aTail = a[idx] === null || a[idx] === '' || isErrorValue(a[idx]);
+        const bTail = b[idx] === null || b[idx] === '' || isErrorValue(b[idx]);
+        if (aTail || bTail) return cmp;
+        return sortOrder === -1 ? -cmp : cmp;
+      });
+      return byCol ? transposeMatrix(working) : working;
+    }
+    case 'SORTBY': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const arr = rawArgs[0];
+      const firstBy = rawArgs[1];
+      const byCol = firstBy.length === 1 && firstBy[0].length === (arr[0]?.length ?? 0) && arr.length > 1;
+      const working = (byCol ? transposeMatrix(arr) : arr).map((row) => [...row]);
+      const count = working.length;
+
+      const criteria: Array<{ keys: EvalValue[]; order: number }> = [];
+      let i = 1;
+      while (i < rawArgs.length) {
+        const byMat = rawArgs[i];
+        const flat = byCol ? byMat[0] ?? [] : byMat.map((r) => r[0]);
+        if (flat.length !== count) return scalarMatrix({ error: '#VALUE!' });
+        let order = 1;
+        if (i + 1 < rawArgs.length) {
+          const orderArg = rawArgs[i + 1];
+          if (!isMultiCell(orderArg)) {
+            const ordNum = Math.trunc(toNumber(matrixScalar(orderArg)));
+            if (ordNum !== 1 && ordNum !== -1) return scalarMatrix({ error: '#VALUE!' });
+            order = ordNum;
+            i += 2;
+          } else {
+            i += 1;
+          }
+        } else {
+          i += 1;
+        }
+        criteria.push({ keys: flat, order });
+      }
+
+      const indices = Array.from({ length: count }, (_, idx) => idx);
+      indices.sort((ia, ib) => {
+        for (const crit of criteria) {
+          const va = crit.keys[ia];
+          const vb = crit.keys[ib];
+          const cmp = compareForSort(va, vb);
+          if (cmp !== 0) {
+            const aTail = va === null || va === '' || isErrorValue(va);
+            const bTail = vb === null || vb === '' || isErrorValue(vb);
+            if (aTail || bTail) return cmp;
+            return crit.order === -1 ? -cmp : cmp;
+          }
+        }
+        return ia - ib;
+      });
+      const sorted = indices.map((idx) => working[idx]);
+      return byCol ? transposeMatrix(sorted) : sorted;
+    }
+    case 'TRANSPOSE': {
+      if (rawArgs.length < 1) return scalarMatrix({ error: '#VALUE!' });
+      return transposeMatrix(rawArgs[0]);
+    }
+    case 'TAKE': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const arr = rawArgs[0];
+      const ar = arr.length;
+      const ac = arr[0]?.length ?? 0;
+      const rReq = Math.trunc(toNumber(matrixScalar(rawArgs[1])));
+      const cReq = rawArgs.length >= 3 ? Math.trunc(toNumber(matrixScalar(rawArgs[2]))) : ac;
+      if (rReq === 0 || cReq === 0) return scalarMatrix({ error: '#CALC!' });
+      const rStart = rReq > 0 ? 0 : Math.max(0, ar + rReq);
+      const rEnd = rReq > 0 ? Math.min(ar, rReq) : ar;
+      const cStart = cReq > 0 ? 0 : Math.max(0, ac + cReq);
+      const cEnd = cReq > 0 ? Math.min(ac, cReq) : ac;
+      return arr.slice(rStart, rEnd).map((row) => row.slice(cStart, cEnd));
+    }
+    case 'DROP': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const arr = rawArgs[0];
+      const ar = arr.length;
+      const ac = arr[0]?.length ?? 0;
+      const rDrop = Math.trunc(toNumber(matrixScalar(rawArgs[1])));
+      const cDrop = rawArgs.length >= 3 ? Math.trunc(toNumber(matrixScalar(rawArgs[2]))) : 0;
+      const rStart = rDrop > 0 ? Math.min(ar, rDrop) : 0;
+      const rEnd = rDrop < 0 ? Math.max(0, ar + rDrop) : ar;
+      const cStart = cDrop > 0 ? Math.min(ac, cDrop) : 0;
+      const cEnd = cDrop < 0 ? Math.max(0, ac + cDrop) : ac;
+      if (rStart >= rEnd || cStart >= cEnd) return scalarMatrix({ error: '#CALC!' });
+      return arr.slice(rStart, rEnd).map((row) => row.slice(cStart, cEnd));
+    }
+    case 'HSTACK': {
+      if (rawArgs.length === 0) return scalarMatrix({ error: '#VALUE!' });
+      const maxRows = Math.max(...rawArgs.map((m) => m.length));
+      const totalCols = rawArgs.reduce((s, m) => s + (m[0]?.length ?? 0), 0);
+      if (maxRows * totalCols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
+      const out: EvalMatrix = [];
+      for (let r = 0; r < maxRows; r++) {
+        const row: EvalValue[] = [];
+        for (const m of rawArgs) {
+          const cols = m[0]?.length ?? 0;
+          if (r < m.length) {
+            for (let c = 0; c < cols; c++) row.push(m[r][c]);
+          } else {
+            for (let c = 0; c < cols; c++) row.push({ error: '#N/A' });
+          }
+        }
+        out.push(row);
+      }
+      return out;
+    }
+    case 'VSTACK': {
+      if (rawArgs.length === 0) return scalarMatrix({ error: '#VALUE!' });
+      const maxCols = Math.max(...rawArgs.map((m) => m[0]?.length ?? 0));
+      const totalRows = rawArgs.reduce((s, m) => s + m.length, 0);
+      if (totalRows * maxCols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
+      const out: EvalMatrix = [];
+      for (const m of rawArgs) {
+        for (const row of m) {
+          const next = [...row];
+          while (next.length < maxCols) next.push({ error: '#N/A' });
+          out.push(next);
+        }
+      }
+      return out;
+    }
+    case 'TOCOL':
+    case 'FLATTEN': {
+      if (rawArgs.length === 0) return scalarMatrix({ error: '#VALUE!' });
+      const ignore =
+        name === 'TOCOL' && rawArgs.length >= 2 ? Math.trunc(toNumber(matrixScalar(rawArgs[1]))) : 0;
+      const items = name === 'FLATTEN' ? flattenArgs(rawArgs) : matrixFlatten(rawArgs[0]);
+      const filtered = items.filter((v) => {
+        if ((ignore === 1 || ignore === 3) && (v === null || v === '')) return false;
+        if ((ignore === 2 || ignore === 3) && isErrorValue(v)) return false;
+        return true;
+      });
+      if (filtered.length === 0) return scalarMatrix({ error: '#CALC!' });
+      return filtered.map((v) => [v]);
+    }
+    case 'TOROW': {
+      if (rawArgs.length === 0) return scalarMatrix({ error: '#VALUE!' });
+      const ignore = rawArgs.length >= 2 ? Math.trunc(toNumber(matrixScalar(rawArgs[1]))) : 0;
+      const filtered = matrixFlatten(rawArgs[0]).filter((v) => {
+        if ((ignore === 1 || ignore === 3) && (v === null || v === '')) return false;
+        if ((ignore === 2 || ignore === 3) && isErrorValue(v)) return false;
+        return true;
+      });
+      if (filtered.length === 0) return scalarMatrix({ error: '#CALC!' });
+      return [filtered];
+    }
+    case 'WRAPROWS': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const flat = matrixFlatten(rawArgs[0]);
+      const wrapCount = Math.trunc(toNumber(matrixScalar(rawArgs[1])));
+      const pad = rawArgs.length >= 3 ? matrixScalar(rawArgs[2]) : { error: '#N/A' };
+      if (wrapCount < 1) return scalarMatrix({ error: '#VALUE!' });
+      const rows = Math.ceil(flat.length / wrapCount);
+      const out: EvalMatrix = [];
+      for (let r = 0; r < rows; r++) {
+        const row: EvalValue[] = [];
+        for (let c = 0; c < wrapCount; c++) {
+          const idx = r * wrapCount + c;
+          row.push(idx < flat.length ? flat[idx] : pad);
+        }
+        out.push(row);
+      }
+      return out;
+    }
+    case 'WRAPCOLS': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const flat = matrixFlatten(rawArgs[0]);
+      const wrapCount = Math.trunc(toNumber(matrixScalar(rawArgs[1])));
+      const pad = rawArgs.length >= 3 ? matrixScalar(rawArgs[2]) : { error: '#N/A' };
+      if (wrapCount < 1) return scalarMatrix({ error: '#VALUE!' });
+      const cols = Math.ceil(flat.length / wrapCount);
+      const out: EvalMatrix = Array.from({ length: wrapCount }, () => Array<EvalValue>(cols).fill(pad));
+      for (let i = 0; i < flat.length; i++) {
+        out[i % wrapCount][Math.floor(i / wrapCount)] = flat[i];
+      }
+      return out;
+    }
+    case 'CHOOSEROWS': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const arr = rawArgs[0];
+      const ar = arr.length;
+      const out: EvalMatrix = [];
+      for (let i = 1; i < rawArgs.length; i++) {
+        const idxRaw = Math.trunc(toNumber(matrixScalar(rawArgs[i])));
+        const idx = idxRaw > 0 ? idxRaw - 1 : idxRaw < 0 ? ar + idxRaw : -1;
+        if (idx < 0 || idx >= ar) return scalarMatrix({ error: '#VALUE!' });
+        out.push([...arr[idx]]);
+      }
+      return out;
+    }
+    case 'CHOOSECOLS': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const arr = rawArgs[0];
+      const ac = arr[0]?.length ?? 0;
+      const colIndices: number[] = [];
+      for (let i = 1; i < rawArgs.length; i++) {
+        const idxRaw = Math.trunc(toNumber(matrixScalar(rawArgs[i])));
+        const idx = idxRaw > 0 ? idxRaw - 1 : idxRaw < 0 ? ac + idxRaw : -1;
+        if (idx < 0 || idx >= ac) return scalarMatrix({ error: '#VALUE!' });
+        colIndices.push(idx);
+      }
+      return arr.map((row) => colIndices.map((ci) => row[ci]));
+    }
+    case 'INDEX': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const arr = rawArgs[0];
+      const ar = arr.length;
+      const ac = arr[0]?.length ?? 0;
+      const rRaw = Math.trunc(toNumber(matrixScalar(rawArgs[1])));
+      const cRaw = rawArgs.length >= 3 ? Math.trunc(toNumber(matrixScalar(rawArgs[2]))) : ac === 1 ? 1 : 0;
+      if (rRaw === 0 && cRaw === 0) return arr;
+      if (rRaw === 0) {
+        if (cRaw < 1 || cRaw > ac) return scalarMatrix({ error: '#REF!' });
+        return arr.map((row) => [row[cRaw - 1]]);
+      }
+      if (cRaw === 0) {
+        if (rRaw < 1 || rRaw > ar) return scalarMatrix({ error: '#REF!' });
+        return [[...arr[rRaw - 1]]];
+      }
+      if (rRaw < 1 || rRaw > ar || cRaw < 1 || cRaw > ac) return scalarMatrix({ error: '#REF!' });
+      return scalarMatrix(arr[rRaw - 1][cRaw - 1]);
+    }
+    case 'XLOOKUP': {
+      if (rawArgs.length < 3) return scalarMatrix({ error: '#VALUE!' });
+      const lookupValMat = rawArgs[0];
+      const lookupArr = rawArgs[1];
+      const returnArr = rawArgs[2];
+      const ifNotFound = rawArgs.length >= 4 ? rawArgs[3] : scalarMatrix({ error: '#N/A' });
+
+      const byCol = lookupArr.length === 1 && lookupArr[0].length > 1;
+      const keys = byCol ? lookupArr[0] : lookupArr.map((r) => r[0]);
+      const retCount = byCol ? returnArr[0]?.length ?? 0 : returnArr.length;
+      if (keys.length !== retCount) return scalarMatrix({ error: '#VALUE!' });
+
+      const lookupSingle = (lv: EvalValue): EvalMatrix => {
+        for (let idx = 0; idx < keys.length; idx++) {
+          if (valuesEqualLoose(keys[idx], lv)) {
+            if (byCol) {
+              return returnArr.map((row) => [row[idx]]);
+            }
+            return [[...returnArr[idx]]];
+          }
+        }
+        return ifNotFound;
+      };
+
+      if (isMultiCell(lookupValMat)) {
+        return broadcastUnary(lookupValMat, (lv) => matrixScalar(lookupSingle(lv)));
+      }
+      return lookupSingle(matrixScalar(lookupValMat));
+    }
+
+    // --- Math & Utility Functions (broadcast over dynamic arrays) ---
     case 'ROUND': {
-      const val = toNumber(singleArg(rawArgs[0]));
-      const digits = rawArgs.length >= 2 ? Math.trunc(toNumber(singleArg(rawArgs[1]))) : 0;
-      const factor = Math.pow(10, digits);
-      return Math.round((val + Number.EPSILON) * factor) / factor;
+      const a = rawArgs[0] ?? scalarMatrix(null);
+      const b = rawArgs[1] ?? scalarMatrix(0);
+      return broadcastBinary(a, b, (v, dVal) => {
+        const val = toNumber(v);
+        const digits = Math.trunc(toNumber(dVal));
+        const factor = Math.pow(10, digits);
+        return Math.round((val + Number.EPSILON) * factor) / factor;
+      });
     }
     case 'ROUNDUP': {
-      const val = toNumber(singleArg(rawArgs[0]));
-      const digits = rawArgs.length >= 2 ? Math.trunc(toNumber(singleArg(rawArgs[1]))) : 0;
-      const factor = Math.pow(10, digits);
-      return (val >= 0 ? Math.ceil(val * factor) : Math.floor(val * factor)) / factor;
+      const a = rawArgs[0] ?? scalarMatrix(null);
+      const b = rawArgs[1] ?? scalarMatrix(0);
+      return broadcastBinary(a, b, (v, dVal) => {
+        const val = toNumber(v);
+        const digits = Math.trunc(toNumber(dVal));
+        const factor = Math.pow(10, digits);
+        return (val >= 0 ? Math.ceil(val * factor) : Math.floor(val * factor)) / factor;
+      });
     }
     case 'ROUNDDOWN': {
-      const val = toNumber(singleArg(rawArgs[0]));
-      const digits = rawArgs.length >= 2 ? Math.trunc(toNumber(singleArg(rawArgs[1]))) : 0;
-      const factor = Math.pow(10, digits);
-      return Math.trunc(val * factor) / factor;
+      const a = rawArgs[0] ?? scalarMatrix(null);
+      const b = rawArgs[1] ?? scalarMatrix(0);
+      return broadcastBinary(a, b, (v, dVal) => {
+        const val = toNumber(v);
+        const digits = Math.trunc(toNumber(dVal));
+        const factor = Math.pow(10, digits);
+        return Math.trunc(val * factor) / factor;
+      });
     }
     case 'ABS':
-      return Math.abs(toNumber(singleArg(rawArgs[0])));
-    case 'SQRT': {
-      const n = toNumber(singleArg(rawArgs[0]));
-      return n < 0 ? { error: '#NUM!' } : Math.sqrt(n);
-    }
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => Math.abs(toNumber(v)));
+    case 'SQRT':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => {
+        const n = toNumber(v);
+        return n < 0 ? { error: '#NUM!' } : Math.sqrt(n);
+      });
     case 'POWER':
-      return Math.pow(toNumber(singleArg(rawArgs[0])), toNumber(singleArg(rawArgs[1])));
-    case 'MOD': {
-      const a = toNumber(singleArg(rawArgs[0]));
-      const b = toNumber(singleArg(rawArgs[1]));
-      return b === 0 ? { error: '#DIV/0!' } : a - b * Math.floor(a / b);
-    }
+      return broadcastBinary(
+        rawArgs[0] ?? scalarMatrix(null),
+        rawArgs[1] ?? scalarMatrix(1),
+        (a, b) => Math.pow(toNumber(a), toNumber(b)),
+      );
+    case 'MOD':
+      return broadcastBinary(
+        rawArgs[0] ?? scalarMatrix(null),
+        rawArgs[1] ?? scalarMatrix(1),
+        (av, bv) => {
+          const a = toNumber(av);
+          const b = toNumber(bv);
+          return b === 0 ? { error: '#DIV/0!' } : a - b * Math.floor(a / b);
+        },
+      );
     case 'INT':
-      return Math.floor(toNumber(singleArg(rawArgs[0])));
-    case 'FLOOR': {
-      const n = toNumber(singleArg(rawArgs[0]));
-      const sig = rawArgs.length >= 2 ? toNumber(singleArg(rawArgs[1])) : 1;
-      return sig === 0 ? { error: '#DIV/0!' } : Math.floor(n / sig) * sig;
-    }
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => Math.floor(toNumber(v)));
+    case 'FLOOR':
+      return broadcastBinary(
+        rawArgs[0] ?? scalarMatrix(null),
+        rawArgs[1] ?? scalarMatrix(1),
+        (nv, sv) => {
+          const n = toNumber(nv);
+          const sig = toNumber(sv);
+          return sig === 0 ? { error: '#DIV/0!' } : Math.floor(n / sig) * sig;
+        },
+      );
     case 'CEIL':
-    case 'CEILING': {
-      const n = toNumber(singleArg(rawArgs[0]));
-      const sig = rawArgs.length >= 2 ? toNumber(singleArg(rawArgs[1])) : 1;
-      return sig === 0 ? { error: '#DIV/0!' } : Math.ceil(n / sig) * sig;
-    }
+    case 'CEILING':
+      return broadcastBinary(
+        rawArgs[0] ?? scalarMatrix(null),
+        rawArgs[1] ?? scalarMatrix(1),
+        (nv, sv) => {
+          const n = toNumber(nv);
+          const sig = toNumber(sv);
+          return sig === 0 ? { error: '#DIV/0!' } : Math.ceil(n / sig) * sig;
+        },
+      );
     case 'AND':
-      return flattenArgs(rawArgs).every((v) => {
-        if (isErrorValue(v)) throw new Error(v.error);
-        if (typeof v === 'boolean') return v;
-        return toNumber(v) !== 0;
-      });
+      return scalarMatrix(
+        flattenArgs(rawArgs).every((v) => {
+          if (isErrorValue(v)) throw new Error(v.error);
+          if (typeof v === 'boolean') return v;
+          return toNumber(v) !== 0;
+        }),
+      );
     case 'OR':
-      return flattenArgs(rawArgs).some((v) => {
-        if (isErrorValue(v)) throw new Error(v.error);
-        if (typeof v === 'boolean') return v;
-        return toNumber(v) !== 0;
+      return scalarMatrix(
+        flattenArgs(rawArgs).some((v) => {
+          if (isErrorValue(v)) throw new Error(v.error);
+          if (typeof v === 'boolean') return v;
+          return toNumber(v) !== 0;
+        }),
+      );
+    case 'NOT':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => {
+        if (isErrorValue(v)) return v;
+        if (typeof v === 'boolean') return !v;
+        return toNumber(v) === 0;
       });
-    case 'NOT': {
-      const v = singleArg(rawArgs[0]);
-      if (typeof v === 'boolean') return !v;
-      return toNumber(v) === 0;
-    }
-    case 'ISBLANK': {
-      const v = singleArg(rawArgs[0]);
-      return v === null || v === '';
-    }
-    case 'ISNUMBER': {
-      const v = singleArg(rawArgs[0]);
-      return typeof v === 'number' || (typeof v === 'string' && toNumberStrictOrNull(v) !== null);
-    }
+    case 'ISBLANK':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => v === null || v === '');
+    case 'ISNUMBER':
+      return broadcastUnary(
+        rawArgs[0] ?? scalarMatrix(null),
+        (v) => typeof v === 'number' || (typeof v === 'string' && toNumberStrictOrNull(v) !== null),
+      );
     case 'CONCAT':
     case 'CONCATENATE':
-      return flattenArgs(rawArgs).map((v) => toString(v)).join('');
+      return scalarMatrix(flattenArgs(rawArgs).map((v) => toString(v)).join(''));
     case 'UPPER':
-      return toString(singleArg(rawArgs[0])).toUpperCase();
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => toString(v).toUpperCase());
     case 'LOWER':
-      return toString(singleArg(rawArgs[0])).toLowerCase();
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => toString(v).toLowerCase());
     case 'PROPER':
-      return toString(singleArg(rawArgs[0])).replace(/\w\S*/g, (t) => t[0].toUpperCase() + t.slice(1).toLowerCase());
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) =>
+        toString(v).replace(/\w\S*/g, (t) => t[0].toUpperCase() + t.slice(1).toLowerCase()),
+      );
     case 'TRIM':
-      return toString(singleArg(rawArgs[0])).trim().replace(/\s+/g, ' ');
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) =>
+        toString(v).trim().replace(/\s+/g, ' '),
+      );
     case 'LEN':
-      return toString(singleArg(rawArgs[0])).length;
-    case 'LEFT': {
-      const s = toString(singleArg(rawArgs[0]));
-      const n = rawArgs.length >= 2 ? Math.max(0, Math.trunc(toNumber(singleArg(rawArgs[1])))) : 1;
-      return s.slice(0, n);
-    }
-    case 'RIGHT': {
-      const s = toString(singleArg(rawArgs[0]));
-      const n = rawArgs.length >= 2 ? Math.max(0, Math.trunc(toNumber(singleArg(rawArgs[1])))) : 1;
-      return n === 0 ? '' : s.slice(-n);
-    }
-    case 'MID': {
-      const s = toString(singleArg(rawArgs[0]));
-      const start = Math.max(1, Math.trunc(toNumber(singleArg(rawArgs[1]))));
-      const len = Math.max(0, Math.trunc(toNumber(singleArg(rawArgs[2]))));
-      return s.slice(start - 1, start - 1 + len);
-    }
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => toString(v).length);
+    case 'LEFT':
+      return broadcastBinary(
+        rawArgs[0] ?? scalarMatrix(''),
+        rawArgs[1] ?? scalarMatrix(1),
+        (sv, nv) => {
+          const s = toString(sv);
+          const n = Math.max(0, Math.trunc(toNumber(nv)));
+          return s.slice(0, n);
+        },
+      );
+    case 'RIGHT':
+      return broadcastBinary(
+        rawArgs[0] ?? scalarMatrix(''),
+        rawArgs[1] ?? scalarMatrix(1),
+        (sv, nv) => {
+          const s = toString(sv);
+          const n = Math.max(0, Math.trunc(toNumber(nv)));
+          return n === 0 ? '' : s.slice(-n);
+        },
+      );
+    case 'MID':
+      return broadcastArgs(
+        [
+          rawArgs[0] ?? scalarMatrix(''),
+          rawArgs[1] ?? scalarMatrix(1),
+          rawArgs[2] ?? scalarMatrix(0),
+        ],
+        ([sv, stv, lv]) => {
+          const s = toString(sv);
+          const start = Math.max(1, Math.trunc(toNumber(stv)));
+          const len = Math.max(0, Math.trunc(toNumber(lv)));
+          return s.slice(start - 1, start - 1 + len);
+        },
+      );
     case 'TODAY': {
       const d = new Date();
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      return scalarMatrix(
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+      );
     }
     case 'NOW': {
       const d = new Date();
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      return scalarMatrix(
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+      );
     }
     default:
-      return { error: '#NAME?' };
+      return scalarMatrix({ error: '#NAME?' });
   }
 }
 
-function singleArg(a: EvalArg | undefined): EvalValue {
-  if (a === undefined) return null;
-  return Array.isArray(a) ? (a[0] ?? null) : a;
+function parseStaticCell(raw: string, style?: CellStyle): EvalValue {
+  const trimmed = raw.trim();
+  if (style?.numFormat === 'text') return raw;
+  if (trimmed.toUpperCase() === 'TRUE') return true;
+  if (trimmed.toUpperCase() === 'FALSE') return false;
+  if (
+    /^-?\d{1,3}(,\d{3})*(\.\d+)?%?$|^-?\d*(\.\d+)?%?$/.test(trimmed) &&
+    trimmed !== '' &&
+    trimmed !== '.' &&
+    trimmed !== '-' &&
+    trimmed !== '%'
+  ) {
+    if (trimmed.endsWith('%')) {
+      const n = Number(trimmed.slice(0, -1).replace(/,/g, ''));
+      if (Number.isFinite(n)) return n / 100;
+    } else {
+      const n = Number(trimmed.replace(/,/g, ''));
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  if (/^[$€£]-?\d{1,3}(,\d{3})*(\.\d+)?$|^[$€£]-?\d+(\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed.slice(1).replace(/,/g, ''));
+    if (Number.isFinite(n)) return n;
+  }
+  return raw;
 }
 
-export function evaluateSheet(sheet: SheetData): Record<string, EvalValue> {
+function runEvaluationPass(
+  sheet: SheetData,
+  seededSpillOwners: Record<string, string>,
+): {
+  result: SheetEvalResult;
+  readEmptyCells: Set<string>;
+} {
   const cache: Record<string, EvalValue> = {};
+  const anchorMatrices: Record<string, EvalMatrix> = {};
+  const spilledFrom: Record<string, string> = {};
+  const spillRanges: Record<string, SpillRangeInfo> = {};
+  const spillErrors: Record<string, string> = {};
   const visiting = new Set<string>();
+  const evaluatedAnchors = new Set<string>();
+  const readEmptyCells = new Set<string>();
+
+  const cellHasAuthoredValue = (k: string): boolean => {
+    const c = sheet.cells[k];
+    return !!c && c.raw !== '';
+  };
+
+  // Phase 1: populate all static (non-formula) cells
+  for (const key of Object.keys(sheet.cells)) {
+    const cell = sheet.cells[key];
+    if (!cell || cell.raw === '') continue;
+    if (!cell.raw.startsWith('=')) {
+      cache[key] = parseStaticCell(cell.raw, cell.style);
+    }
+  }
 
   const evalCell = (key: string): EvalValue => {
     if (key in cache) return cache[key];
     if (visiting.has(key)) return { error: '#CYCLE!' };
 
+    // If a previous pass showed this empty cell is populated by a spill anchor, resolve the anchor first
+    if (!cellHasAuthoredValue(key) && seededSpillOwners[key] && seededSpillOwners[key] !== key) {
+      const owner = seededSpillOwners[key];
+      if (!evaluatedAnchors.has(owner)) {
+        evalCell(owner);
+      }
+      if (key in cache) return cache[key];
+    }
+
     const cell = sheet.cells[key];
     if (!cell || cell.raw === '') {
+      readEmptyCells.add(key);
       cache[key] = null;
       return null;
     }
 
     const raw = cell.raw;
     if (!raw.startsWith('=')) {
-      const trimmed = raw.trim();
-      if (cell.style?.numFormat === 'text') {
-        cache[key] = raw;
-        return raw;
-      }
-      if (trimmed.toUpperCase() === 'TRUE') {
-        cache[key] = true;
-        return true;
-      }
-      if (trimmed.toUpperCase() === 'FALSE') {
-        cache[key] = false;
-        return false;
-      }
-      // Accept plain numeric or percentage strings as numeric values
-      if (/^-?\d{1,3}(,\d{3})*(\.\d+)?%?$|^-?\d*(\.\d+)?%?$/.test(trimmed) && trimmed !== '' && trimmed !== '.' && trimmed !== '-' && trimmed !== '%') {
-        if (trimmed.endsWith('%')) {
-          const n = Number(trimmed.slice(0, -1).replace(/,/g, ''));
-          if (Number.isFinite(n)) {
-            cache[key] = n / 100;
-            return cache[key];
-          }
-        } else {
-          const n = Number(trimmed.replace(/,/g, ''));
-          if (Number.isFinite(n)) {
-            cache[key] = n;
-            return n;
-          }
-        }
-      }
-      // Currency input like "$1,250.50"
-      if (/^[$€£]-?\d{1,3}(,\d{3})*(\.\d+)?$|^[$€£]-?\d+(\.\d+)?$/.test(trimmed)) {
-        const n = Number(trimmed.slice(1).replace(/,/g, ''));
-        if (Number.isFinite(n)) {
-          cache[key] = n;
-          return n;
-        }
-      }
-      cache[key] = raw;
-      return raw;
+      const v = parseStaticCell(raw, cell.style);
+      cache[key] = v;
+      return v;
     }
 
     visiting.add(key);
+    evaluatedAnchors.add(key);
     try {
       const tokens = tokenize(raw.slice(1));
       let pos = 0;
@@ -632,7 +1500,7 @@ export function evaluateSheet(sheet: SheetData): Record<string, EvalValue> {
       const peek = () => tokens[pos];
       const consume = () => tokens[pos++];
 
-      const evalRange = (aRef: string, bRef: string): EvalValue[] => {
+      const evalRange = (aRef: string, bRef: string): EvalMatrix => {
         const a = parseCellRef(aRef);
         const b = parseCellRef(bRef);
         if (!a || !b) throw new Error('#REF!');
@@ -640,132 +1508,198 @@ export function evaluateSheet(sheet: SheetData): Record<string, EvalValue> {
         const r2 = Math.max(a.row, b.row);
         const c1 = Math.min(a.col, b.col);
         const c2 = Math.max(a.col, b.col);
-        const vals: EvalValue[] = [];
+        const mat: EvalMatrix = [];
         for (let r = r1; r <= r2; r++) {
+          const row: EvalValue[] = [];
           for (let c = c1; c <= c2; c++) {
-            vals.push(evalCell(cellKey(r, c)));
+            row.push(evalCell(cellKey(r, c)));
           }
+          mat.push(row);
         }
-        return vals;
+        return mat;
       };
 
-      const parseComparison = (): EvalValue => {
+      const evalSpillRef = (refToken: string): EvalMatrix => {
+        const parsed = parseCellRef(refToken);
+        if (!parsed) throw new Error('#REF!');
+        const targetKey = cellKey(parsed.row, parsed.col);
+        if (targetKey === key) throw new Error('#CYCLE!');
+        if (!evaluatedAnchors.has(targetKey)) {
+          evalCell(targetKey);
+        }
+        if (targetKey in anchorMatrices) {
+          return anchorMatrices[targetKey];
+        }
+        return scalarMatrix(cache[targetKey] ?? null);
+      };
+
+      const skipBalancedArg = () => {
+        let depth = 0;
+        while (peek().type !== 'eof') {
+          const t = peek().type;
+          if (t === 'lparen' || t === 'lbrace') depth++;
+          else if (t === 'rparen' || t === 'rbrace') {
+            if (depth === 0) return;
+            depth--;
+          } else if (t === 'comma' && depth === 0) {
+            return;
+          }
+          consume();
+        }
+      };
+
+      const parseComparison = (): EvalMatrix => {
         let left = parseConcat();
         while (peek().type === 'op' && ['=', '<>', '<', '>', '<=', '>='].includes(peek().value)) {
           const op = consume().value;
           const right = parseConcat();
-          if (isErrorValue(left)) return left;
-          if (isErrorValue(right)) return right;
-          const cmp = compareValues(left, right);
-          if (op === '=') left = cmp === 0;
-          else if (op === '<>') left = cmp !== 0;
-          else if (op === '<') left = cmp < 0;
-          else if (op === '>') left = cmp > 0;
-          else if (op === '<=') left = cmp <= 0;
-          else if (op === '>=') left = cmp >= 0;
+          left = broadcastBinary(left, right, (lv, rv) => {
+            if (isErrorValue(lv)) return lv;
+            if (isErrorValue(rv)) return rv;
+            const cmp = compareValues(lv, rv);
+            if (op === '=') return cmp === 0;
+            if (op === '<>') return cmp !== 0;
+            if (op === '<') return cmp < 0;
+            if (op === '>') return cmp > 0;
+            if (op === '<=') return cmp <= 0;
+            return cmp >= 0;
+          });
         }
         return left;
       };
 
-      const parseConcat = (): EvalValue => {
+      const parseConcat = (): EvalMatrix => {
         let left = parseAddSub();
         while (peek().type === 'op' && peek().value === '&') {
           consume();
           const right = parseAddSub();
-          left = toString(left) + toString(right);
+          left = broadcastBinary(left, right, (lv, rv) => toString(lv) + toString(rv));
         }
         return left;
       };
 
-      const parseAddSub = (): EvalValue => {
+      const parseAddSub = (): EvalMatrix => {
         let left = parseMulDiv();
         while (peek().type === 'op' && (peek().value === '+' || peek().value === '-')) {
           const op = consume().value;
           const right = parseMulDiv();
-          const a = toNumber(left);
-          const b = toNumber(right);
-          left = op === '+' ? a + b : a - b;
+          left = broadcastBinary(left, right, (lv, rv) => {
+            const a = toNumber(lv);
+            const b = toNumber(rv);
+            return op === '+' ? a + b : a - b;
+          });
         }
         return left;
       };
 
-      const parseMulDiv = (): EvalValue => {
+      const parseMulDiv = (): EvalMatrix => {
         let left = parsePower();
         while (peek().type === 'op' && (peek().value === '*' || peek().value === '/')) {
           const op = consume().value;
           const right = parsePower();
-          const a = toNumber(left);
-          const b = toNumber(right);
-          if (op === '/') {
-            if (b === 0) throw new Error('#DIV/0!');
-            left = a / b;
-          } else {
-            left = a * b;
-          }
+          left = broadcastBinary(left, right, (lv, rv) => {
+            const a = toNumber(lv);
+            const b = toNumber(rv);
+            if (op === '/') {
+              if (b === 0) return { error: '#DIV/0!' };
+              return a / b;
+            }
+            return a * b;
+          });
         }
         return left;
       };
 
-      const parsePower = (): EvalValue => {
+      const parsePower = (): EvalMatrix => {
         let left = parseUnary();
         if (peek().type === 'op' && peek().value === '^') {
           consume();
           const right = parsePower();
-          left = Math.pow(toNumber(left), toNumber(right));
+          left = broadcastBinary(left, right, (lv, rv) => Math.pow(toNumber(lv), toNumber(rv)));
         }
         return left;
       };
 
-      const parseUnary = (): EvalValue => {
+      const parseUnary = (): EvalMatrix => {
         if (peek().type === 'op' && peek().value === '-') {
           consume();
-          return -toNumber(parseUnary());
+          return broadcastUnary(parseUnary(), (v) => -toNumber(v));
         }
         if (peek().type === 'op' && peek().value === '+') {
           consume();
-          return toNumber(parseUnary());
+          return broadcastUnary(parseUnary(), (v) => toNumber(v));
         }
         return parsePostfix();
       };
 
-      const parsePostfix = (): EvalValue => {
+      const parsePostfix = (): EvalMatrix => {
         let val = parsePrimary();
         while (peek().type === 'percent') {
           consume();
-          val = toNumber(val) / 100;
+          val = broadcastUnary(val, (v) => toNumber(v) / 100);
         }
         return val;
       };
 
-      const parseArg = (): EvalArg => {
-        if (peek().type === 'ref' && tokens[pos + 1]?.type === 'colon' && tokens[pos + 2]?.type === 'ref') {
-          const start = consume().value;
-          consume(); // :
-          const end = consume().value;
-          return evalRange(start, end);
+      const parseArrayLiteral = (): EvalMatrix => {
+        consume(); // {
+        const rows: EvalValue[][] = [];
+        let currentRow: EvalValue[] = [];
+        if (peek().type !== 'rbrace') {
+          while (true) {
+            const item = parseComparison();
+            currentRow.push(matrixScalar(item));
+            if (peek().type === 'comma') {
+              consume();
+            } else if (peek().type === 'semicolon') {
+              consume();
+              rows.push(currentRow);
+              currentRow = [];
+            } else {
+              break;
+            }
+          }
+          rows.push(currentRow);
         }
-        return parseComparison();
+        if (peek().type !== 'rbrace') throw new Error('#ERROR!');
+        consume(); // }
+        if (rows.length === 0) throw new Error('#VALUE!');
+        const width = rows[0].length;
+        if (rows.some((r) => r.length !== width)) throw new Error('#VALUE!');
+        return rows;
       };
 
-      const parsePrimary = (): EvalValue => {
+      const parsePrimary = (): EvalMatrix => {
         const tok = peek();
         if (tok.type === 'number') {
           consume();
-          return Number(tok.value);
+          return scalarMatrix(Number(tok.value));
         }
         if (tok.type === 'string') {
           consume();
-          return tok.value;
+          return scalarMatrix(tok.value);
         }
         if (tok.type === 'bool') {
           consume();
-          return tok.value === 'TRUE';
+          return scalarMatrix(tok.value === 'TRUE');
+        }
+        if (tok.type === 'lbrace') {
+          return parseArrayLiteral();
         }
         if (tok.type === 'ref') {
           consume();
+          if (peek().type === 'colon' && tokens[pos + 1]?.type === 'ref') {
+            consume(); // :
+            const end = consume().value;
+            return evalRange(tok.value, end);
+          }
+          if (peek().type === 'hash') {
+            consume(); // #
+            return evalSpillRef(tok.value);
+          }
           const parsed = parseCellRef(tok.value);
           if (!parsed) throw new Error('#REF!');
-          return evalCell(cellKey(parsed.row, parsed.col));
+          return scalarMatrix(evalCell(cellKey(parsed.row, parsed.col)));
         }
         if (tok.type === 'ident') {
           const name = consume().value;
@@ -774,46 +1708,65 @@ export function evaluateSheet(sheet: SheetData): Record<string, EvalValue> {
 
           if (name === 'IF') {
             const cond = parseComparison();
-            const isTrue = isErrorValue(cond) ? cond : typeof cond === 'boolean' ? cond : toNumber(cond) !== 0;
-            let trueVal: EvalValue = true;
-            let falseVal: EvalValue = false;
+            if (!isMultiCell(cond)) {
+              const condScalar = matrixScalar(cond);
+              const isTrue = isErrorValue(condScalar)
+                ? condScalar
+                : typeof condScalar === 'boolean'
+                  ? condScalar
+                  : toNumber(condScalar) !== 0;
+              let trueVal: EvalMatrix = scalarMatrix(true);
+              let falseVal: EvalMatrix = scalarMatrix(false);
+              if (peek().type === 'comma') {
+                consume();
+                if (isErrorValue(isTrue)) skipBalancedArg();
+                else if (isTrue) trueVal = parseComparison();
+                else skipBalancedArg();
+              }
+              if (peek().type === 'comma') {
+                consume();
+                if (isErrorValue(isTrue)) skipBalancedArg();
+                else if (!isTrue) falseVal = parseComparison();
+                else skipBalancedArg();
+              }
+              if (peek().type !== 'rparen') throw new Error('#ERROR!');
+              consume();
+              if (isErrorValue(isTrue)) return scalarMatrix(isTrue);
+              return isTrue ? trueVal : falseVal;
+            }
+            // Dynamic-array IF: broadcast across condition & both branches
+            let trueVal: EvalMatrix = scalarMatrix(true);
+            let falseVal: EvalMatrix = scalarMatrix(false);
             if (peek().type === 'comma') {
               consume();
-              if (isErrorValue(isTrue)) {
-                skipBalancedArg();
-              } else if (isTrue) {
-                trueVal = parseComparison();
-              } else {
-                skipBalancedArg();
-              }
+              trueVal = parseComparison();
             }
             if (peek().type === 'comma') {
               consume();
-              if (isErrorValue(isTrue)) {
-                skipBalancedArg();
-              } else if (!isTrue) {
-                falseVal = parseComparison();
-              } else {
-                skipBalancedArg();
-              }
+              falseVal = parseComparison();
             }
             if (peek().type !== 'rparen') throw new Error('#ERROR!');
             consume();
-            if (isErrorValue(isTrue)) return isTrue;
-            return isTrue ? trueVal : falseVal;
+            return broadcastArgs([cond, trueVal, falseVal], ([cv, tv, fv]) => {
+              if (isErrorValue(cv)) return cv;
+              return toBool(cv) ? tv : fv;
+            });
           }
 
-          if (name === 'IFERROR') {
-            let first: EvalValue;
+          if (name === 'IFERROR' || name === 'IFNA') {
+            const isTargetError = (v: EvalValue) =>
+              isErrorValue(v) && (name === 'IFERROR' || v.error === '#N/A');
+            let first: EvalMatrix;
             try {
               first = parseComparison();
             } catch (e) {
-              first = { error: e instanceof Error ? e.message : '#ERROR!' };
+              first = scalarMatrix({ error: e instanceof Error ? e.message : '#ERROR!' });
             }
-            let fallback: EvalValue = '';
+            const hasErr = matrixFlatten(first).some(isTargetError);
+            let fallback: EvalMatrix = scalarMatrix('');
             if (peek().type === 'comma') {
               consume();
-              if (isErrorValue(first)) {
+              if (hasErr) {
                 fallback = parseComparison();
               } else {
                 skipBalancedArg();
@@ -821,15 +1774,108 @@ export function evaluateSheet(sheet: SheetData): Record<string, EvalValue> {
             }
             if (peek().type !== 'rparen') throw new Error('#ERROR!');
             consume();
-            return isErrorValue(first) ? fallback : first;
+            if (!hasErr) return first;
+            return broadcastBinary(first, fallback, (v, fb) => (isTargetError(v) ? fb : v));
           }
 
-          const args: EvalArg[] = [];
+          if (name === 'IFS') {
+            const pairs: Array<{ cond: EvalMatrix; val: EvalMatrix }> = [];
+            let shortCircuitResult: EvalMatrix | null = null;
+            let scalarMode = true;
+
+            if (peek().type === 'rparen') {
+              consume();
+              return scalarMatrix({ error: '#VALUE!' });
+            }
+
+            while (peek().type !== 'eof') {
+              if (shortCircuitResult !== null && scalarMode) {
+                // Skip remaining pairs lazily once a scalar condition matched
+                skipBalancedArg();
+                if (peek().type === 'comma') {
+                  consume();
+                  skipBalancedArg();
+                } else {
+                  throw new Error('#VALUE!');
+                }
+                if (peek().type === 'comma') {
+                  consume();
+                  continue;
+                }
+                break;
+              }
+
+              const cond = parseComparison();
+              if (peek().type !== 'comma') throw new Error('#VALUE!');
+              consume();
+
+              if (isMultiCell(cond)) {
+                scalarMode = false;
+                const val = parseComparison();
+                pairs.push({ cond, val });
+              } else if (scalarMode) {
+                const cVal = matrixScalar(cond);
+                if (isErrorValue(cVal)) {
+                  skipBalancedArg();
+                  shortCircuitResult = scalarMatrix(cVal);
+                } else {
+                  let matched = false;
+                  try {
+                    matched = toBool(cVal);
+                  } catch (e) {
+                    skipBalancedArg();
+                    shortCircuitResult = scalarMatrix({ error: e instanceof Error ? e.message : '#VALUE!' });
+                  }
+                  if (shortCircuitResult === null) {
+                    if (matched) {
+                      shortCircuitResult = parseComparison();
+                    } else {
+                      const valMat = scalarMatrix(null);
+                      skipBalancedArg();
+                      pairs.push({ cond, val: valMat });
+                    }
+                  }
+                }
+              } else {
+                const val = parseComparison();
+                pairs.push({ cond, val });
+              }
+
+              if (peek().type === 'comma') {
+                consume();
+                continue;
+              }
+              break;
+            }
+
+            if (peek().type !== 'rparen') throw new Error('#ERROR!');
+            consume();
+
+            if (scalarMode) {
+              return shortCircuitResult ?? scalarMatrix({ error: '#N/A' });
+            }
+
+            // Dynamic-array IFS: evaluate element-wise across all pairs
+            const allMats: EvalMatrix[] = [];
+            for (const p of pairs) {
+              allMats.push(p.cond, p.val);
+            }
+            return broadcastArgs(allMats, (vals) => {
+              for (let i = 0; i < vals.length; i += 2) {
+                const cv = vals[i];
+                if (isErrorValue(cv)) return cv;
+                if (toBool(cv)) return vals[i + 1];
+              }
+              return { error: '#N/A' };
+            });
+          }
+
+          const args: EvalMatrix[] = [];
           if (peek().type !== 'rparen') {
-            args.push(parseArg());
+            args.push(parseComparison());
             while (peek().type === 'comma') {
               consume();
-              args.push(parseArg());
+              args.push(parseComparison());
             }
           }
           if (peek().type !== 'rparen') throw new Error('#ERROR!');
@@ -846,24 +1892,75 @@ export function evaluateSheet(sheet: SheetData): Record<string, EvalValue> {
         throw new Error('#ERROR!');
       };
 
-      const skipBalancedArg = () => {
-        let depth = 0;
-        while (peek().type !== 'eof') {
-          if (peek().type === 'lparen') depth++;
-          else if (peek().type === 'rparen') {
-            if (depth === 0) return;
-            depth--;
-          } else if (peek().type === 'comma' && depth === 0) {
-            return;
-          }
-          consume();
-        }
-      };
-
       const result = parseComparison();
       if (peek().type !== 'eof') throw new Error('#ERROR!');
-      cache[key] = result;
-      return result;
+
+      const rows = result.length;
+      const cols = result[0]?.length ?? 0;
+
+      if (rows === 1 && cols === 1) {
+        const scalar = result[0][0];
+        cache[key] = scalar;
+        return scalar;
+      }
+
+      // Dynamic array spill handling
+      const anchor = parseCellRef(key);
+      if (!anchor) {
+        cache[key] = { error: '#REF!' };
+        return cache[key];
+      }
+
+      const maxRow = anchor.row + rows - 1;
+      const maxCol = anchor.col + cols - 1;
+
+      if (maxRow >= sheet.rowCount || maxCol >= sheet.colCount) {
+        const reason = `Spill range (${cellKey(anchor.row, anchor.col)}:${cellKey(maxRow, maxCol)}) extends past the sheet edge (${sheet.rowCount} rows × ${sheet.colCount} cols)`;
+        cache[key] = { error: '#SPILL!' };
+        spillErrors[key] = reason;
+        return cache[key];
+      }
+
+      // Check for collisions against non-empty cells or existing spilled ranges
+      for (let r = anchor.row; r <= maxRow; r++) {
+        for (let c = anchor.col; c <= maxCol; c++) {
+          if (r === anchor.row && c === anchor.col) continue;
+          const tk = cellKey(r, c);
+          if (cellHasAuthoredValue(tk)) {
+            cache[key] = { error: '#SPILL!' };
+            spillErrors[key] = `Blocked by non-empty cell ${tk}`;
+            return cache[key];
+          }
+          if (spilledFrom[tk] && spilledFrom[tk] !== key) {
+            cache[key] = { error: '#SPILL!' };
+            spillErrors[key] = `Blocked by spilled array from ${spilledFrom[tk]}`;
+            return cache[key];
+          }
+        }
+      }
+
+      // Commit spill range
+      anchorMatrices[key] = result;
+      spillRanges[key] = {
+        anchorKey: key,
+        anchorRow: anchor.row,
+        anchorCol: anchor.col,
+        minRow: anchor.row,
+        maxRow,
+        minCol: anchor.col,
+        maxCol,
+        formula: raw,
+      };
+      for (let dr = 0; dr < rows; dr++) {
+        for (let dc = 0; dc < cols; dc++) {
+          const tk = cellKey(anchor.row + dr, anchor.col + dc);
+          cache[tk] = result[dr][dc];
+          if (dr !== 0 || dc !== 0) {
+            spilledFrom[tk] = key;
+          }
+        }
+      }
+      return result[0][0];
     } catch (err) {
       const msg = err instanceof Error ? err.message : '#ERROR!';
       const errVal = { error: msg.startsWith('#') ? msg : '#ERROR!' };
@@ -877,7 +1974,42 @@ export function evaluateSheet(sheet: SheetData): Record<string, EvalValue> {
   for (const key of Object.keys(sheet.cells)) {
     evalCell(key);
   }
-  return cache;
+
+  return {
+    result: { values: cache, spilledFrom, spillRanges, spillErrors },
+    readEmptyCells,
+  };
+}
+
+export function evaluateSheetWithSpills(sheet: SheetData): SheetEvalResult {
+  let seeded: Record<string, string> = {};
+  let latest: SheetEvalResult = {
+    values: {},
+    spilledFrom: {},
+    spillRanges: {},
+    spillErrors: {},
+  };
+
+  for (let pass = 0; pass < 4; pass++) {
+    const { result, readEmptyCells } = runEvaluationPass(sheet, seeded);
+    latest = result;
+
+    let needsAnotherPass = false;
+    for (const k of readEmptyCells) {
+      if (result.spilledFrom[k] && seeded[k] !== result.spilledFrom[k]) {
+        needsAnotherPass = true;
+        break;
+      }
+    }
+    if (!needsAnotherPass) break;
+    seeded = { ...seeded, ...result.spilledFrom };
+  }
+
+  return latest;
+}
+
+export function evaluateSheet(sheet: SheetData): Record<string, EvalValue> {
+  return evaluateSheetWithSpills(sheet).values;
 }
 
 export function formatDisplayValue(val: EvalValue, style?: CellStyle): string {
@@ -1021,6 +2153,16 @@ export function serializeDelimited(
     maxRow = Math.max(maxRow, ref.row);
     maxCol = Math.max(maxCol, ref.col);
   }
+  if (evaluated) {
+    for (const key of Object.keys(evaluated)) {
+      const v = evaluated[key];
+      if (v === null || v === undefined || v === '') continue;
+      const ref = parseCellRef(key);
+      if (!ref) continue;
+      maxRow = Math.max(maxRow, ref.row);
+      maxCol = Math.max(maxCol, ref.col);
+    }
+  }
 
   if (maxRow < 0 || maxCol < 0) return '';
 
@@ -1036,13 +2178,9 @@ export function serializeDelimited(
     const cols: string[] = [];
     for (let c = 0; c <= maxCol; c++) {
       const k = cellKey(r, c);
-      const cell = sheet.cells[k];
-      if (!cell || cell.raw === '') {
-        cols.push('');
-        continue;
-      }
       if (useFormulas) {
-        cols.push(escapeField(cell.raw));
+        const cell = sheet.cells[k];
+        cols.push(cell && cell.raw !== '' ? escapeField(cell.raw) : '');
       } else {
         const val = evaluated![k] ?? null;
         const text = isErrorValue(val) ? val.error : val === null ? '' : String(val);
@@ -1113,9 +2251,11 @@ export function getSelectionStats(
     for (let c = n.minCol; c <= n.maxCol; c++) {
       const k = cellKey(r, c);
       const cell = sheet.cells[k];
-      if (!cell || cell.raw === '') continue;
-      count++;
       const val = evaluated[k];
+      const hasRaw = !!cell && cell.raw !== '';
+      const hasVal = val !== null && val !== undefined && val !== '';
+      if (!hasRaw && !hasVal) continue;
+      count++;
       if (typeof val === 'number' && Number.isFinite(val)) {
         numericCount++;
         sum += val;
@@ -1153,6 +2293,27 @@ export function getUsedBounds(sheet: SheetData): { maxRow: number; maxCol: numbe
 }
 
 export const FORMULA_CATALOG = [
+  // Dynamic Arrays
+  { name: 'FILTER', signature: 'FILTER(A2:C10, C2:C10>100)', desc: 'Dynamic array: rows matching criteria' },
+  { name: 'SORT', signature: 'SORT(A2:C10, 2, -1)', desc: 'Dynamic array: sort rows or columns' },
+  { name: 'SORTBY', signature: 'SORTBY(A2:B10, B2:B10, -1)', desc: 'Dynamic array: sort by another range' },
+  { name: 'UNIQUE', signature: 'UNIQUE(A2:A10)', desc: 'Dynamic array: distinct values' },
+  { name: 'SEQUENCE', signature: 'SEQUENCE(10, 1, 1, 1)', desc: 'Dynamic array: generate number grid' },
+  { name: 'TRANSPOSE', signature: 'TRANSPOSE(A1:C3)', desc: 'Dynamic array: swap rows and columns' },
+  { name: 'HSTACK', signature: 'HSTACK(A1:A5, B1:B5)', desc: 'Dynamic array: join side by side' },
+  { name: 'VSTACK', signature: 'VSTACK(A1:B3, A6:B8)', desc: 'Dynamic array: stack vertically' },
+  { name: 'TAKE', signature: 'TAKE(A1:C10, 5)', desc: 'Dynamic array: first/last N rows or cols' },
+  { name: 'DROP', signature: 'DROP(A1:C10, 1)', desc: 'Dynamic array: remove first/last N rows or cols' },
+  { name: 'CHOOSECOLS', signature: 'CHOOSECOLS(A1:D10, 1, 3)', desc: 'Dynamic array: pick specific columns' },
+  { name: 'CHOOSEROWS', signature: 'CHOOSEROWS(A1:C10, 1, 3)', desc: 'Dynamic array: pick specific rows' },
+  { name: 'TOCOL', signature: 'TOCOL(A1:C3, 1)', desc: 'Dynamic array: flatten to one column' },
+  { name: 'TOROW', signature: 'TOROW(A1:C3, 1)', desc: 'Dynamic array: flatten to one row' },
+  { name: 'WRAPROWS', signature: 'WRAPROWS(A1:A10, 3, "")', desc: 'Dynamic array: wrap vector into rows' },
+  { name: 'WRAPCOLS', signature: 'WRAPCOLS(A1:A10, 3, "")', desc: 'Dynamic array: wrap vector into cols' },
+  { name: 'RANDARRAY', signature: 'RANDARRAY(5, 2, 1, 100, TRUE)', desc: 'Dynamic array: random number grid' },
+  { name: 'INDEX', signature: 'INDEX(A1:C10, 2, 0)', desc: 'Return cell, row, or column from array' },
+  { name: 'XLOOKUP', signature: 'XLOOKUP("Key", A2:A10, B2:C10)', desc: 'Look up value and return matching row' },
+  // Core Functions
   { name: 'SUM', signature: 'SUM(A1:A10)', desc: 'Adds all numbers in a range' },
   { name: 'AVERAGE', signature: 'AVERAGE(A1:A10)', desc: 'Average of numeric cells' },
   { name: 'COUNT', signature: 'COUNT(A1:A10)', desc: 'Counts cells containing numbers' },
@@ -1160,10 +2321,20 @@ export const FORMULA_CATALOG = [
   { name: 'MIN', signature: 'MIN(A1:A10)', desc: 'Lowest number in range' },
   { name: 'MAX', signature: 'MAX(A1:A10)', desc: 'Highest number in range' },
   { name: 'MEDIAN', signature: 'MEDIAN(A1:A10)', desc: 'Middle value in range' },
-  { name: 'IF', signature: 'IF(A1>0, "Yes", "No")', desc: 'Conditional branch' },
+  { name: 'IF', signature: 'IF(A1>0, "Yes", "No")', desc: 'Conditional branch (supports arrays)' },
+  { name: 'IFS', signature: 'IFS(A1>=90, "A", A1>=80, "B", TRUE, "C")', desc: 'Checks multiple conditions in order' },
+  { name: 'SWITCH', signature: 'SWITCH(A1, "US", "USD", "UK", "GBP", "Other")', desc: 'Matches value against a list of cases' },
   { name: 'IFERROR', signature: 'IFERROR(A1/B1, 0)', desc: 'Fallback when a formula errors' },
+  { name: 'IFNA', signature: 'IFNA(XLOOKUP(A1, B1:B9, C1:C9), "Not found")', desc: 'Fallback specifically for #N/A errors' },
   { name: 'SUMIF', signature: 'SUMIF(A1:A10, "Food", B1:B10)', desc: 'Sum cells matching criteria' },
+  { name: 'SUMIFS', signature: 'SUMIFS(C2:C10, A2:A10, "Food", B2:B10, ">20")', desc: 'Sum cells matching multiple criteria' },
+  { name: 'AVERAGEIF', signature: 'AVERAGEIF(A1:A10, "Food", B1:B10)', desc: 'Average cells matching criteria' },
+  { name: 'AVERAGEIFS', signature: 'AVERAGEIFS(C2:C10, A2:A10, "Food", B2:B10, ">20")', desc: 'Average matching multiple criteria' },
   { name: 'COUNTIF', signature: 'COUNTIF(A1:A10, ">100")', desc: 'Count cells matching criteria' },
+  { name: 'COUNTIFS', signature: 'COUNTIFS(A2:A10, "Food", B2:B10, ">20")', desc: 'Count rows matching multiple criteria' },
+  { name: 'MINIFS', signature: 'MINIFS(C2:C10, A2:A10, "Food")', desc: 'Minimum matching multiple criteria' },
+  { name: 'MAXIFS', signature: 'MAXIFS(C2:C10, A2:A10, "Food")', desc: 'Maximum matching multiple criteria' },
+  { name: 'COUNTBLANK', signature: 'COUNTBLANK(A1:A10)', desc: 'Counts empty cells in a range' },
   { name: 'ROUND', signature: 'ROUND(A1, 2)', desc: 'Rounds number to decimal places' },
   { name: 'ABS', signature: 'ABS(A1)', desc: 'Absolute value' },
   { name: 'CONCAT', signature: 'CONCAT(A1, " ", B1)', desc: 'Joins text values together' },

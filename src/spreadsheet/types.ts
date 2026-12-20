@@ -84,6 +84,24 @@ export interface NormalizedRange {
 
 export type EvalValue = string | number | boolean | null | { error: string };
 
+export interface SpillRangeInfo {
+  anchorKey: string;
+  anchorRow: number;
+  anchorCol: number;
+  minRow: number;
+  maxRow: number;
+  minCol: number;
+  maxCol: number;
+  formula: string;
+}
+
+export interface SheetEvalResult {
+  values: Record<string, EvalValue>;
+  spilledFrom: Record<string, string>;
+  spillRanges: Record<string, SpillRangeInfo>;
+  spillErrors: Record<string, string>;
+}
+
 export type StorageBackend = 'local' | 'browser';
 
 export type FileKind = 'workbook' | 'csv' | 'tsv' | 'sqlite' | 'text';
