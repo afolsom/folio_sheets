@@ -98,6 +98,7 @@ interface SpreadsheetGridProps {
   onFormulaCellPointerEnd: () => void;
   onCommitEdit: (move?: 'down' | 'up' | 'right' | 'left' | 'stay') => void;
   onCancelEdit: () => void;
+  onEditKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => boolean;
   onResizeCol: (col: number, width: number) => void;
   onFillRange: (source: NormalizedRange, target: NormalizedRange) => void;
   onRequestExpandRows: () => void;
@@ -124,6 +125,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
   onFormulaCellPointerEnd,
   onCommitEdit,
   onCancelEdit,
+  onEditKeyDown,
   onResizeCol,
   onFillRange,
   onRequestExpandRows,
@@ -521,6 +523,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                             );
                           }}
                           onKeyDown={(e) => {
+                            if (onEditKeyDown?.(e)) return;
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               onCommitEdit(e.shiftKey ? 'up' : 'down');

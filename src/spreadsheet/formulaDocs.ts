@@ -1,0 +1,953 @@
+export type FormulaCategory =
+  | 'Dynamic Array'
+  | 'Logical'
+  | 'Math'
+  | 'Stats'
+  | 'Text'
+  | 'Date'
+  | 'Lookup';
+
+export interface FormulaParam {
+  name: string;
+  desc: string;
+  optional?: boolean;
+  /** True if this parameter repeats (e.g. number1, number2, ...) */
+  repeatable?: boolean;
+}
+
+export interface FormulaDoc {
+  name: string;
+  category: FormulaCategory;
+  summary: string;
+  example: string;
+  params: FormulaParam[];
+  /**
+   * For functions with repeating trailing pairs like SUMIFS/IFS/SWITCH:
+   * number of trailing params that cycle together when argIndex passes params.length - 1.
+   */
+  repeatGroupSize?: number;
+}
+
+export const FORMULA_DOCS: FormulaDoc[] = [
+  // --- Logical & Conditional ---
+  {
+    name: 'IF',
+    category: 'Logical',
+    summary: 'Returns one value if a condition is TRUE and another if FALSE. Supports arrays.',
+    example: '=IF(A1>0, "Yes", "No")',
+    params: [
+      { name: 'condition', desc: 'Test that evaluates to TRUE or FALSE (e.g. A1>10)' },
+      { name: 'value_if_true', desc: 'Value returned when the condition is TRUE' },
+      { name: 'value_if_false', desc: 'Value returned when the condition is FALSE', optional: true },
+    ],
+  },
+  {
+    name: 'IFS',
+    category: 'Logical',
+    summary: 'Checks multiple conditions in order and returns the value for the first TRUE match.',
+    example: '=IFS(A1>=90, "A", A1>=80, "B", TRUE, "C")',
+    repeatGroupSize: 2,
+    params: [
+      { name: 'condition1', desc: 'First logical test to evaluate' },
+      { name: 'value1', desc: 'Result returned if condition1 is TRUE' },
+      { name: 'condition2, value2', desc: 'Additional condition/result pairs (use TRUE as final fallback)', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'SWITCH',
+    category: 'Logical',
+    summary: 'Matches an expression against a list of values and returns the corresponding result.',
+    example: '=SWITCH(A1, "US", "USD", "UK", "GBP", "Other")',
+    repeatGroupSize: 2,
+    params: [
+      { name: 'expression', desc: 'Cell or value to match against the cases below' },
+      { name: 'value1', desc: 'First value to compare with expression' },
+      { name: 'result1', desc: 'Result returned when expression equals value1' },
+      { name: 'default_or_pairs', desc: 'More value, result pairs, or a final default value', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'IFERROR',
+    category: 'Logical',
+    summary: 'Returns a fallback value if a formula evaluates to any error.',
+    example: '=IFERROR(A1/B1, 0)',
+    params: [
+      { name: 'value', desc: 'Formula or cell to check for errors' },
+      { name: 'value_if_error', desc: 'Fallback value to return if an error occurs', optional: true },
+    ],
+  },
+  {
+    name: 'IFNA',
+    category: 'Logical',
+    summary: 'Returns a fallback value only when a formula produces a #N/A error.',
+    example: '=IFNA(XLOOKUP(A1, B1:B9, C1:C9), "Not found")',
+    params: [
+      { name: 'value', desc: 'Formula or lookup to check for #N/A' },
+      { name: 'value_if_na', desc: 'Fallback value returned when result is #N/A', optional: true },
+    ],
+  },
+  {
+    name: 'AND',
+    category: 'Logical',
+    summary: 'Returns TRUE only if all arguments evaluate to TRUE.',
+    example: '=AND(A1>0, B1<100)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'logical1', desc: 'First condition or range to test' },
+      { name: 'logical2', desc: 'Additional conditions to require', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'OR',
+    category: 'Logical',
+    summary: 'Returns TRUE if at least one argument evaluates to TRUE.',
+    example: '=OR(A1="Yes", B1="Yes")',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'logical1', desc: 'First condition or range to test' },
+      { name: 'logical2', desc: 'Additional conditions to check', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'NOT',
+    category: 'Logical',
+    summary: 'Reverses a TRUE/FALSE value.',
+    example: '=NOT(A1="Done")',
+    params: [{ name: 'logical', desc: 'Condition or value to invert' }],
+  },
+  {
+    name: 'ISBLANK',
+    category: 'Logical',
+    summary: 'Returns TRUE if a cell is empty.',
+    example: '=ISBLANK(A1)',
+    params: [{ name: 'value', desc: 'Cell or range to check' }],
+  },
+  {
+    name: 'ISNUMBER',
+    category: 'Logical',
+    summary: 'Returns TRUE if a value is a number.',
+    example: '=ISNUMBER(A1)',
+    params: [{ name: 'value', desc: 'Cell or range to check' }],
+  },
+
+  // --- Conditional & Core Aggregates ---
+  {
+    name: 'SUM',
+    category: 'Math',
+    summary: 'Adds all numeric values in the provided cells or ranges.',
+    example: '=SUM(A1:A10)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'number1', desc: 'First number, cell, or range to add' },
+      { name: 'number2', desc: 'Additional numbers or ranges to add', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'SUMIF',
+    category: 'Math',
+    summary: 'Sums cells that meet a single condition.',
+    example: '=SUMIF(A2:A10, "Food", B2:B10)',
+    params: [
+      { name: 'range', desc: 'Cells to test against criteria' },
+      { name: 'criteria', desc: 'Condition to match (e.g. "Food", ">20", "A*")' },
+      { name: 'sum_range', desc: 'Cells to sum (defaults to range if omitted)', optional: true },
+    ],
+  },
+  {
+    name: 'SUMIFS',
+    category: 'Math',
+    summary: 'Sums cells that meet all provided conditions.',
+    example: '=SUMIFS(C2:C10, A2:A10, "Food", B2:B10, ">20")',
+    repeatGroupSize: 2,
+    params: [
+      { name: 'sum_range', desc: 'Range of numbers to add together' },
+      { name: 'criteria_range1', desc: 'First range to test' },
+      { name: 'criteria1', desc: 'Condition to match in criteria_range1' },
+      { name: 'criteria_range2', desc: 'Second range to test', optional: true, repeatable: true },
+      { name: 'criteria2', desc: 'Condition to match in criteria_range2', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'AVERAGE',
+    category: 'Stats',
+    summary: 'Returns the arithmetic mean of numeric values.',
+    example: '=AVERAGE(A1:A10)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'number1', desc: 'First number, cell, or range' },
+      { name: 'number2', desc: 'Additional numbers or ranges', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'AVERAGEIF',
+    category: 'Stats',
+    summary: 'Averages cells that meet a single condition.',
+    example: '=AVERAGEIF(A2:A10, "Tech", B2:B10)',
+    params: [
+      { name: 'range', desc: 'Cells to test against criteria' },
+      { name: 'criteria', desc: 'Condition to match (e.g. "Tech", ">50")' },
+      { name: 'average_range', desc: 'Cells to average (defaults to range)', optional: true },
+    ],
+  },
+  {
+    name: 'AVERAGEIFS',
+    category: 'Stats',
+    summary: 'Averages cells that meet all provided conditions.',
+    example: '=AVERAGEIFS(C2:C10, A2:A10, "Food", B2:B10, ">20")',
+    repeatGroupSize: 2,
+    params: [
+      { name: 'average_range', desc: 'Range of numbers to average' },
+      { name: 'criteria_range1', desc: 'First range to test' },
+      { name: 'criteria1', desc: 'Condition to match in criteria_range1' },
+      { name: 'criteria_range2', desc: 'Second range to test', optional: true, repeatable: true },
+      { name: 'criteria2', desc: 'Condition to match in criteria_range2', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'COUNT',
+    category: 'Stats',
+    summary: 'Counts how many cells contain numeric values.',
+    example: '=COUNT(A1:A10)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'value1', desc: 'First cell or range to inspect' },
+      { name: 'value2', desc: 'Additional ranges to count', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'COUNTA',
+    category: 'Stats',
+    summary: 'Counts how many cells are not empty.',
+    example: '=COUNTA(A1:A10)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'value1', desc: 'First cell or range to inspect' },
+      { name: 'value2', desc: 'Additional ranges to count', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'COUNTBLANK',
+    category: 'Stats',
+    summary: 'Counts empty cells in a range.',
+    example: '=COUNTBLANK(A1:A10)',
+    params: [{ name: 'range', desc: 'Range to count blank cells in' }],
+  },
+  {
+    name: 'COUNTIF',
+    category: 'Stats',
+    summary: 'Counts cells in a range that match a condition.',
+    example: '=COUNTIF(A1:A10, ">100")',
+    params: [
+      { name: 'range', desc: 'Cells to evaluate' },
+      { name: 'criteria', desc: 'Condition to match (e.g. ">100", "Apple")' },
+    ],
+  },
+  {
+    name: 'COUNTIFS',
+    category: 'Stats',
+    summary: 'Counts rows that satisfy all provided criteria.',
+    example: '=COUNTIFS(A2:A10, "Food", B2:B10, ">20")',
+    repeatGroupSize: 2,
+    params: [
+      { name: 'criteria_range1', desc: 'First range to test' },
+      { name: 'criteria1', desc: 'Condition to match in criteria_range1' },
+      { name: 'criteria_range2', desc: 'Second range to test', optional: true, repeatable: true },
+      { name: 'criteria2', desc: 'Condition to match in criteria_range2', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'MIN',
+    category: 'Stats',
+    summary: 'Returns the smallest number in a set of values.',
+    example: '=MIN(A1:A10)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'number1', desc: 'First number or range' },
+      { name: 'number2', desc: 'Additional numbers or ranges', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'MINIFS',
+    category: 'Stats',
+    summary: 'Returns the smallest value among cells matching all criteria.',
+    example: '=MINIFS(C2:C10, A2:A10, "Food")',
+    repeatGroupSize: 2,
+    params: [
+      { name: 'min_range', desc: 'Range of numbers to check for minimum' },
+      { name: 'criteria_range1', desc: 'First range to test' },
+      { name: 'criteria1', desc: 'Condition to match in criteria_range1' },
+      { name: 'criteria_range2', desc: 'Second range to test', optional: true, repeatable: true },
+      { name: 'criteria2', desc: 'Condition to match in criteria_range2', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'MAX',
+    category: 'Stats',
+    summary: 'Returns the largest number in a set of values.',
+    example: '=MAX(A1:A10)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'number1', desc: 'First number or range' },
+      { name: 'number2', desc: 'Additional numbers or ranges', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'MAXIFS',
+    category: 'Stats',
+    summary: 'Returns the largest value among cells matching all criteria.',
+    example: '=MAXIFS(C2:C10, A2:A10, "Tech")',
+    repeatGroupSize: 2,
+    params: [
+      { name: 'max_range', desc: 'Range of numbers to check for maximum' },
+      { name: 'criteria_range1', desc: 'First range to test' },
+      { name: 'criteria1', desc: 'Condition to match in criteria_range1' },
+      { name: 'criteria_range2', desc: 'Second range to test', optional: true, repeatable: true },
+      { name: 'criteria2', desc: 'Condition to match in criteria_range2', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'MEDIAN',
+    category: 'Stats',
+    summary: 'Returns the middle number in a sorted list of numbers.',
+    example: '=MEDIAN(A1:A10)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'number1', desc: 'First number or range' },
+      { name: 'number2', desc: 'Additional numbers or ranges', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'PRODUCT',
+    category: 'Math',
+    summary: 'Multiplies all numeric values together.',
+    example: '=PRODUCT(A1:A5)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'number1', desc: 'First number or range' },
+      { name: 'number2', desc: 'Additional numbers or ranges', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'SUMPRODUCT',
+    category: 'Math',
+    summary: 'Multiplies corresponding values in arrays and returns their sum.',
+    example: '=SUMPRODUCT(A2:A10, B2:B10)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'array1', desc: 'First array or range' },
+      { name: 'array2', desc: 'Additional arrays to multiply element-wise', optional: true, repeatable: true },
+    ],
+  },
+
+  // --- Dynamic Array Functions ---
+  {
+    name: 'FILTER',
+    category: 'Dynamic Array',
+    summary: 'Spills rows or columns that match a TRUE/FALSE condition.',
+    example: '=FILTER(A2:C10, C2:C10>100, "No matches")',
+    params: [
+      { name: 'array', desc: 'Range or array to filter' },
+      { name: 'include', desc: 'Boolean array matching row/column size (e.g. C2:C10>100)' },
+      { name: 'if_empty', desc: 'Value returned if nothing matches', optional: true },
+    ],
+  },
+  {
+    name: 'SORT',
+    category: 'Dynamic Array',
+    summary: 'Spills a sorted version of a range or array.',
+    example: '=SORT(A2:C10, 2, -1)',
+    params: [
+      { name: 'array', desc: 'Range or array to sort' },
+      { name: 'sort_index', desc: '1-based column (or row) number to sort by', optional: true },
+      { name: 'sort_order', desc: '1 for ascending (default), -1 for descending', optional: true },
+      { name: 'by_col', desc: 'TRUE to sort columns, FALSE to sort rows (default)', optional: true },
+    ],
+  },
+  {
+    name: 'SORTBY',
+    category: 'Dynamic Array',
+    summary: 'Sorts an array based on values in one or more parallel ranges.',
+    example: '=SORTBY(A2:B10, B2:B10, -1)',
+    repeatGroupSize: 2,
+    params: [
+      { name: 'array', desc: 'Range or array to sort' },
+      { name: 'by_array1', desc: 'Range whose values determine the sort order' },
+      { name: 'sort_order1', desc: '1 for ascending, -1 for descending', optional: true },
+      { name: 'by_array2, order2', desc: 'Additional tie-breaker range and order pairs', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'UNIQUE',
+    category: 'Dynamic Array',
+    summary: 'Returns distinct rows or columns from a range.',
+    example: '=UNIQUE(A2:A10)',
+    params: [
+      { name: 'array', desc: 'Range or array to deduplicate' },
+      { name: 'by_col', desc: 'TRUE to compare columns, FALSE for rows (default)', optional: true },
+      { name: 'exactly_once', desc: 'TRUE to return items appearing only once', optional: true },
+    ],
+  },
+  {
+    name: 'SEQUENCE',
+    category: 'Dynamic Array',
+    summary: 'Generates a grid of sequential numbers.',
+    example: '=SEQUENCE(10, 1, 1, 1)',
+    params: [
+      { name: 'rows', desc: 'Number of rows to generate' },
+      { name: 'columns', desc: 'Number of columns (default 1)', optional: true },
+      { name: 'start', desc: 'Starting number (default 1)', optional: true },
+      { name: 'step', desc: 'Increment between values (default 1)', optional: true },
+    ],
+  },
+  {
+    name: 'TRANSPOSE',
+    category: 'Dynamic Array',
+    summary: 'Swaps rows and columns of a range or array.',
+    example: '=TRANSPOSE(A1:C3)',
+    params: [{ name: 'array', desc: 'Range or array to flip' }],
+  },
+  {
+    name: 'HSTACK',
+    category: 'Dynamic Array',
+    summary: 'Combines arrays side by side horizontally.',
+    example: '=HSTACK(A1:A5, B1:B5)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'array1', desc: 'First array or range' },
+      { name: 'array2', desc: 'Additional arrays appended to the right', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'VSTACK',
+    category: 'Dynamic Array',
+    summary: 'Stacks arrays vertically top to bottom.',
+    example: '=VSTACK(A1:B3, A6:B8)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'array1', desc: 'First array or range' },
+      { name: 'array2', desc: 'Additional arrays appended below', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'TAKE',
+    category: 'Dynamic Array',
+    summary: 'Extracts the first or last N rows and/or columns.',
+    example: '=TAKE(A1:C10, 5)',
+    params: [
+      { name: 'array', desc: 'Source range or array' },
+      { name: 'rows', desc: 'Positive for first N rows, negative for last N rows' },
+      { name: 'columns', desc: 'Positive for first N cols, negative for last N cols', optional: true },
+    ],
+  },
+  {
+    name: 'DROP',
+    category: 'Dynamic Array',
+    summary: 'Removes the first or last N rows and/or columns.',
+    example: '=DROP(A1:C10, 1)',
+    params: [
+      { name: 'array', desc: 'Source range or array' },
+      { name: 'rows', desc: 'Positive drops top N rows, negative drops bottom N rows' },
+      { name: 'columns', desc: 'Positive drops left N cols, negative drops right N cols', optional: true },
+    ],
+  },
+  {
+    name: 'CHOOSECOLS',
+    category: 'Dynamic Array',
+    summary: 'Selects specific columns from an array (supports negative indices).',
+    example: '=CHOOSECOLS(A1:D10, 1, 3)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'array', desc: 'Source range or array' },
+      { name: 'col_num1', desc: '1-based column index (negative counts from end)' },
+      { name: 'col_num2', desc: 'Additional column numbers to include', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'CHOOSEROWS',
+    category: 'Dynamic Array',
+    summary: 'Selects specific rows from an array (supports negative indices).',
+    example: '=CHOOSEROWS(A1:C10, 1, -1)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'array', desc: 'Source range or array' },
+      { name: 'row_num1', desc: '1-based row index (negative counts from end)' },
+      { name: 'row_num2', desc: 'Additional row numbers to include', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'TOCOL',
+    category: 'Dynamic Array',
+    summary: 'Flattens a 2D array into a single vertical column.',
+    example: '=TOCOL(A1:C3, 1)',
+    params: [
+      { name: 'array', desc: 'Range or array to flatten' },
+      { name: 'ignore', desc: '0 keep all, 1 skip blanks, 2 skip errors, 3 skip both', optional: true },
+    ],
+  },
+  {
+    name: 'TOROW',
+    category: 'Dynamic Array',
+    summary: 'Flattens a 2D array into a single horizontal row.',
+    example: '=TOROW(A1:C3, 1)',
+    params: [
+      { name: 'array', desc: 'Range or array to flatten' },
+      { name: 'ignore', desc: '0 keep all, 1 skip blanks, 2 skip errors, 3 skip both', optional: true },
+    ],
+  },
+  {
+    name: 'FLATTEN',
+    category: 'Dynamic Array',
+    summary: 'Stacks all values from one or more ranges into a single column.',
+    example: '=FLATTEN(A1:B3, C1:C5)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'range1', desc: 'First range or array to flatten' },
+      { name: 'range2', desc: 'Additional ranges to append', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'WRAPROWS',
+    category: 'Dynamic Array',
+    summary: 'Wraps a 1D list into rows of fixed width.',
+    example: '=WRAPROWS(A1:A10, 3, "")',
+    params: [
+      { name: 'vector', desc: '1D range or array to wrap' },
+      { name: 'wrap_count', desc: 'Maximum number of values per row' },
+      { name: 'pad_with', desc: 'Value to fill trailing empty slots (default #N/A)', optional: true },
+    ],
+  },
+  {
+    name: 'WRAPCOLS',
+    category: 'Dynamic Array',
+    summary: 'Wraps a 1D list into columns of fixed height.',
+    example: '=WRAPCOLS(A1:A10, 3, "")',
+    params: [
+      { name: 'vector', desc: '1D range or array to wrap' },
+      { name: 'wrap_count', desc: 'Maximum number of values per column' },
+      { name: 'pad_with', desc: 'Value to fill trailing empty slots (default #N/A)', optional: true },
+    ],
+  },
+  {
+    name: 'RANDARRAY',
+    category: 'Dynamic Array',
+    summary: 'Generates an array filled with random numbers.',
+    example: '=RANDARRAY(5, 2, 1, 100, TRUE)',
+    params: [
+      { name: 'rows', desc: 'Number of rows (default 1)', optional: true },
+      { name: 'columns', desc: 'Number of columns (default 1)', optional: true },
+      { name: 'min', desc: 'Minimum value (default 0)', optional: true },
+      { name: 'max', desc: 'Maximum value (default 1)', optional: true },
+      { name: 'whole_number', desc: 'TRUE for integers, FALSE for decimals', optional: true },
+    ],
+  },
+
+  // --- Lookup ---
+  {
+    name: 'INDEX',
+    category: 'Lookup',
+    summary: 'Returns a single cell, full row (col=0), or full column (row=0) from an array.',
+    example: '=INDEX(A1:C10, 2, 0)',
+    params: [
+      { name: 'array', desc: 'Source range or array' },
+      { name: 'row_num', desc: '1-based row number (0 returns entire column)' },
+      { name: 'col_num', desc: '1-based column number (0 returns entire row)', optional: true },
+    ],
+  },
+  {
+    name: 'XLOOKUP',
+    category: 'Lookup',
+    summary: 'Searches for a match and returns the corresponding cell, row, or column.',
+    example: '=XLOOKUP("Key", A2:A10, B2:C10, "Missing")',
+    params: [
+      { name: 'lookup_value', desc: 'Value or range to search for' },
+      { name: 'lookup_array', desc: 'Range to search in' },
+      { name: 'return_array', desc: 'Range containing values to return (can be multi-column)' },
+      { name: 'if_not_found', desc: 'Value returned if no match exists (default #N/A)', optional: true },
+    ],
+  },
+
+  // --- Math Helpers ---
+  {
+    name: 'ROUND',
+    category: 'Math',
+    summary: 'Rounds a number to a specified number of decimal places.',
+    example: '=ROUND(A1, 2)',
+    params: [
+      { name: 'number', desc: 'Value or range to round' },
+      { name: 'num_digits', desc: 'Decimal places (default 0)', optional: true },
+    ],
+  },
+  {
+    name: 'ROUNDUP',
+    category: 'Math',
+    summary: 'Rounds a number away from zero.',
+    example: '=ROUNDUP(A1, 1)',
+    params: [
+      { name: 'number', desc: 'Value or range to round up' },
+      { name: 'num_digits', desc: 'Decimal places (default 0)', optional: true },
+    ],
+  },
+  {
+    name: 'ROUNDDOWN',
+    category: 'Math',
+    summary: 'Rounds a number toward zero.',
+    example: '=ROUNDDOWN(A1, 1)',
+    params: [
+      { name: 'number', desc: 'Value or range to round down' },
+      { name: 'num_digits', desc: 'Decimal places (default 0)', optional: true },
+    ],
+  },
+  {
+    name: 'ABS',
+    category: 'Math',
+    summary: 'Returns the absolute (non-negative) value.',
+    example: '=ABS(A1)',
+    params: [{ name: 'number', desc: 'Value or range' }],
+  },
+  {
+    name: 'SQRT',
+    category: 'Math',
+    summary: 'Returns the square root of a positive number.',
+    example: '=SQRT(A1)',
+    params: [{ name: 'number', desc: 'Non-negative value or range' }],
+  },
+  {
+    name: 'POWER',
+    category: 'Math',
+    summary: 'Raises a number to a power.',
+    example: '=POWER(A1, 3)',
+    params: [
+      { name: 'number', desc: 'Base value' },
+      { name: 'power', desc: 'Exponent to raise to' },
+    ],
+  },
+  {
+    name: 'MOD',
+    category: 'Math',
+    summary: 'Returns the remainder after division.',
+    example: '=MOD(A1, 2)',
+    params: [
+      { name: 'number', desc: 'Dividend' },
+      { name: 'divisor', desc: 'Number to divide by' },
+    ],
+  },
+  {
+    name: 'INT',
+    category: 'Math',
+    summary: 'Rounds a number down to the nearest integer.',
+    example: '=INT(A1)',
+    params: [{ name: 'number', desc: 'Value or range' }],
+  },
+  {
+    name: 'FLOOR',
+    category: 'Math',
+    summary: 'Rounds a number down to the nearest multiple.',
+    example: '=FLOOR(A1, 5)',
+    params: [
+      { name: 'number', desc: 'Value to round down' },
+      { name: 'significance', desc: 'Multiple to round to (default 1)', optional: true },
+    ],
+  },
+  {
+    name: 'CEILING',
+    category: 'Math',
+    summary: 'Rounds a number up to the nearest multiple.',
+    example: '=CEILING(A1, 5)',
+    params: [
+      { name: 'number', desc: 'Value to round up' },
+      { name: 'significance', desc: 'Multiple to round to (default 1)', optional: true },
+    ],
+  },
+
+  // --- Text ---
+  {
+    name: 'CONCAT',
+    category: 'Text',
+    summary: 'Joins multiple text strings or ranges together.',
+    example: '=CONCAT(A1, " ", B1)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'text1', desc: 'First text value or range' },
+      { name: 'text2', desc: 'Additional text values to join', optional: true, repeatable: true },
+    ],
+  },
+  {
+    name: 'UPPER',
+    category: 'Text',
+    summary: 'Converts text to uppercase.',
+    example: '=UPPER(A1)',
+    params: [{ name: 'text', desc: 'Text or range to uppercase' }],
+  },
+  {
+    name: 'LOWER',
+    category: 'Text',
+    summary: 'Converts text to lowercase.',
+    example: '=LOWER(A1)',
+    params: [{ name: 'text', desc: 'Text or range to lowercase' }],
+  },
+  {
+    name: 'PROPER',
+    category: 'Text',
+    summary: 'Capitalizes the first letter of each word.',
+    example: '=PROPER(A1)',
+    params: [{ name: 'text', desc: 'Text or range to capitalize' }],
+  },
+  {
+    name: 'TRIM',
+    category: 'Text',
+    summary: 'Removes extra leading, trailing, and repeated spaces.',
+    example: '=TRIM(A1)',
+    params: [{ name: 'text', desc: 'Text or range to clean' }],
+  },
+  {
+    name: 'LEN',
+    category: 'Text',
+    summary: 'Returns the number of characters in text.',
+    example: '=LEN(A1)',
+    params: [{ name: 'text', desc: 'Text or range to measure' }],
+  },
+  {
+    name: 'LEFT',
+    category: 'Text',
+    summary: 'Extracts characters from the start of text.',
+    example: '=LEFT(A1, 4)',
+    params: [
+      { name: 'text', desc: 'Source text or range' },
+      { name: 'num_chars', desc: 'Number of characters (default 1)', optional: true },
+    ],
+  },
+  {
+    name: 'RIGHT',
+    category: 'Text',
+    summary: 'Extracts characters from the end of text.',
+    example: '=RIGHT(A1, 4)',
+    params: [
+      { name: 'text', desc: 'Source text or range' },
+      { name: 'num_chars', desc: 'Number of characters (default 1)', optional: true },
+    ],
+  },
+  {
+    name: 'MID',
+    category: 'Text',
+    summary: 'Extracts characters from the middle of text.',
+    example: '=MID(A1, 2, 5)',
+    params: [
+      { name: 'text', desc: 'Source text or range' },
+      { name: 'start_num', desc: '1-based starting character position' },
+      { name: 'num_chars', desc: 'Number of characters to extract' },
+    ],
+  },
+
+  // --- Date ---
+  {
+    name: 'TODAY',
+    category: 'Date',
+    summary: 'Returns the current local date (YYYY-MM-DD).',
+    example: '=TODAY()',
+    params: [],
+  },
+  {
+    name: 'NOW',
+    category: 'Date',
+    summary: 'Returns the current local date and time.',
+    example: '=NOW()',
+    params: [],
+  },
+];
+
+const DOC_MAP = new Map<string, FormulaDoc>();
+for (const d of FORMULA_DOCS) {
+  DOC_MAP.set(d.name, d);
+}
+// Helpful aliases
+DOC_MAP.set('AVG', DOC_MAP.get('AVERAGE')!);
+DOC_MAP.set('CEIL', DOC_MAP.get('CEILING')!);
+DOC_MAP.set('CONCATENATE', DOC_MAP.get('CONCAT')!);
+
+export function getFormulaDoc(name: string): FormulaDoc | undefined {
+  return DOC_MAP.get(name.toUpperCase());
+}
+
+export interface FormulaAutocompleteState {
+  prefix: string;
+  replaceStart: number;
+  replaceEnd: number;
+  matches: FormulaDoc[];
+}
+
+export interface FormulaSignatureState {
+  fn: FormulaDoc;
+  argIndex: number; // 0-based argument slot currently being typed
+  activeParamIndex: number; // clamped / wrapped index into fn.params
+  openParenPos: number;
+}
+
+export interface FormulaHelperAnalysis {
+  autocomplete: FormulaAutocompleteState | null;
+  signature: FormulaSignatureState | null;
+}
+
+function isInsideStringLiteral(text: string, limit: number): boolean {
+  let inStr = false;
+  for (let i = 0; i < limit; i++) {
+    if (text[i] === '"') {
+      if (inStr && text[i + 1] === '"') {
+        i++;
+      } else {
+        inStr = !inStr;
+      }
+    }
+  }
+  return inStr;
+}
+
+export function resolveActiveParamIndex(fn: FormulaDoc, argIndex: number): number {
+  if (fn.params.length === 0) return -1;
+  if (argIndex < fn.params.length) return argIndex;
+  const g = fn.repeatGroupSize;
+  if (!g || g <= 0) return fn.params.length - 1;
+  const groupStart = Math.max(0, fn.params.length - g);
+  return groupStart + ((argIndex - groupStart) % g);
+}
+
+/**
+ * Inspects the active formula string and caret position to decide whether to show
+ * autocomplete suggestions, active function parameter guidance, or both.
+ */
+export function analyzeFormulaAtCaret(formula: string, caret: number): FormulaHelperAnalysis {
+  if (!formula.startsWith('=')) {
+    return { autocomplete: null, signature: null };
+  }
+
+  const pos = Math.max(1, Math.min(caret, formula.length));
+  if (isInsideStringLiteral(formula, pos)) {
+    return { autocomplete: null, signature: null };
+  }
+
+  // 1) Find enclosing function call and active argument index by scanning left-to-right up to caret
+  const stack: Array<{ name: string | null; openParenPos: number; commaCount: number; braceDepth: number }> = [];
+  let inStr = false;
+  for (let i = 1; i < pos; i++) {
+    const ch = formula[i];
+    if (ch === '"') {
+      if (inStr && formula[i + 1] === '"') {
+        i++;
+      } else {
+        inStr = !inStr;
+      }
+      continue;
+    }
+    if (inStr) continue;
+
+    if (ch === '{') {
+      if (stack.length > 0) stack[stack.length - 1].braceDepth++;
+      continue;
+    }
+    if (ch === '}') {
+      if (stack.length > 0 && stack[stack.length - 1].braceDepth > 0) {
+        stack[stack.length - 1].braceDepth--;
+      }
+      continue;
+    }
+    if (ch === '(') {
+      // Look immediately left for an identifier
+      let j = i - 1;
+      while (j >= 1 && /\s/.test(formula[j])) j--;
+      let end = j + 1;
+      while (j >= 1 && /[A-Za-z0-9_.]/.test(formula[j])) j--;
+      const ident = formula.slice(j + 1, end).toUpperCase();
+      stack.push({
+        name: ident || null,
+        openParenPos: i,
+        commaCount: 0,
+        braceDepth: 0,
+      });
+    } else if (ch === ')') {
+      stack.pop();
+    } else if (ch === ',' && stack.length > 0 && stack[stack.length - 1].braceDepth === 0) {
+      stack[stack.length - 1].commaCount++;
+    }
+  }
+
+  let signature: FormulaSignatureState | null = null;
+  for (let s = stack.length - 1; s >= 0; s--) {
+    const entry = stack[s];
+    if (entry.name) {
+      const fn = getFormulaDoc(entry.name);
+      if (fn) {
+        signature = {
+          fn,
+          argIndex: entry.commaCount,
+          activeParamIndex: resolveActiveParamIndex(fn, entry.commaCount),
+          openParenPos: entry.openParenPos,
+        };
+        break;
+      }
+    }
+  }
+
+  // 2) Detect function-name prefix at caret for autocomplete
+  let start = pos;
+  while (start > 1 && /[A-Za-z]/.test(formula[start - 1])) {
+    start--;
+  }
+  const before = start > 0 ? formula[start - 1] : '';
+  const prefix = formula.slice(start, pos).toUpperCase();
+
+  let end = pos;
+  while (end < formula.length && /[A-Za-z0-9]/.test(formula[end])) {
+    end++;
+  }
+  // If already immediately followed by '(', user is editing an existing function call name
+  const charAfter = formula[end] ?? '';
+  const validBoundary =
+    before === '=' ||
+    before === '(' ||
+    before === ',' ||
+    before === ';' ||
+    before === '{' ||
+    /[\s+\-*/^&<>]/.test(before);
+
+  let autocomplete: FormulaAutocompleteState | null = null;
+  if (validBoundary && charAfter !== '(') {
+    if (prefix.length > 0) {
+      const starts = FORMULA_DOCS.filter((d) => d.name.startsWith(prefix));
+      const contains = FORMULA_DOCS.filter(
+        (d) => !d.name.startsWith(prefix) && d.name.includes(prefix),
+      );
+      const matches = [...starts, ...contains].slice(0, 12);
+      // Avoid distracting popup when prefix looks like a cell reference like A1 (handled because we stop at digits)
+      const isBeforeDigit = /\d/.test(charAfter);
+      if (matches.length > 0 && !isBeforeDigit) {
+        autocomplete = { prefix, replaceStart: start, replaceEnd: end, matches };
+      }
+    } else if (before === '=' && !signature) {
+      // Just typed "=" — show popular starter formulas so user can pick right away
+      const popularNames = [
+        'SUM',
+        'SUMIFS',
+        'AVERAGE',
+        'COUNTIFS',
+        'IF',
+        'IFS',
+        'FILTER',
+        'SORT',
+        'UNIQUE',
+        'XLOOKUP',
+        'SEQUENCE',
+        'IFERROR',
+      ];
+      const popular = popularNames
+        .map((n) => getFormulaDoc(n))
+        .filter((d): d is FormulaDoc => Boolean(d));
+      autocomplete = { prefix: '', replaceStart: start, replaceEnd: end, matches: popular };
+    }
+  }
+
+  return { autocomplete, signature };
+}
+
+export function formatParamSignature(param: FormulaParam): string {
+  const label = param.repeatable ? `${param.name}, ...` : param.name;
+  return param.optional ? `[${label}]` : label;
+}

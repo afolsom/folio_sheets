@@ -4,6 +4,7 @@ import {
   Database,
   FolderOpen,
   FunctionSquare,
+  HelpCircle,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -16,10 +17,12 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileSidebar } from './components/FileSidebar';
 import { FormatToolbar } from './components/FormatToolbar';
+import { FormulaHelperPopup } from './components/FormulaHelperPopup';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
 import { SqliteExplorerModal } from './components/SqliteExplorerModal';
 import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
+import { type FormulaDoc, analyzeFormulaAtCaret } from './spreadsheet/formulaDocs';
 import {
   FORMULA_CATALOG,
   buildCellData,
@@ -155,6 +158,9 @@ export default function App() {
     seq: number;
     target: 'cell' | 'bar';
   } | null>(null);
+  const [formulaHelperOpen, setFormulaHelperOpen] = useState(true);
+  const [formulaCaretPos, setFormulaCaretPos] = useState(0);
+  const [helperActiveIndex, setHelperActiveIndex] = useState(0);
 
   const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
     setToast({ text, tone });
@@ -626,6 +632,7 @@ export default function App() {
   const scheduleCaret = useCallback((pos: number, target: 'cell' | 'bar') => {
     pendingCaretSeqRef.current += 1;
     formulaCaretRef.current = { start: pos, end: pos };
+    setFormulaCaretPos(pos);
     if (target === 'bar' && formulaBarRef.current) {
       window.requestAnimationFrame(() => {
         if (formulaBarRef.current) {
@@ -740,11 +747,83 @@ export default function App() {
       clearFormulaPickState();
       activeEditorRef.current = 'cell';
       formulaCaretRef.current = { start: nextVal.length, end: nextVal.length };
+      setFormulaCaretPos(nextVal.length);
       setSelection({ start: addr, end: addr });
       setEditingCell(addr);
       setEditValue(nextVal);
     },
     [activeSheet, clearFormulaPickState],
+  );
+
+  const helperAnalysis = useMemo(() => {
+    if (!editingCell || !editValue.startsWith('=')) {
+      return { autocomplete: null, signature: null };
+    }
+    return analyzeFormulaAtCaret(editValue, formulaCaretPos);
+  }, [editingCell, editValue, formulaCaretPos]);
+
+  useEffect(() => {
+    setHelperActiveIndex(0);
+  }, [helperAnalysis.autocomplete?.prefix, helperAnalysis.autocomplete?.matches.length]);
+
+  const isFormulaHelperVisible =
+    formulaHelperOpen &&
+    !showFnMenu &&
+    editingCell !== null &&
+    editValue.startsWith('=') &&
+    (helperAnalysis.autocomplete !== null || helperAnalysis.signature !== null);
+
+  const handleAcceptFormulaSuggestion = useCallback(
+    (fn: FormulaDoc) => {
+      const ac = helperAnalysis.autocomplete;
+      const cur = editValueRef.current;
+      const start = ac ? ac.replaceStart : cur.length;
+      const end = ac ? ac.replaceEnd : cur.length;
+      const insertion = `${fn.name}(`;
+      const nextValue = cur.slice(0, start) + insertion + cur.slice(end);
+      const nextCaret = start + insertion.length;
+      clearFormulaPickState();
+      setEditValue(nextValue);
+      setFormulaHelperOpen(true);
+      scheduleCaret(nextCaret, activeEditorRef.current);
+    },
+    [helperAnalysis.autocomplete, clearFormulaPickState, scheduleCaret],
+  );
+
+  const handleFormulaEditorKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>): boolean => {
+      if (!isFormulaHelperVisible) return false;
+      const matches = helperAnalysis.autocomplete?.matches ?? [];
+      if (matches.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setHelperActiveIndex((i) => (i + 1) % matches.length);
+          return true;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setHelperActiveIndex((i) => (i - 1 + matches.length) % matches.length);
+          return true;
+        }
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          handleAcceptFormulaSuggestion(matches[Math.min(helperActiveIndex, matches.length - 1)]);
+          return true;
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setFormulaHelperOpen(false);
+        return true;
+      }
+      return false;
+    },
+    [
+      isFormulaHelperVisible,
+      helperAnalysis.autocomplete,
+      helperActiveIndex,
+      handleAcceptFormulaSuggestion,
+    ],
   );
 
   const commitEdit = useCallback(
@@ -1756,6 +1835,7 @@ export default function App() {
                       const raw = activeSheet.cells[k]?.raw ?? '';
                       clearFormulaPickState();
                       formulaCaretRef.current = { start: raw.length, end: raw.length };
+                      setFormulaCaretPos(raw.length);
                       setEditingCell(selection.start);
                       setEditValue(raw);
                     }
@@ -1766,22 +1846,27 @@ export default function App() {
                     if (!editingCell) {
                       setEditingCell(selection.start);
                     }
+                    const nextPos = e.target.selectionStart ?? e.target.value.length;
                     setEditValue(e.target.value);
+                    setFormulaCaretPos(nextPos);
                     formulaCaretRef.current = {
-                      start: e.target.selectionStart ?? e.target.value.length,
+                      start: nextPos,
                       end: e.target.selectionEnd ?? e.target.value.length,
                     };
                   }}
                   onSelect={(e) => {
                     const el = e.currentTarget;
                     if (activeEditorRef.current === 'bar') {
+                      const nextPos = el.selectionStart ?? el.value.length;
+                      setFormulaCaretPos(nextPos);
                       formulaCaretRef.current = {
-                        start: el.selectionStart ?? el.value.length,
+                        start: nextPos,
                         end: el.selectionEnd ?? el.value.length,
                       };
                     }
                   }}
                   onKeyDown={(e) => {
+                    if (handleFormulaEditorKeyDown(e)) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       commitEdit('down');
@@ -1797,6 +1882,37 @@ export default function App() {
                   }`}
                   aria-label="Formula bar"
                 />
+
+                {formulaBarValue.startsWith('=') && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (!editingCell) {
+                        const k = cellKey(selection.start.row, selection.start.col);
+                        const raw = activeSheet.cells[k]?.raw ?? '';
+                        if (raw.startsWith('=')) {
+                          activeEditorRef.current = 'bar';
+                          setEditingCell(selection.start);
+                          setEditValue(raw);
+                          setFormulaHelperOpen(true);
+                          scheduleCaret(raw.length, 'bar');
+                        }
+                        return;
+                      }
+                      setFormulaHelperOpen((v) => !v);
+                    }}
+                    className={`mr-1.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                      formulaHelperOpen
+                        ? 'bg-[#ECFDF5] text-[#0D6E52]'
+                        : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                    }`}
+                    title={formulaHelperOpen ? 'Hide formula helper' : 'Show formula helper'}
+                    aria-label={formulaHelperOpen ? 'Hide formula helper' : 'Show formula helper'}
+                  >
+                    <HelpCircle className="h-3.5 w-3.5" />
+                  </button>
+                )}
 
                 {!isEditingActiveCell && activeSpillError && (
                   <span
@@ -1864,6 +1980,16 @@ export default function App() {
                     ))}
                   </div>
                 )}
+
+                {isFormulaHelperVisible && (
+                  <FormulaHelperPopup
+                    analysis={helperAnalysis}
+                    activeIndex={helperActiveIndex}
+                    onHoverIndex={setHelperActiveIndex}
+                    onSelectFunction={handleAcceptFormulaSuggestion}
+                    onClose={() => setFormulaHelperOpen(false)}
+                  />
+                )}
               </div>
 
               {/* Active Grid */}
@@ -1889,6 +2015,7 @@ export default function App() {
                 onCellCaretChange={(start, end) => {
                   if (activeEditorRef.current === 'cell') {
                     formulaCaretRef.current = { start, end };
+                    setFormulaCaretPos(start);
                   }
                 }}
                 onFormulaCellPointerDown={(addr, shiftKey) =>
@@ -1900,6 +2027,7 @@ export default function App() {
                 }}
                 onCommitEdit={commitEdit}
                 onCancelEdit={cancelEdit}
+                onEditKeyDown={handleFormulaEditorKeyDown}
                 onResizeCol={handleResizeCol}
                 onFillRange={handleFillRange}
                 onRequestExpandRows={() =>
