@@ -8,6 +8,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  RefreshCw,
   Save,
   Trash2,
   X,
@@ -50,11 +51,13 @@ import type {
   OpenDocument,
   SelectionRange,
   SheetData,
+  SheetSqlSource,
   StorageBackend,
   WorkbookData,
   WorkspaceEntry,
 } from './spreadsheet/types';
 import {
+  type SqliteQueryResult,
   SqliteSession,
   type SqliteTableInfo,
 } from './spreadsheet/sqliteClient';
@@ -124,10 +127,13 @@ export default function App() {
   const [sqliteTables, setSqliteTables] = useState<SqliteTableInfo[]>([]);
   const [sqliteLoading, setSqliteLoading] = useState(false);
   const [sqliteError, setSqliteError] = useState<string | null>(null);
+  const [sqlRefreshing, setSqlRefreshing] = useState(false);
   const sqliteSessionRef = useRef<SqliteSession | null>(null);
   sqliteSessionRef.current = sqliteSession;
 
   const csvInputRef = useRef<HTMLInputElement>(null);
+  const sqlRefreshInputRef = useRef<HTMLInputElement>(null);
+  const pendingSqlRefreshRef = useRef<{ sheetId: string; source: SheetSqlSource } | null>(null);
   const fnMenuRef = useRef<HTMLDivElement>(null);
   const formulaBarRef = useRef<HTMLInputElement>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -483,6 +489,105 @@ export default function App() {
       );
     },
     [updateWorkbook],
+  );
+
+  const applySqlRefreshFromSession = useCallback(
+    (session: SqliteSession, targetSheetId: string, source: SheetSqlSource) => {
+      const result = session.runQuery(source.query);
+      if (result.columns.length === 0) {
+        showToast('Query returned no columns to display.', 'err');
+        return;
+      }
+      const nextSource: SheetSqlSource = {
+        ...source,
+        lastRefreshedAt: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      };
+      const rebuilt = buildSheetFromQueryResult(result, 'SQL Query', nextSource);
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) =>
+          s.id === targetSheetId ? { ...rebuilt, id: s.id, name: s.name } : s,
+        ),
+      }));
+      setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+      showToast(`Refreshed ${result.rowCount.toLocaleString()} rows from ${source.fileName}`);
+    },
+    [updateWorkbook, showToast],
+  );
+
+  const handleRefreshSqlSheet = useCallback(async () => {
+    if (!activeSheet?.sqlSource || sqlRefreshing) return;
+    const source = activeSheet.sqlSource;
+    const targetSheetId = activeSheet.id;
+
+    if (source.sourcePath) {
+      setSqlRefreshing(true);
+      let tempSession: SqliteSession | null = null;
+      try {
+        const bytes = await readWorkspaceFileBinary(backend, localRoot, source.sourcePath);
+        tempSession = await SqliteSession.open(bytes, source.fileName, source.sourcePath);
+        applySqlRefreshFromSession(tempSession, targetSheetId, source);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : `Could not refresh from ${source.fileName}`,
+          'err',
+        );
+      } finally {
+        tempSession?.close();
+        setSqlRefreshing(false);
+      }
+      return;
+    }
+
+    const activeSession = sqliteSessionRef.current;
+    if (activeSession && activeSession.fileName === source.fileName) {
+      setSqlRefreshing(true);
+      try {
+        applySqlRefreshFromSession(activeSession, targetSheetId, source);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not re-run SQL query', 'err');
+      } finally {
+        setSqlRefreshing(false);
+      }
+      return;
+    }
+
+    pendingSqlRefreshRef.current = { sheetId: targetSheetId, source };
+    showToast(`Select ${source.fileName} to refresh this tab`);
+    sqlRefreshInputRef.current?.click();
+  }, [activeSheet, sqlRefreshing, backend, localRoot, applySqlRefreshFromSession, showToast]);
+
+  const handleSqlRefreshFilePicked = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      const pending = pendingSqlRefreshRef.current;
+      pendingSqlRefreshRef.current = null;
+      if (!file || !pending) return;
+
+      setSqlRefreshing(true);
+      let tempSession: SqliteSession | null = null;
+      try {
+        const bytes = await file.arrayBuffer();
+        tempSession = await SqliteSession.open(bytes, file.name, null);
+        applySqlRefreshFromSession(tempSession, pending.sheetId, {
+          ...pending.source,
+          fileName: file.name,
+        });
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : `Could not refresh from ${file.name}`,
+          'err',
+        );
+      } finally {
+        tempSession?.close();
+        setSqlRefreshing(false);
+      }
+    },
+    [applySqlRefreshFromSession, showToast],
   );
 
   const handleUndo = useCallback(() => {
@@ -1477,6 +1582,18 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {doc && activeSheet?.sqlSource && (
+            <button
+              type="button"
+              onClick={() => void handleRefreshSqlSheet()}
+              disabled={sqlRefreshing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0D6E52]/30 bg-[#ECFDF5] px-2.5 py-1.5 text-xs font-medium text-[#065F46] hover:border-[#0D6E52]/60 hover:bg-[#D1FAE5] disabled:opacity-60 whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
+              title={`Re-run SQL query on ${activeSheet.sqlSource.fileName} (Last refreshed ${activeSheet.sqlSource.lastRefreshedAt})\n${activeSheet.sqlSource.query}`}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${sqlRefreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{sqlRefreshing ? 'Refreshing…' : 'Refresh SQL'}</span>
+            </button>
+          )}
           {doc && (
             <button
               type="button"
@@ -1845,6 +1962,15 @@ export default function App() {
         className="hidden"
       />
 
+      {/* Hidden SQLite File Picker for Refreshing Standalone DB Tabs */}
+      <input
+        ref={sqlRefreshInputRef}
+        type="file"
+        accept=".db,.sqlite,.sqlite3,.s3db,application/x-sqlite3,application/vnd.sqlite3"
+        onChange={(e) => void handleSqlRefreshFilePicked(e)}
+        className="hidden"
+      />
+
       {/* Modals */}
       <WorkspaceModals
         modal={modal}
@@ -1876,32 +2002,19 @@ export default function App() {
         onPickLocalDbFile={(file) => void handlePickLocalDbFile(file)}
         onOpenWorkspaceDb={(entry) => void openFile(entry.path)}
         onDisconnect={handleDisconnectSqlite}
-        onInsertResult={(result, tabName, mode) => {
-          const allRows = [result.columns, ...result.rows];
-          const built = rowsToSheet(allRows, tabName);
-
-          // Style header row cleanly and auto-size columns from content
-          const colWidths: Record<number, number> = {};
-          result.columns.forEach((col, c) => {
-            const key = cellKey(0, c);
-            built.cells[key] = {
-              raw: col,
-              style: {
-                bold: true,
-                bg: '#ECFDF5',
-                color: '#065F46',
-                borders: { bottom: '#0D6E52' },
-              },
-            };
-            let maxLen = col.length;
-            const sampleLimit = Math.min(result.rows.length, 40);
-            for (let r = 0; r < sampleLimit; r++) {
-              maxLen = Math.max(maxLen, (result.rows[r][c] || '').length);
-            }
-            colWidths[c] = Math.min(260, Math.max(100, Math.round(maxLen * 8 + 24)));
-          });
-          built.colWidths = colWidths;
-          built.frozenRows = 1;
+        onInsertResult={(result, tabName, mode, query) => {
+          const sqlSource: SheetSqlSource | undefined = sqliteSession
+            ? {
+                query,
+                fileName: sqliteSession.fileName,
+                sourcePath: sqliteSession.sourcePath,
+                lastRefreshedAt: new Date().toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }),
+              }
+            : undefined;
+          const built = buildSheetFromQueryResult(result, tabName, sqlSource);
 
           if (!doc) {
             void (async () => {
@@ -1967,6 +2080,42 @@ export default function App() {
       )}
     </div>
   );
+}
+
+function buildSheetFromQueryResult(
+  result: SqliteQueryResult,
+  tabName: string,
+  sqlSource?: SheetSqlSource,
+): SheetData {
+  const allRows = [result.columns, ...result.rows];
+  const built = rowsToSheet(allRows, tabName);
+
+  // Style header row cleanly and auto-size columns from content
+  const colWidths: Record<number, number> = {};
+  result.columns.forEach((col, c) => {
+    const key = cellKey(0, c);
+    built.cells[key] = {
+      raw: col,
+      style: {
+        bold: true,
+        bg: '#ECFDF5',
+        color: '#065F46',
+        borders: { bottom: '#0D6E52' },
+      },
+    };
+    let maxLen = col.length;
+    const sampleLimit = Math.min(result.rows.length, 40);
+    for (let r = 0; r < sampleLimit; r++) {
+      maxLen = Math.max(maxLen, (result.rows[r][c] || '').length);
+    }
+    colWidths[c] = Math.min(260, Math.max(100, Math.round(maxLen * 8 + 24)));
+  });
+  built.colWidths = colWidths;
+  built.frozenRows = 1;
+  if (sqlSource) {
+    built.sqlSource = sqlSource;
+  }
+  return built;
 }
 
 function findFirstSpreadsheet(items: WorkspaceEntry[]): WorkspaceEntry | null {

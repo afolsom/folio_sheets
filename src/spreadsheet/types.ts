@@ -38,6 +38,13 @@ export interface CellData {
   style?: CellStyle;
 }
 
+export interface SheetSqlSource {
+  query: string;
+  fileName: string;
+  sourcePath: string | null;
+  lastRefreshedAt: string;
+}
+
 export interface SheetData {
   id: string;
   name: string;
@@ -47,6 +54,7 @@ export interface SheetData {
   colWidths: Record<number, number>;
   rowHeights: Record<number, number>;
   frozenRows: number;
+  sqlSource?: SheetSqlSource;
 }
 
 export interface WorkbookData {

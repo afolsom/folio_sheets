@@ -33,6 +33,7 @@ interface SqliteExplorerModalProps {
     result: SqliteQueryResult,
     tabName: string,
     mode: 'new-sheet' | 'replace-sheet',
+    query: string,
   ) => void;
 }
 
@@ -63,11 +64,13 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const [queryError, setQueryError] = useState<string | null>(null);
   const [tabName, setTabName] = useState('SQL Query');
   const [insertMode, setInsertMode] = useState<'new-sheet' | 'replace-sheet'>('new-sheet');
+  const [lastExecutedSql, setLastExecutedSql] = useState('');
 
   // Reset editor state when a different database is opened
   useEffect(() => {
     setResult(null);
     setQueryError(null);
+    setLastExecutedSql('');
     if (session && tables.length > 0) {
       const first = tables[0];
       const initialSql = session.buildSelectPreview(first.name, 500);
@@ -96,11 +99,13 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     try {
       const res = session.runQuery(text);
       setResult(res);
+      setLastExecutedSql(text.trim());
       if (res.columns.length > 0) {
         setTabName(inferSheetNameFromSql(text, tabName || 'SQL Query'));
       }
     } catch (err) {
       setResult(null);
+      setLastExecutedSql('');
       setQueryError(err instanceof Error ? err.message : 'Query failed.');
     }
   };
@@ -473,7 +478,12 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                   disabled={!result || result.columns.length === 0}
                   onClick={() => {
                     if (!result || result.columns.length === 0) return;
-                    onInsertResult(result, tabName.trim() || 'SQL Query', insertMode);
+                    onInsertResult(
+                      result,
+                      tabName.trim() || 'SQL Query',
+                      insertMode,
+                      lastExecutedSql || sql.trim(),
+                    );
                     onClose();
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"

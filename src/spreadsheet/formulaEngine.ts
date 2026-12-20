@@ -1186,6 +1186,9 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           colWidths: s.colWidths || {},
           rowHeights: s.rowHeights || {},
           frozenRows: s.frozenRows || 0,
+          ...(s.sqlSource && typeof s.sqlSource.query === 'string' && typeof s.sqlSource.fileName === 'string'
+            ? { sqlSource: s.sqlSource }
+            : {}),
         })),
         activeSheetId: parsed.activeSheetId || parsed.sheets[0].id,
         updatedAt: parsed.updatedAt || new Date().toISOString(),
