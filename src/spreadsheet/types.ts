@@ -1,0 +1,101 @@
+export type HorizontalAlign = 'left' | 'center' | 'right';
+
+export type NumberFormatType =
+  | 'auto'
+  | 'number'
+  | 'integer'
+  | 'currency'
+  | 'percent'
+  | 'date'
+  | 'text';
+
+export type BorderPreset = 'none' | 'all' | 'outer' | 'bottom' | 'thick-bottom' | 'top-bottom';
+
+export interface CellBorders {
+  top?: string;
+  right?: string;
+  bottom?: string;
+  left?: string;
+}
+
+export interface CellStyle {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  align?: HorizontalAlign;
+  color?: string;
+  bg?: string;
+  wrap?: boolean;
+  numFormat?: NumberFormatType;
+  decimals?: number;
+  currencySymbol?: string;
+  borders?: CellBorders;
+}
+
+export interface CellData {
+  raw: string;
+  style?: CellStyle;
+}
+
+export interface SheetData {
+  id: string;
+  name: string;
+  rowCount: number;
+  colCount: number;
+  cells: Record<string, CellData>;
+  colWidths: Record<number, number>;
+  rowHeights: Record<number, number>;
+  frozenRows: number;
+}
+
+export interface WorkbookData {
+  format: 'ledgergrid';
+  version: 1;
+  sheets: SheetData[];
+  activeSheetId: string;
+  updatedAt: string;
+}
+
+export interface CellAddress {
+  row: number; // 0-indexed
+  col: number; // 0-indexed
+}
+
+export interface SelectionRange {
+  start: CellAddress;
+  end: CellAddress;
+}
+
+export interface NormalizedRange {
+  minRow: number;
+  maxRow: number;
+  minCol: number;
+  maxCol: number;
+}
+
+export type EvalValue = string | number | boolean | null | { error: string };
+
+export type StorageBackend = 'local' | 'browser';
+
+export type FileKind = 'workbook' | 'csv' | 'tsv' | 'text';
+
+export interface WorkspaceEntry {
+  name: string;
+  path: string; // forward-slash relative path from root, e.g. "Budget/2026.lgrid.json"
+  type: 'file' | 'directory';
+  size?: number;
+  lastModified?: number;
+  kind?: FileKind;
+  children?: WorkspaceEntry[];
+}
+
+export interface OpenDocument {
+  path: string;
+  name: string;
+  backend: StorageBackend;
+  fileType: 'workbook' | 'csv' | 'tsv';
+  workbook: WorkbookData;
+  isDirty: boolean;
+  lastSavedAt?: string;
+}

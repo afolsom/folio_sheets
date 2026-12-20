@@ -1,0 +1,6 @@
+{
+  "name": "FolioSheets",
+  "description": "An offline-first, installable spreadsheet web app with formulas, formatting, CSV import/export, and local folder sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

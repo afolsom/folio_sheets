@@ -1,0 +1,1615 @@
+import {
+  Check,
+  ChevronRight,
+  FolderOpen,
+  FunctionSquare,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FileSidebar } from './components/FileSidebar';
+import { FormatToolbar } from './components/FormatToolbar';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { SpreadsheetGrid } from './components/SpreadsheetGrid';
+import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
+import {
+  FORMULA_CATALOG,
+  buildCellData,
+  cellKey,
+  createEmptySheet,
+  createEmptyWorkbook,
+  evaluateSheet,
+  formatDisplayValue,
+  formatRangeLabel,
+  getSelectionStats,
+  normalizeRange,
+  parseCellRef,
+  parseDelimited,
+  parseWorkbookContent,
+  rowsToSheet,
+  serializeDelimited,
+  serializeWorkbookContent,
+  shiftFormula,
+} from './spreadsheet/formulaEngine';
+import type {
+  BorderPreset,
+  CellAddress,
+  CellBorders,
+  CellData,
+  CellStyle,
+  HorizontalAlign,
+  NormalizedRange,
+  NumberFormatType,
+  OpenDocument,
+  SelectionRange,
+  SheetData,
+  StorageBackend,
+  WorkbookData,
+  WorkspaceEntry,
+} from './spreadsheet/types';
+import {
+  baseNameOf,
+  classifyFileKind,
+  clearSavedRootHandle,
+  createWorkspaceFolder,
+  createWorkspaceSpreadsheet,
+  deleteWorkspaceEntry,
+  getLastOpenedPath,
+  getSavedRootHandle,
+  joinPath,
+  listWorkspaceTree,
+  moveWorkspaceEntry,
+  parentDirOf,
+  pickLocalRootDirectory,
+  queryDirPermission,
+  readWorkspaceFile,
+  requestDirPermission,
+  saveLastOpenedPath,
+  writeWorkspaceFile,
+} from './storage/fileSystem';
+
+const MAX_HISTORY = 60;
+
+export default function App() {
+  // Workspace / Storage state
+  const [backend, setBackend] = useState<StorageBackend>('browser');
+  const [localRoot, setLocalRoot] = useState<FileSystemDirectoryHandle | null>(null);
+  const [pendingHandle, setPendingHandle] = useState<FileSystemDirectoryHandle | null>(null);
+  const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  );
+  const [isInitializing, setIsInitializing] = useState(true);
+
+  // Document & Editor state
+  const [doc, setDoc] = useState<OpenDocument | null>(null);
+  const [history, setHistory] = useState<WorkbookData[]>([]);
+  const [future, setFuture] = useState<WorkbookData[]>([]);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('saved');
+
+  // Grid Selection & Editing
+  const [selection, setSelection] = useState<SelectionRange>({
+    start: { row: 0, col: 0 },
+    end: { row: 0, col: 0 },
+  });
+  const [editingCell, setEditingCell] = useState<CellAddress | null>(null);
+  const [editValue, setEditValue] = useState('');
+  const [addressDraft, setAddressDraft] = useState('A1');
+  const [showFnMenu, setShowFnMenu] = useState(false);
+
+  // Sheet Tab Renaming
+  const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
+  const [sheetRenameDraft, setSheetRenameDraft] = useState('');
+
+  // Modals & Toast
+  const [modal, setModal] = useState<ModalState>({ type: 'none' });
+  const [toast, setToast] = useState<{ text: string; tone?: 'ok' | 'err' } | null>(null);
+
+  const csvInputRef = useRef<HTMLInputElement>(null);
+  const fnMenuRef = useRef<HTMLDivElement>(null);
+  const autoSaveTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
+    setToast({ text, tone });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3200);
+  }, []);
+
+  // Derived active sheet & formula evaluation
+  const activeSheet: SheetData | null = useMemo(() => {
+    if (!doc) return null;
+    return doc.workbook.sheets.find((s) => s.id === doc.workbook.activeSheetId) || doc.workbook.sheets[0];
+  }, [doc]);
+
+  const evaluated = useMemo(() => {
+    if (!activeSheet) return {};
+    return evaluateSheet(activeSheet);
+  }, [activeSheet]);
+
+  const activeKey = cellKey(selection.start.row, selection.start.col);
+  const activeCell = activeSheet?.cells[activeKey];
+  const activeStyle: CellStyle = activeCell?.style || {};
+
+  const selectionStats = useMemo(() => {
+    if (!activeSheet) return null;
+    return getSelectionStats(activeSheet, evaluated, selection);
+  }, [activeSheet, evaluated, selection]);
+
+  useEffect(() => {
+    setAddressDraft(formatRangeLabel(selection));
+  }, [selection]);
+
+  useEffect(() => {
+    const closeFn = (e: MouseEvent) => {
+      if (fnMenuRef.current && !fnMenuRef.current.contains(e.target as Node)) {
+        setShowFnMenu(false);
+      }
+    };
+    if (showFnMenu) {
+      document.addEventListener('mousedown', closeFn);
+      return () => document.removeEventListener('mousedown', closeFn);
+    }
+  }, [showFnMenu]);
+
+  // --- Refresh & Open File ---
+  const refreshTree = useCallback(
+    async (useBackend: StorageBackend = backend, handle: FileSystemDirectoryHandle | null = localRoot) => {
+      try {
+        const list = await listWorkspaceTree(useBackend, handle);
+        setEntries(list);
+        return list;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not read folder contents', 'err');
+        return [];
+      }
+    },
+    [backend, localRoot, showToast],
+  );
+
+  const openFile = useCallback(
+    async (
+      entryPath: string,
+      useBackend: StorageBackend = backend,
+      handle: FileSystemDirectoryHandle | null = localRoot,
+    ) => {
+      try {
+        const name = baseNameOf(entryPath);
+        const kind = classifyFileKind(name);
+        if (kind === 'text') {
+          showToast('Only .lgrid.json, .csv, and .tsv files can be opened in the grid', 'err');
+          return;
+        }
+        const content = await readWorkspaceFile(useBackend, handle, entryPath);
+        const sheetName = name.replace(/\.(lgrid\.json|sheet\.json|lgrid|csv|tsv)$/i, '') || 'Sheet 1';
+        const workbook = parseWorkbookContent(content, kind, sheetName);
+
+        setDoc({
+          path: entryPath,
+          name,
+          backend: useBackend,
+          fileType: kind,
+          workbook,
+          isDirty: false,
+          lastSavedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        });
+        setHistory([]);
+        setFuture([]);
+        setEditingCell(null);
+        setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+        setSaveState('saved');
+        await saveLastOpenedPath(useBackend, entryPath);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not open file', 'err');
+      }
+    },
+    [backend, localRoot, showToast],
+  );
+
+  const saveDocument = useCallback(
+    async (targetDoc?: OpenDocument) => {
+      const d = targetDoc || doc;
+      if (!d) return;
+      try {
+        setSaveState('saving');
+        const content = serializeWorkbookContent(d.workbook, d.fileType);
+        await writeWorkspaceFile(
+          d.backend,
+          d.backend === 'local' ? localRoot : null,
+          d.path,
+          content,
+        );
+        const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        setDoc((prev) =>
+          prev && prev.path === d.path
+            ? { ...prev, isDirty: false, lastSavedAt: stamp }
+            : prev,
+        );
+        setSaveState('saved');
+      } catch (err) {
+        setSaveState('error');
+        showToast(err instanceof Error ? err.message : 'Failed to save file', 'err');
+      }
+    },
+    [doc, localRoot, showToast],
+  );
+
+  // Auto-save debounced whenever doc changes
+  useEffect(() => {
+    if (!doc || !doc.isDirty) return;
+    if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void saveDocument(doc);
+    }, 650);
+    return () => {
+      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [doc, saveDocument]);
+
+  // --- Boot: Restore Saved Local Folder or Browser Workspace ---
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const savedHandle = await getSavedRootHandle();
+        const lastOpened = await getLastOpenedPath();
+
+        if (savedHandle) {
+          const perm = await queryDirPermission(savedHandle);
+          if (perm === 'granted' && active) {
+            setLocalRoot(savedHandle);
+            setBackend('local');
+            const list = await refreshTree('local', savedHandle);
+            if (lastOpened && lastOpened.backend === 'local') {
+              try {
+                await openFile(lastOpened.path, 'local', savedHandle);
+              } catch {
+                // Fall through to first spreadsheet
+              }
+            } else {
+              const first = findFirstSpreadsheet(list);
+              if (first) await openFile(first.path, 'local', savedHandle);
+            }
+            return;
+          } else if (active) {
+            // Browser requires a user click to re-grant permission after reopening the app
+            setPendingHandle(savedHandle);
+          }
+        }
+
+        // Fall back to Browser Workspace
+        if (!active) return;
+        const list = await refreshTree('browser', null);
+        if (lastOpened && lastOpened.backend === 'browser') {
+          try {
+            await openFile(lastOpened.path, 'browser', null);
+            return;
+          } catch {
+            // Open first file instead
+          }
+        }
+        const first = findFirstSpreadsheet(list);
+        if (first) {
+          await openFile(first.path, 'browser', null);
+        }
+      } finally {
+        if (active) setIsInitializing(false);
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // --- Folder Connection Actions ---
+  const handleConnectLocalFolder = async () => {
+    try {
+      const handle = await pickLocalRootDirectory();
+      setLocalRoot(handle);
+      setPendingHandle(null);
+      setBackend('local');
+      const list = await refreshTree('local', handle);
+      const first = findFirstSpreadsheet(list);
+      if (first) {
+        await openFile(first.path, 'local', handle);
+      } else {
+        setDoc(null);
+      }
+      showToast(`Connected to “${handle.name}”`);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      showToast('Could not open local folder. Check browser permissions.', 'err');
+    }
+  };
+
+  const handleReconnectFolder = async () => {
+    if (!pendingHandle) return;
+    const perm = await requestDirPermission(pendingHandle);
+    if (perm === 'granted') {
+      setLocalRoot(pendingHandle);
+      setPendingHandle(null);
+      setBackend('local');
+      const list = await refreshTree('local', pendingHandle);
+      const last = await getLastOpenedPath();
+      if (last && last.backend === 'local') {
+        await openFile(last.path, 'local', pendingHandle);
+      } else {
+        const first = findFirstSpreadsheet(list);
+        if (first) await openFile(first.path, 'local', pendingHandle);
+      }
+      showToast(`Reconnected “${pendingHandle.name}”`);
+    } else {
+      showToast('Folder permission was declined', 'err');
+    }
+  };
+
+  const handleSwitchToBrowserWorkspace = async () => {
+    await clearSavedRootHandle();
+    setLocalRoot(null);
+    setPendingHandle(null);
+    setBackend('browser');
+    const list = await refreshTree('browser', null);
+    const first = findFirstSpreadsheet(list);
+    if (first) await openFile(first.path, 'browser', null);
+    showToast('Switched to Browser Workspace');
+  };
+
+  // --- Immutable Workbook Update with History ---
+  const updateWorkbook = useCallback(
+    (updater: (wb: WorkbookData) => WorkbookData, pushHistory = true) => {
+      setDoc((prev) => {
+        if (!prev) return prev;
+        if (pushHistory) {
+          setHistory((h) => [...h.slice(-MAX_HISTORY + 1), prev.workbook]);
+          setFuture([]);
+        }
+        const nextWb = updater(prev.workbook);
+        return { ...prev, workbook: nextWb, isDirty: true };
+      });
+    },
+    [],
+  );
+
+  const updateActiveSheet = useCallback(
+    (updater: (sheet: SheetData) => SheetData, pushHistory = true) => {
+      updateWorkbook(
+        (wb) => ({
+          ...wb,
+          sheets: wb.sheets.map((s) => (s.id === wb.activeSheetId ? updater(s) : s)),
+        }),
+        pushHistory,
+      );
+    },
+    [updateWorkbook],
+  );
+
+  const handleUndo = useCallback(() => {
+    setHistory((h) => {
+      if (h.length === 0 || !doc) return h;
+      const prevWb = h[h.length - 1];
+      setFuture((f) => [doc.workbook, ...f.slice(0, MAX_HISTORY - 1)]);
+      setDoc((cur) => (cur ? { ...cur, workbook: prevWb, isDirty: true } : cur));
+      return h.slice(0, -1);
+    });
+  }, [doc]);
+
+  const handleRedo = useCallback(() => {
+    setFuture((f) => {
+      if (f.length === 0 || !doc) return f;
+      const nextWb = f[0];
+      setHistory((h) => [...h.slice(-MAX_HISTORY + 1), doc.workbook]);
+      setDoc((cur) => (cur ? { ...cur, workbook: nextWb, isDirty: true } : cur));
+      return f.slice(1);
+    });
+  }, [doc]);
+
+  // --- Cell Editing ---
+  const startEdit = useCallback(
+    (addr: CellAddress, initialValue?: string) => {
+      if (!activeSheet) return;
+      const k = cellKey(addr.row, addr.col);
+      setSelection({ start: addr, end: addr });
+      setEditingCell(addr);
+      setEditValue(initialValue !== undefined ? initialValue : activeSheet.cells[k]?.raw ?? '');
+    },
+    [activeSheet],
+  );
+
+  const commitEdit = useCallback(
+    (move: 'down' | 'up' | 'right' | 'left' | 'stay' = 'down') => {
+      if (!editingCell || !activeSheet) return;
+      const k = cellKey(editingCell.row, editingCell.col);
+      const existing = activeSheet.cells[k];
+      if ((existing?.raw ?? '') !== editValue) {
+        updateActiveSheet((sheet) => {
+          const cells = { ...sheet.cells };
+          const updated = buildCellData(editValue, existing?.style);
+          if (updated) cells[k] = updated;
+          else delete cells[k];
+          return { ...sheet, cells };
+        });
+      }
+      const { row, col } = editingCell;
+      setEditingCell(null);
+      if (move !== 'stay') {
+        const nextRow =
+          move === 'down'
+            ? Math.min(activeSheet.rowCount - 1, row + 1)
+            : move === 'up'
+              ? Math.max(0, row - 1)
+              : row;
+        const nextCol =
+          move === 'right'
+            ? Math.min(activeSheet.colCount - 1, col + 1)
+            : move === 'left'
+              ? Math.max(0, col - 1)
+              : col;
+        setSelection({ start: { row: nextRow, col: nextCol }, end: { row: nextRow, col: nextCol } });
+      }
+    },
+    [editingCell, activeSheet, editValue, updateActiveSheet],
+  );
+
+  const cancelEdit = useCallback(() => {
+    setEditingCell(null);
+  }, []);
+
+  // --- Formatting Actions ---
+  const applyStyleToSelection = useCallback(
+    (updater: (prev: CellStyle | undefined) => CellStyle | undefined) => {
+      if (!activeSheet) return;
+      const n = normalizeRange(selection);
+      updateActiveSheet((sheet) => {
+        const cells = { ...sheet.cells };
+        for (let r = n.minRow; r <= n.maxRow; r++) {
+          for (let c = n.minCol; c <= n.maxCol; c++) {
+            const k = cellKey(r, c);
+            const cur = cells[k];
+            const nextStyle = updater(cur?.style);
+            const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
+            if (nextCell) cells[k] = nextCell;
+            else delete cells[k];
+          }
+        }
+        return { ...sheet, cells };
+      });
+    },
+    [activeSheet, selection, updateActiveSheet],
+  );
+
+  const handleToggleStyle = (key: 'bold' | 'italic' | 'underline' | 'strikethrough' | 'wrap') => {
+    const turnOn = !activeStyle[key];
+    applyStyleToSelection((prev) => ({ ...(prev || {}), [key]: turnOn || undefined }));
+  };
+
+  const handleSetAlign = (align: HorizontalAlign) => {
+    applyStyleToSelection((prev) => ({ ...(prev || {}), align }));
+  };
+
+  const handleSetColor = (color: string | undefined) => {
+    applyStyleToSelection((prev) => ({ ...(prev || {}), color }));
+  };
+
+  const handleSetBg = (bg: string | undefined) => {
+    applyStyleToSelection((prev) => ({ ...(prev || {}), bg }));
+  };
+
+  const handleSetNumFormat = (numFormat: NumberFormatType) => {
+    applyStyleToSelection((prev) => ({ ...(prev || {}), numFormat }));
+  };
+
+  const handleAdjustDecimals = (delta: number) => {
+    const cur = activeStyle.decimals ?? (activeStyle.numFormat === 'percent' ? 1 : 2);
+    const next = Math.max(0, Math.min(8, cur + delta));
+    applyStyleToSelection((prev) => ({ ...(prev || {}), decimals: next }));
+  };
+
+  const handleSetBorders = (preset: BorderPreset) => {
+    if (!activeSheet) return;
+    const n = normalizeRange(selection);
+    const thin = '#64748B';
+    const thick = '#0F172A';
+    updateActiveSheet((sheet) => {
+      const cells = { ...sheet.cells };
+      for (let r = n.minRow; r <= n.maxRow; r++) {
+        for (let c = n.minCol; c <= n.maxCol; c++) {
+          const k = cellKey(r, c);
+          const cur = cells[k];
+          let borders: CellBorders | undefined;
+          if (preset === 'none') borders = undefined;
+          else if (preset === 'all') borders = { top: thin, right: thin, bottom: thin, left: thin };
+          else if (preset === 'outer') {
+            borders = {
+              ...(cur?.style?.borders || {}),
+              ...(r === n.minRow ? { top: thin } : {}),
+              ...(r === n.maxRow ? { bottom: thin } : {}),
+              ...(c === n.minCol ? { left: thin } : {}),
+              ...(c === n.maxCol ? { right: thin } : {}),
+            };
+          } else if (preset === 'bottom') {
+            borders = { ...(cur?.style?.borders || {}), bottom: thin };
+          } else if (preset === 'thick-bottom') {
+            borders = { ...(cur?.style?.borders || {}), bottom: thick };
+          } else if (preset === 'top-bottom') {
+            borders = { ...(cur?.style?.borders || {}), top: thin, bottom: thin };
+          }
+          const nextStyle: CellStyle = { ...(cur?.style || {}), borders };
+          const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
+          if (nextCell) cells[k] = nextCell;
+          else delete cells[k];
+        }
+      }
+      return { ...sheet, cells };
+    });
+  };
+
+  const handleClearFormat = () => {
+    applyStyleToSelection(() => undefined);
+  };
+
+  // --- Clear, Copy, Cut, Paste ---
+  const clearSelectedCells = useCallback(() => {
+    if (!activeSheet) return;
+    const n = normalizeRange(selection);
+    updateActiveSheet((sheet) => {
+      const cells = { ...sheet.cells };
+      for (let r = n.minRow; r <= n.maxRow; r++) {
+        for (let c = n.minCol; c <= n.maxCol; c++) {
+          const k = cellKey(r, c);
+          const cur = cells[k];
+          if (!cur) continue;
+          if (cur.style) cells[k] = { raw: '', style: cur.style };
+          else delete cells[k];
+        }
+      }
+      return { ...sheet, cells };
+    });
+  }, [activeSheet, selection, updateActiveSheet]);
+
+  const copySelectionToClipboard = useCallback(
+    async (isCut = false) => {
+      if (!activeSheet) return;
+      const n = normalizeRange(selection);
+      const lines: string[] = [];
+      for (let r = n.minRow; r <= n.maxRow; r++) {
+        const vals: string[] = [];
+        for (let c = n.minCol; c <= n.maxCol; c++) {
+          vals.push(activeSheet.cells[cellKey(r, c)]?.raw ?? '');
+        }
+        lines.push(vals.join('\t'));
+      }
+      try {
+        await navigator.clipboard.writeText(lines.join('\n'));
+        if (isCut) clearSelectedCells();
+        else showToast('Copied to clipboard');
+      } catch {
+        // Fallback silently
+      }
+    },
+    [activeSheet, selection, clearSelectedCells, showToast],
+  );
+
+  // --- Fill Handle Autofill ---
+  const handleFillRange = useCallback(
+    (src: NormalizedRange, target: NormalizedRange) => {
+      if (!activeSheet) return;
+      if (
+        src.minRow === target.minRow &&
+        src.maxRow === target.maxRow &&
+        src.minCol === target.minCol &&
+        src.maxCol === target.maxCol
+      ) {
+        return;
+      }
+      updateActiveSheet((sheet) => {
+        const cells = { ...sheet.cells };
+        const srcH = src.maxRow - src.minRow + 1;
+        const srcW = src.maxCol - src.minCol + 1;
+
+        for (let r = target.minRow; r <= target.maxRow; r++) {
+          for (let c = target.minCol; c <= target.maxCol; c++) {
+            if (r >= src.minRow && r <= src.maxRow && c >= src.minCol && c <= src.maxCol) continue;
+            const offsetR = ((r - src.minRow) % srcH + srcH) % srcH;
+            const offsetC = ((c - src.minCol) % srcW + srcW) % srcW;
+            const sr = src.minRow + offsetR;
+            const sc = src.minCol + offsetC;
+            const srcCell = sheet.cells[cellKey(sr, sc)];
+            if (!srcCell) continue;
+            const raw = srcCell.raw.startsWith('=')
+              ? shiftFormula(srcCell.raw, r - sr, c - sc)
+              : srcCell.raw;
+            cells[cellKey(r, c)] = {
+              raw,
+              ...(srcCell.style ? { style: { ...srcCell.style } } : {}),
+            };
+          }
+        }
+        return { ...sheet, cells };
+      });
+      setSelection({
+        start: { row: target.minRow, col: target.minCol },
+        end: { row: target.maxRow, col: target.maxCol },
+      });
+    },
+    [activeSheet, updateActiveSheet],
+  );
+
+  // --- Row/Column Insert, Delete, Resize, Sort, Freeze ---
+  const handleResizeCol = useCallback(
+    (col: number, width: number) => {
+      updateActiveSheet((sheet) => ({
+        ...sheet,
+        colWidths: { ...sheet.colWidths, [col]: width },
+      }), false);
+    },
+    [updateActiveSheet],
+  );
+
+  const handleInsertRow = () => {
+    const insertAt = selection.start.row;
+    updateActiveSheet((sheet) => {
+      const cells: Record<string, CellData> = {};
+      for (const [k, v] of Object.entries(sheet.cells)) {
+        const ref = parseCellRef(k);
+        if (!ref) continue;
+        const nr = ref.row >= insertAt ? ref.row + 1 : ref.row;
+        cells[cellKey(nr, ref.col)] = v;
+      }
+      return { ...sheet, rowCount: sheet.rowCount + 1, cells };
+    });
+  };
+
+  const handleDeleteRow = () => {
+    const delAt = selection.start.row;
+    updateActiveSheet((sheet) => {
+      const cells: Record<string, CellData> = {};
+      for (const [k, v] of Object.entries(sheet.cells)) {
+        const ref = parseCellRef(k);
+        if (!ref || ref.row === delAt) continue;
+        const nr = ref.row > delAt ? ref.row - 1 : ref.row;
+        cells[cellKey(nr, ref.col)] = v;
+      }
+      return { ...sheet, rowCount: Math.max(10, sheet.rowCount - 1), cells };
+    });
+  };
+
+  const handleInsertCol = () => {
+    const insertAt = selection.start.col;
+    updateActiveSheet((sheet) => {
+      const cells: Record<string, CellData> = {};
+      for (const [k, v] of Object.entries(sheet.cells)) {
+        const ref = parseCellRef(k);
+        if (!ref) continue;
+        const nc = ref.col >= insertAt ? ref.col + 1 : ref.col;
+        cells[cellKey(ref.row, nc)] = v;
+      }
+      return { ...sheet, colCount: sheet.colCount + 1, cells };
+    });
+  };
+
+  const handleDeleteCol = () => {
+    const delAt = selection.start.col;
+    updateActiveSheet((sheet) => {
+      const cells: Record<string, CellData> = {};
+      for (const [k, v] of Object.entries(sheet.cells)) {
+        const ref = parseCellRef(k);
+        if (!ref || ref.col === delAt) continue;
+        const nc = ref.col > delAt ? ref.col - 1 : ref.col;
+        cells[cellKey(ref.row, nc)] = v;
+      }
+      return { ...sheet, colCount: Math.max(5, sheet.colCount - 1), cells };
+    });
+  };
+
+  const handleSortCol = (asc: boolean) => {
+    if (!activeSheet) return;
+    const sortCol = selection.start.col;
+    const startRow = activeSheet.frozenRows > 0 ? activeSheet.frozenRows : 0;
+
+    updateActiveSheet((sheet) => {
+      let maxRow = startRow - 1;
+      for (const k of Object.keys(sheet.cells)) {
+        const ref = parseCellRef(k);
+        if (ref && ref.row >= startRow && sheet.cells[k]?.raw !== '') {
+          maxRow = Math.max(maxRow, ref.row);
+        }
+      }
+      if (maxRow <= startRow) return sheet;
+
+      const rowIndices: number[] = [];
+      for (let r = startRow; r <= maxRow; r++) rowIndices.push(r);
+
+      const snapshot = rowIndices.map((r) => {
+        const rowMap: Record<number, CellData> = {};
+        for (let c = 0; c < sheet.colCount; c++) {
+          const d = sheet.cells[cellKey(r, c)];
+          if (d) rowMap[c] = d;
+        }
+        return { origRow: r, val: evaluated[cellKey(r, sortCol)] ?? null, rowMap };
+      });
+
+      snapshot.sort((a, b) => {
+        const av = a.val;
+        const bv = b.val;
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        if (typeof av === 'number' && typeof bv === 'number') return asc ? av - bv : bv - av;
+        const cmp = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
+        return asc ? cmp : -cmp;
+      });
+
+      const nextCells: Record<string, CellData> = {};
+      for (const [k, v] of Object.entries(sheet.cells)) {
+        const ref = parseCellRef(k);
+        if (ref && (ref.row < startRow || ref.row > maxRow)) {
+          nextCells[k] = v;
+        }
+      }
+      snapshot.forEach((item, idx) => {
+        const targetRow = startRow + idx;
+        for (const [colStr, data] of Object.entries(item.rowMap)) {
+          nextCells[cellKey(targetRow, Number(colStr))] = data;
+        }
+      });
+
+      return { ...sheet, cells: nextCells };
+    });
+    showToast(`Sorted column ${String.fromCharCode(65 + (sortCol % 26))} ${asc ? 'A–Z' : 'Z–A'}`);
+  };
+
+  // --- Find & Replace ---
+  const handleFindNext = (query: string): boolean => {
+    if (!activeSheet || !query) return false;
+    const q = query.toLowerCase();
+    const curIndex = selection.start.row * activeSheet.colCount + selection.start.col;
+    let firstMatch: CellAddress | null = null;
+
+    for (let r = 0; r < activeSheet.rowCount; r++) {
+      for (let c = 0; c < activeSheet.colCount; c++) {
+        const k = cellKey(r, c);
+        const raw = activeSheet.cells[k]?.raw ?? '';
+        const disp = formatDisplayValue(evaluated[k] ?? null, activeSheet.cells[k]?.style);
+        if (raw.toLowerCase().includes(q) || disp.toLowerCase().includes(q)) {
+          if (!firstMatch) firstMatch = { row: r, col: c };
+          if (r * activeSheet.colCount + c > curIndex) {
+            setSelection({ start: { row: r, col: c }, end: { row: r, col: c } });
+            return true;
+          }
+        }
+      }
+    }
+    if (firstMatch) {
+      setSelection({ start: firstMatch, end: firstMatch });
+      return true;
+    }
+    return false;
+  };
+
+  const handleReplaceAll = (query: string, replacement: string): number => {
+    if (!activeSheet || !query) return 0;
+    let count = 0;
+    const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    updateActiveSheet((sheet) => {
+      const cells = { ...sheet.cells };
+      for (const [k, cell] of Object.entries(cells)) {
+        if (cell.raw.toLowerCase().includes(query.toLowerCase())) {
+          cells[k] = { ...cell, raw: cell.raw.replace(re, replacement) };
+          count++;
+        }
+      }
+      return { ...sheet, cells };
+    });
+    return count;
+  };
+
+  // --- Global Keyboard Shortcuts ---
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveDocument();
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setModal({ type: 'find-replace' });
+        return;
+      }
+
+      if (inInput || modal.type !== 'none' || editingCell) return;
+      if (!activeSheet) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        handleToggleStyle('bold');
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        handleToggleStyle('italic');
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'u') {
+        e.preventDefault();
+        handleToggleStyle('underline');
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        void copySelectionToClipboard(false);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x') {
+        e.preventDefault();
+        void copySelectionToClipboard(true);
+        return;
+      }
+
+      const { row, col } = selection.start;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const nr = Math.min(activeSheet.rowCount - 1, (e.shiftKey ? selection.end.row : row) + 1);
+        const nc = e.shiftKey ? selection.end.col : col;
+        setSelection({ start: e.shiftKey ? selection.start : { row: nr, col: nc }, end: { row: nr, col: nc } });
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const nr = Math.max(0, (e.shiftKey ? selection.end.row : row) - 1);
+        const nc = e.shiftKey ? selection.end.col : col;
+        setSelection({ start: e.shiftKey ? selection.start : { row: nr, col: nc }, end: { row: nr, col: nc } });
+      } else if (e.key === 'ArrowRight' || (e.key === 'Tab' && !e.shiftKey)) {
+        e.preventDefault();
+        const nr = e.shiftKey ? selection.end.row : row;
+        const nc = Math.min(activeSheet.colCount - 1, (e.shiftKey ? selection.end.col : col) + 1);
+        setSelection({ start: e.shiftKey ? selection.start : { row: nr, col: nc }, end: { row: nr, col: nc } });
+      } else if (e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey)) {
+        e.preventDefault();
+        const nr = row;
+        const nc = Math.max(0, col - 1);
+        setSelection({ start: { row: nr, col: nc }, end: { row: nr, col: nc } });
+      } else if (e.key === 'Enter' || e.key === 'F2') {
+        e.preventDefault();
+        startEdit(selection.start);
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        clearSelectedCells();
+      } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        startEdit(selection.start, e.key);
+      }
+    };
+
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (!activeSheet || editingCell || modal.type !== 'none') return;
+      const text = e.clipboardData?.getData('text/plain');
+      if (!text) return;
+      e.preventDefault();
+      const rows = parseDelimited(text, text.includes('\t') ? '\t' : ',');
+      const startR = selection.start.row;
+      const startC = selection.start.col;
+      updateActiveSheet((sheet) => {
+        const cells = { ...sheet.cells };
+        rows.forEach((rVals, ri) => {
+          rVals.forEach((val, ci) => {
+            const k = cellKey(startR + ri, startC + ci);
+            cells[k] = val === '' ? { raw: '' } : { raw: val, ...(cells[k]?.style ? { style: cells[k].style } : {}) };
+          });
+        });
+        return {
+          ...sheet,
+          rowCount: Math.max(sheet.rowCount, startR + rows.length + 5),
+          colCount: Math.max(sheet.colCount, startC + (rows[0]?.length || 1) + 2),
+          cells,
+        };
+      });
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('paste', onPaste);
+    };
+  });
+
+  // --- File Explorer Operations ---
+  const handleCreateFile = async (parentDir: string, name: string, fileType: 'workbook' | 'csv') => {
+    try {
+      const fullPath = await createWorkspaceSpreadsheet(backend, localRoot, parentDir, name, fileType);
+      await refreshTree();
+      await openFile(fullPath);
+      showToast(`Created ${baseNameOf(fullPath)}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not create file', 'err');
+    }
+  };
+
+  const handleCreateFolder = async (parentDir: string, name: string) => {
+    try {
+      const path = joinPath(parentDir, name);
+      await createWorkspaceFolder(backend, localRoot, path);
+      await refreshTree();
+      showToast(`Created folder “${name}”`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not create folder', 'err');
+    }
+  };
+
+  const handleMoveEntry = async (entry: WorkspaceEntry, destDir: string) => {
+    try {
+      const nextPath = await moveWorkspaceEntry(backend, localRoot, entry.path, destDir);
+      await refreshTree();
+      if (doc) {
+        if (doc.path === entry.path) {
+          setDoc({ ...doc, path: nextPath, name: baseNameOf(nextPath) });
+          await saveLastOpenedPath(backend, nextPath);
+        } else if (doc.path.startsWith(`${entry.path}/`)) {
+          const updated = `${nextPath}${doc.path.slice(entry.path.length)}`;
+          setDoc({ ...doc, path: updated });
+          await saveLastOpenedPath(backend, updated);
+        }
+      }
+      showToast(`Moved “${entry.name}”`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Move failed', 'err');
+    }
+  };
+
+  const handleDragMove = async (srcPath: string, destDir: string) => {
+    if (parentDirOf(srcPath) === destDir) return;
+    try {
+      const nextPath = await moveWorkspaceEntry(backend, localRoot, srcPath, destDir);
+      await refreshTree();
+      if (doc && doc.path === srcPath) {
+        setDoc({ ...doc, path: nextPath, name: baseNameOf(nextPath) });
+        await saveLastOpenedPath(backend, nextPath);
+      } else if (doc && doc.path.startsWith(`${srcPath}/`)) {
+        const updated = `${nextPath}${doc.path.slice(srcPath.length)}`;
+        setDoc({ ...doc, path: updated });
+        await saveLastOpenedPath(backend, updated);
+      }
+      showToast(`Moved to ${destDir || 'root folder'}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not move item', 'err');
+    }
+  };
+
+  const handleRenameEntry = async (entry: WorkspaceEntry, newName: string) => {
+    try {
+      const nextPath = await moveWorkspaceEntry(backend, localRoot, entry.path, parentDirOf(entry.path), newName);
+      await refreshTree();
+      if (doc && doc.path === entry.path) {
+        setDoc({ ...doc, path: nextPath, name: baseNameOf(nextPath) });
+        await saveLastOpenedPath(backend, nextPath);
+      } else if (doc && doc.path.startsWith(`${entry.path}/`)) {
+        const updated = `${nextPath}${doc.path.slice(entry.path.length)}`;
+        setDoc({ ...doc, path: updated });
+        await saveLastOpenedPath(backend, updated);
+      }
+      showToast(`Renamed to “${newName}”`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Rename failed', 'err');
+    }
+  };
+
+  const handleDeleteEntry = async (entry: WorkspaceEntry) => {
+    try {
+      await deleteWorkspaceEntry(backend, localRoot, entry.path);
+      const list = await refreshTree();
+      if (doc && (doc.path === entry.path || doc.path.startsWith(`${entry.path}/`))) {
+        const first = findFirstSpreadsheet(list);
+        if (first) await openFile(first.path);
+        else setDoc(null);
+      }
+      showToast(`Deleted “${entry.name}”`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Delete failed', 'err');
+    }
+  };
+
+  // --- CSV Import / Export ---
+  const handleCsvFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    const delimiter = file.name.toLowerCase().endsWith('.tsv') ? '\t' : ',';
+    const rows = parseDelimited(text, delimiter);
+    setModal({
+      type: 'import-options',
+      fileName: file.name,
+      rowCount: rows.length,
+      content: text,
+      delimiter,
+    });
+  };
+
+  const handleImportCsvChoice = async (
+    mode: 'replace-sheet' | 'new-sheet' | 'new-file',
+    fileName: string,
+    content: string,
+    delimiter: string,
+  ) => {
+    const cleanSheetName = fileName.replace(/\.(csv|tsv)$/i, '') || 'Imported';
+    const rows = parseDelimited(content, delimiter);
+
+    if (mode === 'new-file') {
+      const targetDir = doc ? parentDirOf(doc.path) : '';
+      const targetPath = joinPath(targetDir, fileName);
+      await writeWorkspaceFile(backend, localRoot, targetPath, content);
+      await refreshTree();
+      await openFile(targetPath);
+      showToast(`Imported ${fileName}`);
+      return;
+    }
+
+    if (!doc) {
+      const sheet = rowsToSheet(rows, cleanSheetName);
+      const wb = createEmptyWorkbook(cleanSheetName);
+      wb.sheets = [sheet];
+      wb.activeSheetId = sheet.id;
+      const targetPath = await createWorkspaceSpreadsheet(backend, localRoot, '', cleanSheetName, 'workbook');
+      await writeWorkspaceFile(backend, localRoot, targetPath, JSON.stringify(wb, null, 2));
+      await refreshTree();
+      await openFile(targetPath);
+      return;
+    }
+
+    if (mode === 'new-sheet') {
+      const sheet = rowsToSheet(rows, cleanSheetName);
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: [...wb.sheets, sheet],
+        activeSheetId: sheet.id,
+      }));
+      showToast(`Added tab “${cleanSheetName}”`);
+    } else {
+      const next = rowsToSheet(rows, activeSheet?.name || cleanSheetName);
+      updateActiveSheet((cur) => ({ ...next, id: cur.id, name: cur.name }));
+      showToast(`Imported ${rows.length} rows`);
+    }
+  };
+
+  const handleExportCsv = (useFormulas: boolean) => {
+    if (!activeSheet || !doc) return;
+    const csv = serializeDelimited(activeSheet, ',', useFormulas);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const base = activeSheet.name.replace(/[\\/:*?"<>|]/g, '_');
+    a.download = `${base}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${base}.csv`);
+  };
+
+  // --- Sheet Tabs ---
+  const handleAddSheet = () => {
+    if (!doc) return;
+    const nextName = `Sheet ${doc.workbook.sheets.length + 1}`;
+    const sheet = createEmptySheet(nextName);
+    updateWorkbook((wb) => ({
+      ...wb,
+      sheets: [...wb.sheets, sheet],
+      activeSheetId: sheet.id,
+    }));
+  };
+
+  const handleDeleteSheet = (sheetId: string) => {
+    if (!doc || doc.workbook.sheets.length <= 1) return;
+    updateWorkbook((wb) => {
+      const remaining = wb.sheets.filter((s) => s.id !== sheetId);
+      return {
+        ...wb,
+        sheets: remaining,
+        activeSheetId: wb.activeSheetId === sheetId ? remaining[0].id : wb.activeSheetId,
+      };
+    });
+  };
+
+  const handleFinishSheetRename = (sheetId: string) => {
+    const trimmed = sheetRenameDraft.trim();
+    if (trimmed) {
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, name: trimmed } : s)),
+      }));
+    }
+    setRenamingSheetId(null);
+  };
+
+  const handleAddressJump = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSheet) return;
+    const ref = parseCellRef(addressDraft);
+    if (!ref) {
+      setAddressDraft(formatRangeLabel(selection));
+      return;
+    }
+    const r = Math.min(activeSheet.rowCount - 1, Math.max(0, ref.row));
+    const c = Math.min(activeSheet.colCount - 1, Math.max(0, ref.col));
+    setSelection({ start: { row: r, col: c }, end: { row: r, col: c } });
+  };
+
+  const formulaBarValue =
+    editingCell && editingCell.row === selection.start.row && editingCell.col === selection.start.col
+      ? editValue
+      : activeCell?.raw ?? '';
+
+  const breadcrumbParts = doc ? doc.path.split('/') : [];
+
+  return (
+    <div className="flex h-full flex-col bg-white text-slate-900 overflow-hidden">
+      {/* Top App Bar */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 md:px-4">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((v) => !v)}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            aria-label={sidebarOpen ? 'Hide files sidebar' : 'Show files sidebar'}
+            title={sidebarOpen ? 'Hide files' : 'Show files'}
+          >
+            <Menu className="h-4 w-4 md:hidden" />
+            {sidebarOpen ? (
+              <PanelLeftClose className="hidden h-4 w-4 md:block" />
+            ) : (
+              <PanelLeftOpen className="hidden h-4 w-4 md:block" />
+            )}
+          </button>
+
+          <div className="flex items-center gap-2 min-w-0">
+            <img
+              src="./icon.svg"
+              alt=""
+              className="h-6 w-6 shrink-0 rounded-md"
+              width={24}
+              height={24}
+            />
+            <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+              FolioSheets
+            </span>
+          </div>
+
+          {doc && (
+            <div className="hidden sm:flex items-center gap-1 min-w-0 text-xs text-slate-500 ml-2 pl-3 border-l border-slate-200">
+              {breadcrumbParts.map((part, idx) => (
+                <React.Fragment key={`${part}-${idx}`}>
+                  {idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 text-slate-300" />}
+                  <span
+                    className={`truncate ${
+                      idx === breadcrumbParts.length - 1
+                        ? 'font-medium text-slate-900 max-w-[220px]'
+                        : 'text-slate-500 max-w-[120px]'
+                    }`}
+                  >
+                    {part}
+                  </span>
+                </React.Fragment>
+              ))}
+              <span className="ml-2 text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                ·{' '}
+                {saveState === 'saving'
+                  ? 'Saving…'
+                  : saveState === 'error'
+                    ? 'Save failed'
+                    : doc.isDirty
+                      ? 'Unsaved'
+                      : doc.lastSavedAt
+                        ? `Saved ${doc.lastSavedAt}`
+                        : 'Saved'}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {doc && (
+            <button
+              type="button"
+              onClick={() => void saveDocument()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-50 whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
+              title="Save now (Ctrl+S)"
+            >
+              {saveState === 'saved' && !doc.isDirty ? (
+                <Check className="h-3.5 w-3.5 text-[#0D6E52]" />
+              ) : (
+                <Save className="h-3.5 w-3.5 text-slate-600" />
+              )}
+              <span className="hidden sm:inline">Save</span>
+            </button>
+          )}
+          <PWAInstallButton />
+        </div>
+      </header>
+
+      {/* Main Split Workspace */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        <FileSidebar
+          open={sidebarOpen}
+          onCloseMobile={() => setSidebarOpen(false)}
+          backend={backend}
+          rootName={localRoot?.name || 'Local Folder'}
+          entries={entries}
+          activeFilePath={doc?.path ?? null}
+          pendingReconnectName={pendingHandle?.name ?? null}
+          onReconnect={() => void handleReconnectFolder()}
+          onConnectLocalFolder={() => void handleConnectLocalFolder()}
+          onSwitchToBrowserWorkspace={() => void handleSwitchToBrowserWorkspace()}
+          onRefresh={() => void refreshTree()}
+          onOpenFile={(entry) => void openFile(entry.path)}
+          onRequestNewFile={(parentDir) => setModal({ type: 'new-file', parentDir })}
+          onRequestNewFolder={(parentDir) => setModal({ type: 'new-folder', parentDir })}
+          onRequestMove={(entry) => setModal({ type: 'move', entry })}
+          onRequestRename={(entry) => setModal({ type: 'rename', entry })}
+          onRequestDelete={(entry) => setModal({ type: 'delete', entry })}
+          onDragMove={(src, dest) => void handleDragMove(src, dest)}
+        />
+
+        {/* Spreadsheet Viewport */}
+        <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-white">
+          {isInitializing ? (
+            <div className="flex flex-1 items-center justify-center text-sm text-slate-400">
+              Loading workspace…
+            </div>
+          ) : !doc || !activeSheet ? (
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-[#ECFDF5] text-[#0D6E52]">
+                <FolderOpen className="h-6 w-6" />
+              </div>
+              <h2 className="text-lg font-semibold text-slate-900">
+                No spreadsheet open
+              </h2>
+              <p className="mt-1.5 max-w-sm text-sm text-slate-500">
+                Create a new workbook or CSV file, or select any spreadsheet from the folder sidebar.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setModal({ type: 'new-file', parentDir: '' })}
+                  className="rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] cursor-pointer"
+                >
+                  New spreadsheet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => csvInputRef.current?.click()}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Import CSV
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Formatting Toolbar */}
+              <FormatToolbar
+                activeStyle={activeStyle}
+                canUndo={history.length > 0}
+                canRedo={future.length > 0}
+                frozenRows={activeSheet.frozenRows}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onToggleStyle={handleToggleStyle}
+                onSetAlign={handleSetAlign}
+                onSetColor={handleSetColor}
+                onSetBg={handleSetBg}
+                onSetBorders={handleSetBorders}
+                onSetNumFormat={handleSetNumFormat}
+                onAdjustDecimals={handleAdjustDecimals}
+                onClearFormat={handleClearFormat}
+                onSortCol={handleSortCol}
+                onInsertRow={handleInsertRow}
+                onDeleteRow={handleDeleteRow}
+                onInsertCol={handleInsertCol}
+                onDeleteCol={handleDeleteCol}
+                onToggleFreeze={() =>
+                  updateActiveSheet((s) => ({ ...s, frozenRows: s.frozenRows > 0 ? 0 : 1 }))
+                }
+                onOpenFind={() => setModal({ type: 'find-replace' })}
+                onImportCsv={() => csvInputRef.current?.click()}
+                onExportCsv={() => setModal({ type: 'export-csv' })}
+              />
+
+              {/* Formula Bar */}
+              <div className="relative flex h-9 shrink-0 items-center border-b border-slate-200 bg-white">
+                <form onSubmit={handleAddressJump} className="shrink-0">
+                  <input
+                    value={addressDraft}
+                    onChange={(e) => setAddressDraft(e.target.value.toUpperCase())}
+                    onBlur={() => setAddressDraft(formatRangeLabel(selection))}
+                    className="h-9 w-20 border-r border-slate-200 px-2 text-center font-mono text-xs font-semibold text-slate-800 focus:bg-slate-50 focus:outline-none"
+                    aria-label="Cell reference"
+                    title="Active cell or range (type e.g. D12 and press Enter)"
+                  />
+                </form>
+
+                <button
+                  type="button"
+                  onClick={() => setShowFnMenu((v) => !v)}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center border-r border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-[#0D6E52] cursor-pointer"
+                  title="Insert formula function"
+                  aria-label="Insert formula function"
+                >
+                  <FunctionSquare className="h-4 w-4" />
+                </button>
+
+                <input
+                  value={formulaBarValue}
+                  onFocus={() => {
+                    if (!editingCell) {
+                      startEdit(selection.start);
+                    }
+                  }}
+                  onChange={(e) => {
+                    if (!editingCell) {
+                      setEditingCell(selection.start);
+                    }
+                    setEditValue(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitEdit('down');
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelEdit();
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  placeholder="Enter value or formula (e.g. =SUM(C2:C8))"
+                  className="h-full flex-1 min-w-0 px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
+                  aria-label="Formula bar"
+                />
+
+                {doc.fileType === 'csv' && (
+                  <span className="hidden lg:inline-block shrink-0 pr-3 text-[11px] text-slate-400 whitespace-nowrap">
+                    CSV mode · Save as .lgrid.json to keep formatting
+                  </span>
+                )}
+
+                {showFnMenu && (
+                  <div
+                    ref={fnMenuRef}
+                    className="absolute left-20 top-9 z-40 max-h-72 w-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-xl"
+                  >
+                    <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 border-b border-slate-100">
+                      Insert function
+                    </div>
+                    {FORMULA_CATALOG.map((fn) => (
+                      <button
+                        key={fn.name}
+                        type="button"
+                        onClick={() => {
+                          setShowFnMenu(false);
+                          startEdit(selection.start, `=${fn.signature}`);
+                        }}
+                        className="flex w-full flex-col px-3 py-1.5 text-left hover:bg-[#ECFDF5] cursor-pointer"
+                      >
+                        <span className="font-mono text-xs font-semibold text-[#065F46]">
+                          ={fn.signature}
+                        </span>
+                        <span className="text-[11px] text-slate-500">{fn.desc}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Active Grid */}
+              <SpreadsheetGrid
+                sheet={activeSheet}
+                evaluated={evaluated}
+                selection={selection}
+                editingCell={editingCell}
+                editValue={editValue}
+                onSelect={setSelection}
+                onStartEdit={startEdit}
+                onEditChange={setEditValue}
+                onCommitEdit={commitEdit}
+                onCancelEdit={cancelEdit}
+                onResizeCol={handleResizeCol}
+                onFillRange={handleFillRange}
+                onRequestExpandRows={() =>
+                  updateActiveSheet((s) => ({ ...s, rowCount: s.rowCount + 25 }))
+                }
+                onRequestExpandCols={() =>
+                  updateActiveSheet((s) => ({ ...s, colCount: s.colCount + 5 }))
+                }
+              />
+
+              {/* Bottom Sheet Tabs & Selection Summary Bar */}
+              <footer className="flex h-9 shrink-0 items-center justify-between border-t border-slate-200 bg-slate-50 px-2 gap-2">
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
+                  <button
+                    type="button"
+                    onClick={handleAddSheet}
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
+                    title="Add sheet"
+                    aria-label="Add sheet"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+
+                  {doc.workbook.sheets.map((s) => {
+                    const active = s.id === activeSheet.id;
+                    const renaming = renamingSheetId === s.id;
+                    return (
+                      <div
+                        key={s.id}
+                        className={`group flex items-center gap-1 rounded-md px-2.5 h-7 text-xs shrink-0 transition-colors ${
+                          active
+                            ? 'bg-white text-[#065F46] font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-slate-200'
+                            : 'text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        {renaming ? (
+                          <input
+                            autoFocus
+                            value={sheetRenameDraft}
+                            onChange={(e) => setSheetRenameDraft(e.target.value)}
+                            onBlur={() => handleFinishSheetRename(s.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleFinishSheetRename(s.id);
+                              if (e.key === 'Escape') setRenamingSheetId(null);
+                            }}
+                            className="w-24 bg-transparent text-xs font-medium text-slate-900 focus:outline-none"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingCell) commitEdit('stay');
+                              updateWorkbook((wb) => ({ ...wb, activeSheetId: s.id }), false);
+                              setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+                            }}
+                            onDoubleClick={() => {
+                              setRenamingSheetId(s.id);
+                              setSheetRenameDraft(s.name);
+                            }}
+                            className="whitespace-nowrap cursor-pointer"
+                            title="Double-click to rename sheet"
+                          >
+                            {s.name}
+                          </button>
+                        )}
+                        {active && doc.workbook.sheets.length > 1 && !renaming && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSheet(s.id)}
+                            className="rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                            title="Delete sheet"
+                            aria-label={`Delete ${s.name}`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Selection Numeric Summary */}
+                {selectionStats && selectionStats.count > 1 && (
+                  <div className="hidden sm:flex items-center gap-3 shrink-0 pr-2 text-[11px] text-slate-600 font-mono tabular-nums whitespace-nowrap">
+                    <span>Count: {selectionStats.count}</span>
+                    {selectionStats.numericCount > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span>
+                          Avg: {Math.round(selectionStats.avg * 100) / 100}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span className="font-semibold text-slate-900">
+                          Sum: {selectionStats.sum.toLocaleString(undefined, { maximumFractionDigits: 4 })}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                )}
+              </footer>
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Hidden CSV/TSV Import File Picker */}
+      <input
+        ref={csvInputRef}
+        type="file"
+        accept=".csv,.tsv,text/csv,text/tab-separated-values"
+        onChange={(e) => void handleCsvFilePicked(e)}
+        className="hidden"
+      />
+
+      {/* Modals */}
+      <WorkspaceModals
+        modal={modal}
+        entries={entries}
+        onClose={() => setModal({ type: 'none' })}
+        onCreateFile={(dir, name, type) => void handleCreateFile(dir, name, type)}
+        onCreateFolder={(dir, name) => void handleCreateFolder(dir, name)}
+        onMoveEntry={(entry, dir) => void handleMoveEntry(entry, dir)}
+        onRenameEntry={(entry, name) => void handleRenameEntry(entry, name)}
+        onDeleteEntry={(entry) => void handleDeleteEntry(entry)}
+        onExportCsv={handleExportCsv}
+        onFindNext={handleFindNext}
+        onReplaceAll={handleReplaceAll}
+        onImportCsvChoice={(mode, fileName, content, delimiter) =>
+          void handleImportCsvChoice(mode, fileName, content, delimiter)
+        }
+      />
+
+      {/* Offline Banner */}
+      <OfflineIndicator />
+
+      {/* Toast Feedback */}
+      {toast && (
+        <div
+          className={`fixed bottom-12 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium shadow-lg ${
+            toast.tone === 'err' ? 'bg-red-700 text-white' : 'bg-slate-900 text-white'
+          }`}
+        >
+          <span>{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="opacity-70 hover:opacity-100 cursor-pointer"
+            aria-label="Dismiss"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function findFirstSpreadsheet(items: WorkspaceEntry[]): WorkspaceEntry | null {
+  for (const item of items) {
+    if (item.type === 'file' && (item.kind === 'workbook' || item.kind === 'csv' || item.kind === 'tsv')) {
+      return item;
+    }
+  }
+  for (const item of items) {
+    if (item.type === 'directory' && item.children) {
+      const nested = findFirstSpreadsheet(item.children);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}

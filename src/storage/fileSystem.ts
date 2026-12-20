@@ -1,0 +1,602 @@
+import { createEmptyWorkbook } from '../spreadsheet/formulaEngine';
+import { createSampleBudgetWorkbook, SAMPLE_PROJECT_TRACKER_CSV } from '../spreadsheet/sampleData';
+import type { FileKind, StorageBackend, WorkspaceEntry } from '../spreadsheet/types';
+
+// Minimal TypeScript augmentations for File System Access API
+interface FSHandleWithPerm extends FileSystemHandle {
+  queryPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  requestPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  move?: (
+    target: FileSystemDirectoryHandle | string,
+    newName?: string,
+  ) => Promise<void>;
+}
+
+interface FSDirectoryHandleExtended extends FileSystemDirectoryHandle {
+  queryPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  requestPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  move?: (
+    target: FileSystemDirectoryHandle | string,
+    newName?: string,
+  ) => Promise<void>;
+}
+
+const DB_NAME = 'ledgergrid-storage-v1';
+const DB_VERSION = 1;
+const STORE_HANDLES = 'handles';
+const STORE_VFS = 'vfs';
+const STORE_META = 'meta';
+
+const ROOT_HANDLE_KEY = 'local-root-dir';
+const LAST_OPENED_KEY = 'last-opened-file';
+
+interface VfsRecord {
+  path: string;
+  type: 'file' | 'directory';
+  content?: string;
+  size?: number;
+  lastModified: number;
+}
+
+function openDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_HANDLES)) {
+        db.createObjectStore(STORE_HANDLES);
+      }
+      if (!db.objectStoreNames.contains(STORE_VFS)) {
+        db.createObjectStore(STORE_VFS, { keyPath: 'path' });
+      }
+      if (!db.objectStoreNames.contains(STORE_META)) {
+        db.createObjectStore(STORE_META);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGet<T>(store: string, key: string): Promise<T | undefined> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const req = tx.objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result as T | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbPut<T>(store: string, value: T, key?: string): Promise<void> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    const os = tx.objectStore(store);
+    if (key !== undefined) os.put(value, key);
+    else os.put(value);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function idbDelete(store: string, key: string): Promise<void> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function idbGetAll<T>(store: string): Promise<T[]> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const req = tx.objectStore(store).getAll();
+    req.onsuccess = () => resolve((req.result as T[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export function supportsLocalFolderAccess(): boolean {
+  return typeof window !== 'undefined' && 'showDirectoryPicker' in window;
+}
+
+export function classifyFileKind(name: string): FileKind {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.lgrid.json') || lower.endsWith('.sheet.json') || lower.endsWith('.lgrid')) {
+    return 'workbook';
+  }
+  if (lower.endsWith('.csv')) return 'csv';
+  if (lower.endsWith('.tsv')) return 'tsv';
+  return 'text';
+}
+
+export function isSpreadsheetFile(name: string): boolean {
+  const kind = classifyFileKind(name);
+  return kind === 'workbook' || kind === 'csv' || kind === 'tsv';
+}
+
+export function normalizePath(p: string): string {
+  return p
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join('/');
+}
+
+export function parentDirOf(p: string): string {
+  const parts = normalizePath(p).split('/');
+  parts.pop();
+  return parts.join('/');
+}
+
+export function baseNameOf(p: string): string {
+  const parts = normalizePath(p).split('/');
+  return parts[parts.length - 1] || '';
+}
+
+export function joinPath(dir: string, name: string): string {
+  const d = normalizePath(dir);
+  const n = normalizePath(name);
+  if (!d) return n;
+  if (!n) return d;
+  return `${d}/${n}`;
+}
+
+export function sortEntries(entries: WorkspaceEntry[]): WorkspaceEntry[] {
+  return [...entries].sort((a, b) => {
+    if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  });
+}
+
+// --- Saved Handle & Last Opened File Persistence ---
+
+export async function getSavedRootHandle(): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    const handle = await idbGet<FileSystemDirectoryHandle>(STORE_HANDLES, ROOT_HANDLE_KEY);
+    return handle || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveRootHandle(handle: FileSystemDirectoryHandle): Promise<void> {
+  await idbPut(STORE_HANDLES, handle, ROOT_HANDLE_KEY);
+}
+
+export async function clearSavedRootHandle(): Promise<void> {
+  await idbDelete(STORE_HANDLES, ROOT_HANDLE_KEY);
+}
+
+export async function queryDirPermission(handle: FileSystemDirectoryHandle): Promise<PermissionState> {
+  const ext = handle as FSDirectoryHandleExtended;
+  if (!ext.queryPermission) return 'granted';
+  try {
+    return await ext.queryPermission({ mode: 'readwrite' });
+  } catch {
+    return 'prompt';
+  }
+}
+
+export async function requestDirPermission(handle: FileSystemDirectoryHandle): Promise<PermissionState> {
+  const ext = handle as FSDirectoryHandleExtended;
+  if (!ext.requestPermission) return 'granted';
+  try {
+    return await ext.requestPermission({ mode: 'readwrite' });
+  } catch {
+    return 'denied';
+  }
+}
+
+export async function pickLocalRootDirectory(): Promise<FileSystemDirectoryHandle> {
+  const picker = (window as unknown as {
+    showDirectoryPicker: (opts?: { mode?: 'read' | 'readwrite'; id?: string }) => Promise<FileSystemDirectoryHandle>;
+  }).showDirectoryPicker;
+  const handle = await picker({ mode: 'readwrite', id: 'ledgergrid-root' });
+  await saveRootHandle(handle);
+  return handle;
+}
+
+export async function saveLastOpenedPath(backend: StorageBackend, path: string): Promise<void> {
+  try {
+    await idbPut(STORE_META, { backend, path }, LAST_OPENED_KEY);
+  } catch {
+    // Non-critical
+  }
+}
+
+export async function getLastOpenedPath(): Promise<{ backend: StorageBackend; path: string } | null> {
+  try {
+    const val = await idbGet<{ backend: StorageBackend; path: string }>(STORE_META, LAST_OPENED_KEY);
+    return val || null;
+  } catch {
+    return null;
+  }
+}
+
+// --- Local File System Access API Helpers ---
+
+async function resolveDirHandle(
+  root: FileSystemDirectoryHandle,
+  dirPath: string,
+  create = false,
+): Promise<FileSystemDirectoryHandle> {
+  const parts = normalizePath(dirPath).split('/').filter(Boolean);
+  let cur = root;
+  for (const part of parts) {
+    cur = await cur.getDirectoryHandle(part, { create });
+  }
+  return cur;
+}
+
+async function resolveFileHandle(
+  root: FileSystemDirectoryHandle,
+  filePath: string,
+  create = false,
+): Promise<FileSystemFileHandle> {
+  const dir = parentDirOf(filePath);
+  const name = baseNameOf(filePath);
+  const parent = await resolveDirHandle(root, dir, create);
+  return parent.getFileHandle(name, { create });
+}
+
+async function copyEntryRecursive(
+  srcHandle: FileSystemHandle,
+  destParent: FileSystemDirectoryHandle,
+  newName: string,
+): Promise<void> {
+  if (srcHandle.kind === 'file') {
+    const file = await (srcHandle as FileSystemFileHandle).getFile();
+    const target = await destParent.getFileHandle(newName, { create: true });
+    const writable = await target.createWritable();
+    await writable.write(file);
+    await writable.close();
+  } else {
+    const destDir = await destParent.getDirectoryHandle(newName, { create: true });
+    const srcDir = srcHandle as FSDirectoryHandleExtended;
+    for await (const child of srcDir.values()) {
+      await copyEntryRecursive(child, destDir, child.name);
+    }
+  }
+}
+
+export async function listLocalTree(
+  root: FileSystemDirectoryHandle,
+  relPath = '',
+  depth = 0,
+): Promise<WorkspaceEntry[]> {
+  if (depth > 8) return [];
+  const dir = (await resolveDirHandle(root, relPath)) as FSDirectoryHandleExtended;
+  const items: WorkspaceEntry[] = [];
+
+  for await (const entry of dir.values()) {
+    // Skip hidden dot-files / system files like .DS_Store
+    if (entry.name.startsWith('.')) continue;
+    const entryPath = joinPath(relPath, entry.name);
+    if (entry.kind === 'directory') {
+      const children = await listLocalTree(root, entryPath, depth + 1);
+      items.push({
+        name: entry.name,
+        path: entryPath,
+        type: 'directory',
+        children,
+      });
+    } else {
+      let size = 0;
+      let lastModified = 0;
+      try {
+        const f = await (entry as FileSystemFileHandle).getFile();
+        size = f.size;
+        lastModified = f.lastModified;
+      } catch {
+        // Ignore unreadable metadata
+      }
+      items.push({
+        name: entry.name,
+        path: entryPath,
+        type: 'file',
+        size,
+        lastModified,
+        kind: classifyFileKind(entry.name),
+      });
+    }
+  }
+
+  return sortEntries(items);
+}
+
+// --- Browser Workspace (IndexedDB Virtual File System) ---
+
+async function seedBrowserWorkspaceIfEmpty(): Promise<void> {
+  const existing = await idbGetAll<VfsRecord>(STORE_VFS);
+  if (existing.length > 0) return;
+
+  const now = Date.now();
+  await idbPut<VfsRecord>(STORE_VFS, {
+    path: 'Monthly Budget.lgrid.json',
+    type: 'file',
+    content: JSON.stringify(createSampleBudgetWorkbook(), null, 2),
+    size: 0,
+    lastModified: now,
+  });
+  await idbPut<VfsRecord>(STORE_VFS, {
+    path: 'Templates',
+    type: 'directory',
+    lastModified: now,
+  });
+  await idbPut<VfsRecord>(STORE_VFS, {
+    path: 'Templates/Project Tracker.csv',
+    type: 'file',
+    content: SAMPLE_PROJECT_TRACKER_CSV,
+    size: SAMPLE_PROJECT_TRACKER_CSV.length,
+    lastModified: now,
+  });
+}
+
+function buildTreeFromVfs(records: VfsRecord[]): WorkspaceEntry[] {
+  const root: WorkspaceEntry[] = [];
+  const dirMap = new Map<string, WorkspaceEntry>();
+
+  const ensureDir = (dirPath: string): WorkspaceEntry => {
+    const clean = normalizePath(dirPath);
+    if (dirMap.has(clean)) return dirMap.get(clean)!;
+    const node: WorkspaceEntry = {
+      name: baseNameOf(clean),
+      path: clean,
+      type: 'directory',
+      children: [],
+    };
+    dirMap.set(clean, node);
+    const parent = parentDirOf(clean);
+    if (parent) {
+      ensureDir(parent).children!.push(node);
+    } else {
+      root.push(node);
+    }
+    return node;
+  };
+
+  for (const r of records) {
+    if (r.type === 'directory') {
+      ensureDir(r.path);
+    }
+  }
+  for (const r of records) {
+    if (r.type === 'file') {
+      const parent = parentDirOf(r.path);
+      const node: WorkspaceEntry = {
+        name: baseNameOf(r.path),
+        path: r.path,
+        type: 'file',
+        size: r.size ?? (r.content?.length || 0),
+        lastModified: r.lastModified,
+        kind: classifyFileKind(baseNameOf(r.path)),
+      };
+      if (parent) {
+        ensureDir(parent).children!.push(node);
+      } else {
+        root.push(node);
+      }
+    }
+  }
+
+  const sortRec = (list: WorkspaceEntry[]): WorkspaceEntry[] =>
+    sortEntries(list).map((e) =>
+      e.type === 'directory' ? { ...e, children: sortRec(e.children || []) } : e,
+    );
+
+  return sortRec(root);
+}
+
+// --- Unified Workspace Operations ---
+
+export async function listWorkspaceTree(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+): Promise<WorkspaceEntry[]> {
+  if (backend === 'local' && localRoot) {
+    return listLocalTree(localRoot);
+  }
+  await seedBrowserWorkspaceIfEmpty();
+  const records = await idbGetAll<VfsRecord>(STORE_VFS);
+  return buildTreeFromVfs(records);
+}
+
+export async function readWorkspaceFile(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  filePath: string,
+): Promise<string> {
+  const clean = normalizePath(filePath);
+  if (backend === 'local' && localRoot) {
+    const handle = await resolveFileHandle(localRoot, clean, false);
+    const file = await handle.getFile();
+    return file.text();
+  }
+  const rec = await idbGet<VfsRecord>(STORE_VFS, clean);
+  if (!rec || rec.type !== 'file') throw new Error(`File not found: ${clean}`);
+  return rec.content ?? '';
+}
+
+export async function writeWorkspaceFile(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  filePath: string,
+  content: string,
+): Promise<void> {
+  const clean = normalizePath(filePath);
+  if (backend === 'local' && localRoot) {
+    const handle = await resolveFileHandle(localRoot, clean, true);
+    const writable = await handle.createWritable();
+    await writable.write(content);
+    await writable.close();
+    return;
+  }
+  const parent = parentDirOf(clean);
+  if (parent) {
+    const parts = parent.split('/');
+    let acc = '';
+    for (const part of parts) {
+      acc = joinPath(acc, part);
+      const existing = await idbGet<VfsRecord>(STORE_VFS, acc);
+      if (!existing) {
+        await idbPut<VfsRecord>(STORE_VFS, {
+          path: acc,
+          type: 'directory',
+          lastModified: Date.now(),
+        });
+      }
+    }
+  }
+  await idbPut<VfsRecord>(STORE_VFS, {
+    path: clean,
+    type: 'file',
+    content,
+    size: content.length,
+    lastModified: Date.now(),
+  });
+}
+
+export async function createWorkspaceFolder(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  folderPath: string,
+): Promise<void> {
+  const clean = normalizePath(folderPath);
+  if (!clean) throw new Error('Folder name cannot be empty.');
+  if (backend === 'local' && localRoot) {
+    await resolveDirHandle(localRoot, clean, true);
+    return;
+  }
+  await idbPut<VfsRecord>(STORE_VFS, {
+    path: clean,
+    type: 'directory',
+    lastModified: Date.now(),
+  });
+}
+
+export async function createWorkspaceSpreadsheet(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  parentDir: string,
+  rawName: string,
+  fileType: 'workbook' | 'csv',
+): Promise<string> {
+  const trimmed = rawName.trim().replace(/[\\/:*?"<>|]/g, '-');
+  if (!trimmed) throw new Error('File name cannot be empty.');
+  const ext = fileType === 'workbook' ? '.lgrid.json' : '.csv';
+  const name = trimmed.toLowerCase().endsWith(ext)
+    ? trimmed
+    : trimmed.toLowerCase().endsWith('.json') && fileType === 'workbook'
+      ? trimmed
+      : `${trimmed}${ext}`;
+  const fullPath = joinPath(parentDir, name);
+  const content =
+    fileType === 'workbook'
+      ? JSON.stringify(createEmptyWorkbook('Sheet 1'), null, 2)
+      : 'Item,Quantity,Unit Price,Total\r\n';
+  await writeWorkspaceFile(backend, localRoot, fullPath, content);
+  return fullPath;
+}
+
+export async function deleteWorkspaceEntry(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  entryPath: string,
+): Promise<void> {
+  const clean = normalizePath(entryPath);
+  if (backend === 'local' && localRoot) {
+    const parent = await resolveDirHandle(localRoot, parentDirOf(clean));
+    await parent.removeEntry(baseNameOf(clean), { recursive: true });
+    return;
+  }
+  const all = await idbGetAll<VfsRecord>(STORE_VFS);
+  for (const r of all) {
+    if (r.path === clean || r.path.startsWith(`${clean}/`)) {
+      await idbDelete(STORE_VFS, r.path);
+    }
+  }
+}
+
+export async function moveWorkspaceEntry(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  srcPath: string,
+  destDirPath: string,
+  newName?: string,
+): Promise<string> {
+  const cleanSrc = normalizePath(srcPath);
+  const cleanDestDir = normalizePath(destDirPath);
+  const finalName = (newName || baseNameOf(cleanSrc)).trim().replace(/[\\/:*?"<>|]/g, '-');
+  if (!finalName) throw new Error('Name cannot be empty.');
+  const destPath = joinPath(cleanDestDir, finalName);
+
+  if (cleanSrc === destPath) return destPath;
+  if (destPath.startsWith(`${cleanSrc}/`)) {
+    throw new Error('Cannot move a folder into itself.');
+  }
+
+  if (backend === 'local' && localRoot) {
+    const srcParent = await resolveDirHandle(localRoot, parentDirOf(cleanSrc));
+    const destParent = await resolveDirHandle(localRoot, cleanDestDir, true);
+    const srcName = baseNameOf(cleanSrc);
+
+    let srcHandle: FileSystemHandle;
+    try {
+      srcHandle = await srcParent.getFileHandle(srcName);
+    } catch {
+      srcHandle = await srcParent.getDirectoryHandle(srcName);
+    }
+
+    const movable = srcHandle as FSHandleWithPerm;
+    if (typeof movable.move === 'function') {
+      try {
+        await movable.move(destParent, finalName);
+        return destPath;
+      } catch {
+        // Fall back to copy + remove if native move() fails on platform/folder
+      }
+    }
+
+    await copyEntryRecursive(srcHandle, destParent, finalName);
+    await srcParent.removeEntry(srcName, { recursive: true });
+    return destPath;
+  }
+
+  // Virtual browser filesystem move
+  const all = await idbGetAll<VfsRecord>(STORE_VFS);
+  const prefix = `${cleanSrc}/`;
+  const toMove = all.filter((r) => r.path === cleanSrc || r.path.startsWith(prefix));
+  if (toMove.length === 0) throw new Error('Item not found.');
+
+  for (const r of toMove) {
+    const updatedPath = r.path === cleanSrc ? destPath : `${destPath}/${r.path.slice(prefix.length)}`;
+    await idbDelete(STORE_VFS, r.path);
+    await idbPut<VfsRecord>(STORE_VFS, {
+      ...r,
+      path: updatedPath,
+      lastModified: Date.now(),
+    });
+  }
+  return destPath;
+}
+
+export function collectAllFolders(entries: WorkspaceEntry[]): { path: string; label: string; depth: number }[] {
+  const result: { path: string; label: string; depth: number }[] = [
+    { path: '', label: 'Root folder', depth: 0 },
+  ];
+  const walk = (items: WorkspaceEntry[], depth: number) => {
+    for (const item of items) {
+      if (item.type === 'directory') {
+        result.push({ path: item.path, label: item.name, depth });
+        if (item.children) walk(item.children, depth + 1);
+      }
+    }
+  };
+  walk(entries, 1);
+  return result;
+}
