@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  SaveAll,
   Scissors,
   Share2,
   Trash2,
@@ -32,6 +33,9 @@ import { SpreadsheetGrid } from './components/SpreadsheetGrid';
 import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
 import { type FormulaDoc, analyzeFormulaAtCaret } from './spreadsheet/formulaDocs';
 
+const ChartsModal = React.lazy(() =>
+  import('./components/ChartsModal').then((m) => ({ default: m.ChartsModal })),
+);
 const FunctionDocsModal = React.lazy(() =>
   import('./components/FunctionDocsModal').then((m) => ({ default: m.FunctionDocsModal })),
 );
@@ -87,6 +91,7 @@ import type {
   NumberFormatType,
   OpenDocument,
   SelectionRange,
+  SheetChart,
   SheetData,
   SheetSqlSource,
   StorageBackend,
@@ -118,6 +123,7 @@ import {
   readWorkspaceFile,
   readWorkspaceFileBinary,
   requestDirPermission,
+  saveFileToDevice,
   saveLastOpenedPath,
   supportsLocalFolderAccess,
   writeWorkspaceFile,
@@ -182,6 +188,7 @@ export default function App() {
   const [modal, setModal] = useState<ModalState>({ type: 'none' });
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [chartsOpen, setChartsOpen] = useState(false);
   const [functionDocsState, setFunctionDocsState] = useState<{
     open: boolean;
     fnName: string | null;
@@ -719,6 +726,88 @@ export default function App() {
     [doc, localRoot, showToast, isPathDeleted, handleSavePreviewCopy],
   );
 
+  const openSaveAsModal = useCallback(() => {
+    if (!doc) return;
+    setModal({
+      type: 'save-as',
+      currentPath: doc.path,
+      currentName: doc.name,
+      currentType: doc.fileType,
+      sheetCount: doc.workbook.sheets.length,
+      isPreview: doc.isPreview,
+    });
+  }, [doc]);
+
+  const handleSaveAs = useCallback(
+    async ({
+      destination,
+      parentDir,
+      fileName,
+      fileType,
+    }: {
+      destination: 'workspace' | 'device';
+      parentDir: string;
+      fileName: string;
+      fileType: 'workbook' | 'csv';
+    }) => {
+      if (!doc) return;
+      try {
+        const content = serializeWorkbookContent(doc.workbook, fileType);
+        if (destination === 'device') {
+          const outcome = await saveFileToDevice(fileName, content, fileType);
+          if (outcome === 'cancelled') return;
+          showToast(
+            outcome === 'saved'
+              ? `Saved “${fileName}”`
+              : `Downloaded “${fileName}”`,
+          );
+          return;
+        }
+
+        const targetPath = joinPath(parentDir, fileName);
+        if (autoSaveTimerRef.current) {
+          window.clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        setSaveState('saving');
+        await writeWorkspaceFile(
+          backend,
+          backend === 'local' ? localRoot : null,
+          targetPath,
+          content,
+        );
+        await refreshTree(backend, localRoot);
+        const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const wasCsvConverted =
+          (doc.fileType === 'csv' || doc.fileType === 'tsv') && fileType === 'workbook';
+        setDoc({
+          path: targetPath,
+          name: fileName,
+          backend,
+          fileType,
+          workbook: doc.workbook,
+          isDirty: false,
+          lastSavedAt: stamp,
+        });
+        setConfirmDiscardPreview(false);
+        setSaveState('saved');
+        await saveLastOpenedPath(backend, targetPath);
+        if (doc.isPreview) {
+          clearShareUrlFromAddressBar();
+        }
+        showToast(
+          wasCsvConverted
+            ? `Saved as workbook “${fileName}”`
+            : `Saved as “${fileName}”`,
+        );
+      } catch (err) {
+        setSaveState('error');
+        showToast(err instanceof Error ? err.message : 'Failed to save file', 'err');
+      }
+    },
+    [doc, backend, localRoot, refreshTree, showToast],
+  );
+
   // Auto-save debounced whenever doc changes (skipped in preview mode)
   useEffect(() => {
     if (!doc || !doc.isDirty || doc.isPreview) return;
@@ -1064,6 +1153,34 @@ export default function App() {
       showToast(`Sorted ${colIndexToLetter(col)} ${asc ? 'A–Z' : 'Z–A'}`);
     },
     [activeSheet, evaluated, showToast, updateActiveSheet],
+  );
+
+  // --- Charts ---
+  const handleSaveChart = useCallback(
+    (chart: SheetChart) => {
+      updateActiveSheet((s) => {
+        const existing = s.charts ?? [];
+        const idx = existing.findIndex((c) => c.id === chart.id);
+        const nextCharts =
+          idx >= 0
+            ? existing.map((c, i) => (i === idx ? chart : c))
+            : [...existing, chart];
+        return { ...s, charts: nextCharts };
+      });
+      showToast(`Saved “${chart.title || 'Chart'}”`);
+    },
+    [showToast, updateActiveSheet],
+  );
+
+  const handleDeleteChart = useCallback(
+    (chartId: string) => {
+      updateActiveSheet((s) => {
+        const next = (s.charts ?? []).filter((c) => c.id !== chartId);
+        return { ...s, charts: next.length > 0 ? next : undefined };
+      });
+      showToast('Chart deleted');
+    },
+    [showToast, updateActiveSheet],
   );
 
   const applySqlRefreshFromSession = useCallback(
@@ -1972,11 +2089,12 @@ export default function App() {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        void saveDocument();
+        if (e.shiftKey) openSaveAsModal();
+        else void saveDocument();
         return;
       }
 
-      if (functionDocsState.open) return;
+      if (functionDocsState.open || chartsOpen) return;
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -2734,6 +2852,18 @@ export default function App() {
               <span className="hidden sm:inline">Save</span>
             </button>
           )}
+          {doc && (
+            <button
+              type="button"
+              onClick={openSaveAsModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
+              title="Save as another file or format (Ctrl+Shift+S)"
+              aria-label="Save as"
+            >
+              <SaveAll className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Save as</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
@@ -2915,6 +3045,8 @@ export default function App() {
                 filterCount={filterColCount}
                 onToggleFilter={handleToggleFilter}
                 onOpenFind={() => setModal({ type: 'find-replace' })}
+                chartCount={activeSheet.charts?.length ?? 0}
+                onOpenCharts={() => setChartsOpen(true)}
                 onOpenFunctionDocs={() => setFunctionDocsState({ open: true, fnName: null })}
                 onOpenSqlite={() => setSqliteOpen(true)}
                 onImportCsv={() => csvInputRef.current?.click()}
@@ -3604,6 +3736,7 @@ export default function App() {
         onRenameEntry={(entry, name) => void handleRenameEntry(entry, name)}
         onDeleteEntry={(entry) => void handleDeleteEntry(entry)}
         onExportCsv={handleExportCsv}
+        onSaveAs={(opts) => void handleSaveAs(opts)}
         onFindNext={handleFindNext}
         onReplaceAll={handleReplaceAll}
         onImportCsvChoice={(mode, fileName, content, delimiter) =>
@@ -3719,6 +3852,24 @@ export default function App() {
             isEditing={Boolean(editingCell)}
             onInsertExample={(example) => startEdit(selection.start, example)}
             onClose={() => setFunctionDocsState((prev) => ({ ...prev, open: false }))}
+          />
+        )}
+
+        {chartsOpen && activeSheet && (
+          <ChartsModal
+            open={chartsOpen}
+            sheet={activeSheet}
+            evaluated={evaluated}
+            defaultRange={(() => {
+              const selNorm = normalizeRange(selection);
+              if (selNorm.maxRow > selNorm.minRow || selNorm.maxCol > selNorm.minCol) {
+                return selNorm;
+              }
+              return findCurrentRegion(activeSheet, evaluated, selNorm.minRow, selNorm.minCol);
+            })()}
+            onSaveChart={handleSaveChart}
+            onDeleteChart={handleDeleteChart}
+            onClose={() => setChartsOpen(false)}
           />
         )}
       </Suspense>

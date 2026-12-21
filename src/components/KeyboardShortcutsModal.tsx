@@ -64,6 +64,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['Ctrl', 'Shift', '5'], label: 'Percent format' },
       { keys: ['Ctrl', 'F'], label: 'Find and replace' },
       { keys: ['Ctrl', 'S'], label: 'Save workbook' },
+      { keys: ['Ctrl', 'Shift', 'S'], label: 'Save as (copy or convert)' },
       { keys: ['Ctrl', '/'], label: 'Show or hide shortcuts' },
     ],
   },

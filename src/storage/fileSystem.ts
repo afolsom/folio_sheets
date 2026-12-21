@@ -114,6 +114,86 @@ export function supportsLocalFolderAccess(): boolean {
   return typeof window !== 'undefined' && 'showDirectoryPicker' in window;
 }
 
+export function supportsSaveFilePicker(): boolean {
+  return typeof window !== 'undefined' && 'showSaveFilePicker' in window;
+}
+
+export function stripSpreadsheetExtension(name: string): string {
+  return name.replace(/\.(lgrid\.json|sheet\.json|lgrid|csv|tsv)$/i, '') || 'Untitled';
+}
+
+export function resolveSaveAsFileName(rawName: string, fileType: 'workbook' | 'csv'): string {
+  const sanitized = rawName.trim().replace(/[\\/:*?"<>|]/g, '-');
+  if (!sanitized) return '';
+  if (fileType === 'workbook') {
+    const base = sanitized.replace(/\.(csv|tsv)$/i, '').replace(/\.+$/, '');
+    if (!base) return '';
+    const lower = base.toLowerCase();
+    if (lower.endsWith('.lgrid.json') || lower.endsWith('.sheet.json') || lower.endsWith('.lgrid')) {
+      return base;
+    }
+    return `${base}.lgrid.json`;
+  }
+  const base = sanitized.replace(/\.(lgrid\.json|sheet\.json|lgrid|tsv)$/i, '').replace(/\.+$/, '');
+  if (!base) return '';
+  return base.toLowerCase().endsWith('.csv') ? base : `${base}.csv`;
+}
+
+export async function saveFileToDevice(
+  fileName: string,
+  content: string,
+  fileType: 'workbook' | 'csv',
+): Promise<'saved' | 'downloaded' | 'cancelled'> {
+  const mime = fileType === 'workbook' ? 'application/json' : 'text/csv;charset=utf-8';
+  if (supportsSaveFilePicker()) {
+    try {
+      const picker = (window as unknown as {
+        showSaveFilePicker: (opts?: {
+          suggestedName?: string;
+          types?: Array<{ description: string; accept: Record<string, string[]> }>;
+        }) => Promise<FileSystemFileHandle>;
+      }).showSaveFilePicker;
+      const handle = await picker({
+        suggestedName: fileName,
+        types:
+          fileType === 'workbook'
+            ? [
+                {
+                  description: 'FolioSheets Workbook (.lgrid.json)',
+                  accept: { 'application/json': ['.lgrid.json', '.json'] },
+                },
+              ]
+            : [
+                {
+                  description: 'CSV Spreadsheet (.csv)',
+                  accept: { 'text/csv': ['.csv'] },
+                },
+              ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      return 'saved';
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // Fall through to standard download if picker is blocked (e.g. iframe restrictions)
+    }
+  }
+
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return 'downloaded';
+}
+
 export function classifyFileKind(name: string): FileKind {
   const lower = name.toLowerCase();
   if (lower.endsWith('.lgrid.json') || lower.endsWith('.sheet.json') || lower.endsWith('.lgrid')) {

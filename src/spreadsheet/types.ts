@@ -51,6 +51,27 @@ export interface SheetAutoFilter {
   columns: Record<number, string[]>;
 }
 
+export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie';
+
+export type ChartPaletteId = 'emerald' | 'ocean' | 'sunset' | 'slate' | 'berry' | 'earth';
+
+export interface SheetChart {
+  id: string;
+  title: string;
+  type: ChartType;
+  range: NormalizedRange;
+  firstRowHeader: boolean;
+  palette: ChartPaletteId;
+  /** Optional single-color override used for single-series charts (column/bar/line/area) */
+  accentColor?: string;
+  showLegend: boolean;
+  showGridlines: boolean;
+  showValues: boolean;
+  donut?: boolean;
+  xLabel?: string;
+  yLabel?: string;
+}
+
 export interface SheetData {
   id: string;
   name: string;
@@ -62,6 +83,7 @@ export interface SheetData {
   frozenRows: number;
   sqlSource?: SheetSqlSource;
   autoFilter?: SheetAutoFilter;
+  charts?: SheetChart[];
 }
 
 export interface WorkbookData {

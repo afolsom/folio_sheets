@@ -4,6 +4,7 @@ import {
   AlignRight,
   ArrowDownZA,
   ArrowUpAZ,
+  BarChart3,
   Bold,
   BookOpen,
   Database,
@@ -54,6 +55,8 @@ interface FormatToolbarProps {
   filterCount: number;
   onToggleFilter: () => void;
   onOpenFind: () => void;
+  chartCount: number;
+  onOpenCharts: () => void;
   onOpenFunctionDocs: () => void;
   onOpenSqlite: () => void;
   onImportCsv: () => void;
@@ -114,6 +117,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   filterCount,
   onToggleFilter,
   onOpenFind,
+  chartCount,
+  onOpenCharts,
   onOpenFunctionDocs,
   onOpenSqlite,
   onImportCsv,
@@ -385,7 +390,23 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
 
       <div className="flex-1 min-w-2" />
 
-      {/* Function Reference, SQLite & CSV Import / Export */}
+      {/* Charts, Function Reference, SQLite & CSV Import / Export */}
+      <button
+        type="button"
+        onClick={onOpenCharts}
+        className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap cursor-pointer mr-1 ${
+          chartCount > 0
+            ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+            : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+        }`}
+        title="Create and edit charts from sheet data"
+        aria-label="Charts"
+      >
+        <BarChart3 className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">
+          {chartCount > 0 ? `Charts (${chartCount})` : 'Charts'}
+        </span>
+      </button>
       <button
         type="button"
         onClick={onOpenFunctionDocs}

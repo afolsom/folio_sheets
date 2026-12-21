@@ -2875,6 +2875,21 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           typeof s.autoFilter.columns === 'object'
             ? { autoFilter: s.autoFilter }
             : {}),
+          ...(Array.isArray(s.charts)
+            ? {
+                charts: s.charts.filter(
+                  (c) =>
+                    c &&
+                    typeof c.id === 'string' &&
+                    typeof c.title === 'string' &&
+                    c.range &&
+                    typeof c.range.minRow === 'number' &&
+                    typeof c.range.maxRow === 'number' &&
+                    typeof c.range.minCol === 'number' &&
+                    typeof c.range.maxCol === 'number',
+                ),
+              }
+            : {}),
         })),
         activeSheetId: parsed.activeSheetId || parsed.sheets[0].id,
         updatedAt: parsed.updatedAt || new Date().toISOString(),
