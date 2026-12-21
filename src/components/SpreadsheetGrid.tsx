@@ -17,6 +17,7 @@ import {
 } from '../spreadsheet/mergeUtils';
 import type {
   CellAddress,
+  ChartLayout,
   EvalValue,
   NormalizedRange,
   SelectionRange,
@@ -24,6 +25,7 @@ import type {
   SheetData,
   SpillRangeInfo,
 } from '../spreadsheet/types';
+import { FloatingChartsLayer } from './FloatingChartsLayer';
 
 const FORMULA_REF_COLORS = [
   '#2563EB',
@@ -113,6 +115,13 @@ interface SpreadsheetGridProps {
   autoFilter?: SheetAutoFilter;
   hiddenRows?: Set<number>;
   onOpenFilterMenu?: (col: number, anchorRect: DOMRect) => void;
+  selectedChartId?: string | null;
+  selectedChartRange?: NormalizedRange | null;
+  onSelectChart?: (chartId: string | null) => void;
+  onEditChart?: (chartId: string) => void;
+  onDuplicateChart?: (chartId: string) => void;
+  onDeleteChart?: (chartId: string) => void;
+  onCommitChartLayout?: (chartId: string, layout: ChartLayout) => void;
 }
 
 interface TouchDragState {
@@ -174,6 +183,13 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   autoFilter,
   hiddenRows,
   onOpenFilterMenu,
+  selectedChartId = null,
+  selectedChartRange = null,
+  onSelectChart,
+  onEditChart,
+  onDuplicateChart,
+  onDeleteChart,
+  onCommitChartLayout,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -511,6 +527,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     if (isEditingThis) return;
 
     const touch = e.touches[0];
+    if (selectedChartId && onSelectChart) {
+      onSelectChart(null);
+    }
 
     // Formula mode: immediately insert cell ref without blurring input and allow drag-to-range
     if (isFormulaMode) {
@@ -588,6 +607,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
 
     if (editingCell) {
       onCommitEdit('stay');
+    }
+    if (selectedChartId && onSelectChart) {
+      onSelectChart(null);
     }
 
     if (e.shiftKey) {
@@ -894,6 +916,16 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         )
                       : undefined;
 
+                  // Highlight cells powering the currently selected floating chart
+                  const inSelectedChartRange =
+                    !isEditing &&
+                    !isFormulaMode &&
+                    selectedChartRange !== null &&
+                    r <= selectedChartRange.maxRow &&
+                    mergeEndRow >= selectedChartRange.minRow &&
+                    c <= selectedChartRange.maxCol &&
+                    mergeEndCol >= selectedChartRange.minCol;
+
                   const display = formatDisplayValue(val, style);
                   const cellTitle = spillErrMsg
                     ? `#SPILL! — ${spillErrMsg}`
@@ -1045,6 +1077,32 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         </>
                       )}
 
+                      {/* Active Chart Source Range Highlight */}
+                      {inSelectedChartRange && selectedChartRange && !matchedRef && (
+                        <span
+                          className="pointer-events-none absolute inset-0 z-[11]"
+                          style={{
+                            backgroundColor: 'rgba(13, 110, 82, 0.08)',
+                            borderTop:
+                              r === selectedChartRange.minRow
+                                ? '2px dashed #0D6E52'
+                                : undefined,
+                            borderBottom:
+                              mergeEndRow === selectedChartRange.maxRow
+                                ? '2px dashed #0D6E52'
+                                : undefined,
+                            borderLeft:
+                              c === selectedChartRange.minCol
+                                ? '2px dashed #0D6E52'
+                                : undefined,
+                            borderRight:
+                              mergeEndCol === selectedChartRange.maxCol
+                                ? '2px dashed #0D6E52'
+                                : undefined,
+                          }}
+                        />
+                      )}
+
                       {/* Formula Reference Highlight Overlay */}
                       {matchedRef && (
                         <span
@@ -1118,6 +1176,26 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
           })}
         </tbody>
       </table>
+
+      {/* Live Floating Charts Overlay (scrolls with the grid) */}
+      {sheet.charts &&
+        sheet.charts.length > 0 &&
+        onSelectChart &&
+        onEditChart &&
+        onDuplicateChart &&
+        onDeleteChart &&
+        onCommitChartLayout && (
+          <FloatingChartsLayer
+            sheet={sheet}
+            evaluated={evaluated}
+            selectedChartId={selectedChartId}
+            onSelectChart={(id) => onSelectChart(id)}
+            onEditChart={onEditChart}
+            onDuplicateChart={onDuplicateChart}
+            onDeleteChart={onDeleteChart}
+            onCommitChartLayout={onCommitChartLayout}
+          />
+        )}
 
       {/* Subtle expand controls at bottom of sheet */}
       <div className="sticky left-0 flex items-center gap-3 px-4 py-3 text-xs text-slate-500 border-t border-slate-100 bg-slate-50/70">

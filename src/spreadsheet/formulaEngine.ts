@@ -2877,17 +2877,36 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
             : {}),
           ...(Array.isArray(s.charts)
             ? {
-                charts: s.charts.filter(
-                  (c) =>
-                    c &&
-                    typeof c.id === 'string' &&
-                    typeof c.title === 'string' &&
-                    c.range &&
-                    typeof c.range.minRow === 'number' &&
-                    typeof c.range.maxRow === 'number' &&
-                    typeof c.range.minCol === 'number' &&
-                    typeof c.range.maxCol === 'number',
-                ),
+                charts: s.charts
+                  .filter(
+                    (c) =>
+                      c &&
+                      typeof c.id === 'string' &&
+                      typeof c.title === 'string' &&
+                      c.range &&
+                      typeof c.range.minRow === 'number' &&
+                      typeof c.range.maxRow === 'number' &&
+                      typeof c.range.minCol === 'number' &&
+                      typeof c.range.maxCol === 'number',
+                  )
+                  .map((c) => {
+                    const l = c.layout;
+                    const validLayout =
+                      l &&
+                      typeof l.x === 'number' &&
+                      Number.isFinite(l.x) &&
+                      typeof l.y === 'number' &&
+                      Number.isFinite(l.y) &&
+                      typeof l.width === 'number' &&
+                      Number.isFinite(l.width) &&
+                      typeof l.height === 'number' &&
+                      Number.isFinite(l.height);
+                    if (validLayout) return c;
+                    if (c.layout === undefined) return c;
+                    const { layout: _omit, ...rest } = c;
+                    void _omit;
+                    return rest;
+                  }),
               }
             : {}),
           ...(Array.isArray(s.merges) && s.merges.length > 0

@@ -1,4 +1,6 @@
 import {
+  DEFAULT_COL_WIDTH,
+  DEFAULT_ROW_HEIGHT,
   cellKey,
   colIndexToLetter,
   formatDisplayValue,
@@ -6,6 +8,7 @@ import {
   parseCellRef,
 } from './formulaEngine';
 import type {
+  ChartLayout,
   ChartPaletteId,
   EvalValue,
   NormalizedRange,
@@ -290,5 +293,140 @@ export function createDefaultChart(range: NormalizedRange, index = 1): SheetChar
     donut: false,
     xLabel: '',
     yLabel: '',
+  };
+}
+
+export const DEFAULT_CHART_WIDTH = 440;
+export const DEFAULT_CHART_HEIGHT = 280;
+export const MIN_CHART_WIDTH = 260;
+export const MIN_CHART_HEIGHT = 190;
+export const MAX_CHART_WIDTH = 960;
+export const MAX_CHART_HEIGHT = 680;
+export const CHART_MIN_X = 52;
+export const CHART_MIN_Y = 32;
+export const CHART_ROW_HEADER_W = 48;
+export const CHART_COL_HEADER_H = 28;
+
+export function clampChartLayout(layout: ChartLayout): ChartLayout {
+  const width = Math.round(Math.max(MIN_CHART_WIDTH, Math.min(MAX_CHART_WIDTH, layout.width)));
+  const height = Math.round(Math.max(MIN_CHART_HEIGHT, Math.min(MAX_CHART_HEIGHT, layout.height)));
+  const x = Math.round(Math.max(CHART_MIN_X, layout.x));
+  const y = Math.round(Math.max(CHART_MIN_Y, layout.y));
+  return {
+    x,
+    y,
+    width,
+    height,
+    ...(typeof layout.zIndex === 'number' && Number.isFinite(layout.zIndex)
+      ? { zIndex: Math.round(layout.zIndex) }
+      : {}),
+  };
+}
+
+export function isValidChartLayout(raw: unknown): raw is ChartLayout {
+  if (!raw || typeof raw !== 'object') return false;
+  const l = raw as Partial<ChartLayout>;
+  return (
+    typeof l.x === 'number' &&
+    Number.isFinite(l.x) &&
+    typeof l.y === 'number' &&
+    Number.isFinite(l.y) &&
+    typeof l.width === 'number' &&
+    Number.isFinite(l.width) &&
+    typeof l.height === 'number' &&
+    Number.isFinite(l.height)
+  );
+}
+
+export function getNextChartZIndex(charts?: SheetChart[]): number {
+  let maxZ = 10;
+  for (const c of charts ?? []) {
+    if (typeof c.layout?.zIndex === 'number' && c.layout.zIndex > maxZ) {
+      maxZ = c.layout.zIndex;
+    }
+  }
+  return maxZ + 1;
+}
+
+export function computeDefaultChartLayout(
+  sheet: SheetData,
+  range: NormalizedRange,
+  existingCharts: SheetChart[] = [],
+  cascadeIndex?: number,
+): ChartLayout {
+  let x = CHART_ROW_HEADER_W + 16;
+  for (let c = 0; c <= range.maxCol && c < sheet.colCount; c++) {
+    x += sheet.colWidths[c] ?? DEFAULT_COL_WIDTH;
+  }
+
+  let y = CHART_COL_HEADER_H + 8;
+  for (let r = 0; r < range.minRow && r < sheet.rowCount; r++) {
+    y += sheet.rowHeights[r] ?? DEFAULT_ROW_HEIGHT;
+  }
+
+  // Cascade slightly if overlapping an existing chart's starting point
+  const idx = cascadeIndex ?? existingCharts.length;
+  let offsetX = 0;
+  let offsetY = 0;
+  if (idx > 0) {
+    const candidateBaseX = Math.max(CHART_MIN_X, x);
+    const candidateBaseY = Math.max(CHART_MIN_Y, y);
+    let bump = 0;
+    for (let step = 0; step < 12; step++) {
+      const cx = candidateBaseX + bump * 28;
+      const cy = candidateBaseY + bump * 28;
+      const collides = existingCharts.some((c) => {
+        if (!c.layout) return false;
+        return Math.abs(c.layout.x - cx) < 20 && Math.abs(c.layout.y - cy) < 20;
+      });
+      if (!collides) break;
+      bump++;
+    }
+    offsetX = bump * 28;
+    offsetY = bump * 28;
+  }
+
+  return clampChartLayout({
+    x: x + offsetX,
+    y: y + offsetY,
+    width: DEFAULT_CHART_WIDTH,
+    height: DEFAULT_CHART_HEIGHT,
+    zIndex: getNextChartZIndex(existingCharts),
+  });
+}
+
+export function resolveChartLayout(
+  sheet: SheetData,
+  chart: SheetChart,
+  fallbackIndex: number,
+  allCharts: SheetChart[],
+): ChartLayout {
+  if (isValidChartLayout(chart.layout)) {
+    return clampChartLayout(chart.layout);
+  }
+  const prior = allCharts.slice(0, fallbackIndex);
+  return computeDefaultChartLayout(sheet, chart.range, prior, fallbackIndex);
+}
+
+export function duplicateChart(
+  source: SheetChart,
+  sheet: SheetData,
+  allCharts: SheetChart[],
+): SheetChart {
+  const baseIndex = allCharts.findIndex((c) => c.id === source.id);
+  const srcLayout = resolveChartLayout(sheet, source, Math.max(0, baseIndex), allCharts);
+  const nextTitle = source.title.trim() ? `${source.title.trim()} Copy` : `Chart ${allCharts.length + 1}`;
+  return {
+    ...source,
+    id: `chart-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    title: nextTitle,
+    range: { ...source.range },
+    layout: clampChartLayout({
+      x: srcLayout.x + 28,
+      y: srcLayout.y + 28,
+      width: srcLayout.width,
+      height: srcLayout.height,
+      zIndex: getNextChartZIndex(allCharts),
+    }),
   };
 }

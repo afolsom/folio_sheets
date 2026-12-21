@@ -55,6 +55,14 @@ export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie';
 
 export type ChartPaletteId = 'emerald' | 'ocean' | 'sunset' | 'slate' | 'berry' | 'earth';
 
+export interface ChartLayout {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  zIndex?: number;
+}
+
 export interface SheetChart {
   id: string;
   title: string;
@@ -70,6 +78,8 @@ export interface SheetChart {
   donut?: boolean;
   xLabel?: string;
   yLabel?: string;
+  /** Optional floating card position & size over the spreadsheet canvas */
+  layout?: ChartLayout;
 }
 
 export interface SheetData {

@@ -86,6 +86,7 @@ import type {
   CellBorders,
   CellData,
   CellStyle,
+  ChartLayout,
   HorizontalAlign,
   NormalizedRange,
   NumberFormatType,
@@ -98,6 +99,11 @@ import type {
   WorkbookData,
   WorkspaceEntry,
 } from './spreadsheet/types';
+import {
+  computeDefaultChartLayout,
+  duplicateChart,
+  getNextChartZIndex,
+} from './spreadsheet/chartUtils';
 import {
   type SqliteQueryResult,
   SqliteSession,
@@ -198,6 +204,8 @@ export default function App() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [chartsOpen, setChartsOpen] = useState(false);
+  const [selectedChartId, setSelectedChartId] = useState<string | null>(null);
+  const [editingChartId, setEditingChartId] = useState<string | null>(null);
   const [functionDocsState, setFunctionDocsState] = useState<{
     open: boolean;
     fnName: string | null;
@@ -1164,19 +1172,47 @@ export default function App() {
     [activeSheet, evaluated, showToast, updateActiveSheet],
   );
 
-  // --- Charts ---
+  // --- Charts (live floating cards on the sheet) ---
+  useEffect(() => {
+    setSelectedChartId(null);
+  }, [activeSheet?.id]);
+
+  const selectedChartRange = useMemo(() => {
+    if (!selectedChartId || !activeSheet?.charts) return null;
+    const found = activeSheet.charts.find((c) => c.id === selectedChartId);
+    return found ? found.range : null;
+  }, [selectedChartId, activeSheet?.charts]);
+
   const handleSaveChart = useCallback(
     (chart: SheetChart) => {
+      let isNew = false;
       updateActiveSheet((s) => {
         const existing = s.charts ?? [];
         const idx = existing.findIndex((c) => c.id === chart.id);
-        const nextCharts =
-          idx >= 0
-            ? existing.map((c, i) => (i === idx ? chart : c))
-            : [...existing, chart];
-        return { ...s, charts: nextCharts };
+        if (idx >= 0) {
+          const prev = existing[idx];
+          const updated: SheetChart = {
+            ...chart,
+            layout: chart.layout ?? prev.layout,
+          };
+          return {
+            ...s,
+            charts: existing.map((c, i) => (i === idx ? updated : c)),
+          };
+        }
+        isNew = true;
+        const layout = chart.layout ?? computeDefaultChartLayout(s, chart.range, existing);
+        return {
+          ...s,
+          charts: [...existing, { ...chart, layout }],
+        };
       });
-      showToast(`Saved “${chart.title || 'Chart'}”`);
+      setSelectedChartId(chart.id);
+      showToast(
+        isNew
+          ? `Inserted “${chart.title || 'Chart'}” on sheet`
+          : `Updated “${chart.title || 'Chart'}”`,
+      );
     },
     [showToast, updateActiveSheet],
   );
@@ -1187,9 +1223,77 @@ export default function App() {
         const next = (s.charts ?? []).filter((c) => c.id !== chartId);
         return { ...s, charts: next.length > 0 ? next : undefined };
       });
+      setSelectedChartId((prev) => (prev === chartId ? null : prev));
       showToast('Chart deleted');
     },
     [showToast, updateActiveSheet],
+  );
+
+  const handleSelectChart = useCallback(
+    (chartId: string | null) => {
+      setSelectedChartId(chartId);
+      if (!chartId) return;
+      updateActiveSheet((s) => {
+        const existing = s.charts ?? [];
+        const target = existing.find((c) => c.id === chartId);
+        if (!target) return s;
+        const maxZ = getNextChartZIndex(existing) - 1;
+        if ((target.layout?.zIndex ?? 0) >= maxZ && target.layout) return s;
+        const baseLayout =
+          target.layout ??
+          computeDefaultChartLayout(
+            s,
+            target.range,
+            existing.filter((c) => c.id !== chartId),
+          );
+        return {
+          ...s,
+          charts: existing.map((c) =>
+            c.id === chartId ? { ...c, layout: { ...baseLayout, zIndex: maxZ + 1 } } : c,
+          ),
+        };
+      }, false);
+    },
+    [updateActiveSheet],
+  );
+
+  const handleEditChart = useCallback((chartId: string) => {
+    setSelectedChartId(chartId);
+    setEditingChartId(chartId);
+    setChartsOpen(true);
+  }, []);
+
+  const handleDuplicateChart = useCallback(
+    (chartId: string) => {
+      let clonedId: string | null = null;
+      updateActiveSheet((s) => {
+        const existing = s.charts ?? [];
+        const source = existing.find((c) => c.id === chartId);
+        if (!source) return s;
+        const cloned = duplicateChart(source, s, existing);
+        clonedId = cloned.id;
+        return { ...s, charts: [...existing, cloned] };
+      });
+      if (clonedId) {
+        setSelectedChartId(clonedId);
+        showToast('Duplicated chart');
+      }
+    },
+    [showToast, updateActiveSheet],
+  );
+
+  const handleCommitChartLayout = useCallback(
+    (chartId: string, layout: ChartLayout) => {
+      updateActiveSheet((s) => {
+        const existing = s.charts ?? [];
+        if (!existing.some((c) => c.id === chartId)) return s;
+        return {
+          ...s,
+          charts: existing.map((c) => (c.id === chartId ? { ...c, layout } : c)),
+        };
+      });
+    },
+    [updateActiveSheet],
   );
 
   // --- Merge / Unmerge Cells ---
@@ -2254,6 +2358,12 @@ export default function App() {
       if (inInput || modal.type !== 'none' || shortcutsOpen || openFilterMenu || editingCell) return;
       if (!activeSheet) return;
 
+      if (e.key === 'Escape' && selectedChartId) {
+        e.preventDefault();
+        setSelectedChartId(null);
+        return;
+      }
+
       const mod = e.metaKey || e.ctrlKey;
       const keyLower = e.key.toLowerCase();
 
@@ -3235,7 +3345,10 @@ export default function App() {
                 onToggleFilter={handleToggleFilter}
                 onOpenFind={() => setModal({ type: 'find-replace' })}
                 chartCount={activeSheet.charts?.length ?? 0}
-                onOpenCharts={() => setChartsOpen(true)}
+                onOpenCharts={() => {
+                  setEditingChartId(selectedChartId);
+                  setChartsOpen(true);
+                }}
                 onOpenFunctionDocs={() => setFunctionDocsState({ open: true, fnName: null })}
                 onOpenSqlite={() => setSqliteOpen(true)}
                 onImportCsv={() => csvInputRef.current?.click()}
@@ -3623,6 +3736,13 @@ export default function App() {
                 onFillRange={handleFillRange}
                 onRequestExpandRows={handleExpandRows}
                 onRequestExpandCols={handleExpandCols}
+                selectedChartId={selectedChartId}
+                selectedChartRange={selectedChartRange}
+                onSelectChart={handleSelectChart}
+                onEditChart={handleEditChart}
+                onDuplicateChart={handleDuplicateChart}
+                onDeleteChart={handleDeleteChart}
+                onCommitChartLayout={handleCommitChartLayout}
               />
 
               {/* Mobile Formula Quick-Key Strip (visible while editing on narrow screens) */}
@@ -4056,9 +4176,13 @@ export default function App() {
               }
               return findCurrentRegion(activeSheet, evaluated, selNorm.minRow, selNorm.minCol);
             })()}
+            initialChartId={editingChartId}
             onSaveChart={handleSaveChart}
             onDeleteChart={handleDeleteChart}
-            onClose={() => setChartsOpen(false)}
+            onClose={() => {
+              setChartsOpen(false);
+              setEditingChartId(null);
+            }}
           />
         )}
       </Suspense>

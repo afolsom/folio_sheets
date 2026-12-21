@@ -12,6 +12,8 @@ interface ChartRendererProps {
   chart: SheetChart;
   dataset: ChartDataset;
   svgRef?: React.RefObject<SVGSVGElement | null>;
+  compact?: boolean;
+  emptyAction?: React.ReactNode;
 }
 
 interface TooltipState {
@@ -63,7 +65,13 @@ function describeArcSlice(
   ].join(' ');
 }
 
-export const ChartRenderer: React.FC<ChartRendererProps> = ({ chart, dataset, svgRef }) => {
+export const ChartRenderer: React.FC<ChartRendererProps> = ({
+  chart,
+  dataset,
+  svgRef,
+  compact = false,
+  emptyAction,
+}) => {
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
 
   const scale = useMemo(
@@ -92,11 +100,20 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({ chart, dataset, sv
 
   if (!dataset.hasData) {
     return (
-      <div className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center">
-        <p className="text-sm font-medium text-slate-700">No numeric data in this range</p>
-        <p className="mt-1 text-xs text-slate-500">
-          Select a range with numbers (for example, labels in column A and values in column B).
+      <div
+        className={`flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/70 text-center ${
+          compact ? 'min-h-[120px] p-3' : 'min-h-[260px] p-6'
+        }`}
+      >
+        <p className={`${compact ? 'text-xs' : 'text-sm'} font-medium text-slate-700`}>
+          No numeric data in this range
         </p>
+        <p className={`mt-1 ${compact ? 'text-[11px]' : 'text-xs'} text-slate-500 max-w-[260px]`}>
+          {compact
+            ? 'Update the cells or edit the chart range.'
+            : 'Select a range with numbers (for example, labels in column A and values in column B).'}
+        </p>
+        {emptyAction && <div className="mt-2.5">{emptyAction}</div>}
       </div>
     );
   }
@@ -153,10 +170,11 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({ chart, dataset, sv
       <svg
         ref={svgRef}
         viewBox={`0 0 ${VB_W} ${VB_H}`}
-        className="w-full h-auto max-h-full block rounded-lg bg-white"
+        preserveAspectRatio="xMidYMid meet"
+        className={`w-full block rounded-lg bg-white ${compact ? 'h-full' : 'h-auto max-h-full'}`}
         role="img"
         aria-label={chart.title || `${chart.type} chart`}
-        style={{ fontFamily: 'Inter, system-ui, -apple-system, sans-serif' }}
+        style={{ fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif' }}
       >
         <rect x={0} y={0} width={VB_W} height={VB_H} fill="#FFFFFF" />
 

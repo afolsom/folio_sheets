@@ -33,6 +33,8 @@ interface ChartsModalProps {
   evaluated: Record<string, EvalValue>;
   /** Initial range derived from current selection (or auto-expanded region) */
   defaultRange: NormalizedRange;
+  /** Optional chart ID to pre-select when opening from a floating card's Edit action */
+  initialChartId?: string | null;
   onSaveChart: (chart: SheetChart) => void;
   onDeleteChart: (chartId: string) => void;
   onClose: () => void;
@@ -51,14 +53,19 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
   sheet,
   evaluated,
   defaultRange,
+  initialChartId = null,
   onSaveChart,
   onDeleteChart,
   onClose,
 }) => {
   const savedCharts = sheet.charts ?? [];
-  const [draft, setDraft] = useState<SheetChart>(() =>
-    savedCharts.length > 0 ? savedCharts[0] : createDefaultChart(defaultRange, 1),
-  );
+  const [draft, setDraft] = useState<SheetChart>(() => {
+    if (initialChartId) {
+      const matched = savedCharts.find((c) => c.id === initialChartId);
+      if (matched) return matched;
+    }
+    return savedCharts.length > 0 ? savedCharts[0] : createDefaultChart(defaultRange, 1);
+  });
   const [rangeText, setRangeText] = useState(() =>
     formatRangeLabel({
       start: { row: draft.range.minRow, col: draft.range.minCol },
@@ -72,8 +79,11 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
   // Sync draft when opening modal
   useEffect(() => {
     if (!open) return;
+    const matched = initialChartId
+      ? savedCharts.find((c) => c.id === initialChartId)
+      : undefined;
     const initial =
-      savedCharts.length > 0 ? savedCharts[0] : createDefaultChart(defaultRange, 1);
+      matched ?? (savedCharts.length > 0 ? savedCharts[0] : createDefaultChart(defaultRange, 1));
     setDraft(initial);
     setRangeText(
       formatRangeLabel({
@@ -83,7 +93,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
     );
     setRangeError(null);
     setConfirmDelete(false);
-  }, [open, sheet.id]);
+  }, [open, sheet.id, initialChartId]);
 
   // Close on Escape
   useEffect(() => {
@@ -558,10 +568,13 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
               <button
                 type="button"
                 disabled={Boolean(rangeError)}
-                onClick={() => onSaveChart(draft)}
+                onClick={() => {
+                  onSaveChart(draft);
+                  onClose();
+                }}
                 className="rounded-lg bg-[#0D6E52] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#09533E] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
               >
-                {isExistingSaved ? 'Save changes' : 'Save chart'}
+                {isExistingSaved ? 'Save changes' : 'Save & insert on sheet'}
               </button>
             </div>
           </div>
