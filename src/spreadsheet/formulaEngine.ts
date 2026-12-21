@@ -10,6 +10,7 @@ import type {
   SpillRangeInfo,
   WorkbookData,
 } from './types';
+import { evaluatePivotBy, isPivotByAggregator } from './pivotBy';
 import {
   addMonthsToDate,
   buildHolidayDaySet,
@@ -2011,6 +2012,91 @@ function runEvaluationPass(
             });
           }
 
+          if (name === 'PIVOTBY') {
+            const rawSlots: Array<EvalMatrix | undefined> = [];
+            let fnName: string | null = null;
+            let fnParseErr: string | null = null;
+            let slotIdx = 0;
+
+            if (peek().type !== 'rparen') {
+              while (peek().type !== 'eof') {
+                const cur = peek();
+                if (cur.type === 'comma') {
+                  rawSlots.push(undefined);
+                  consume();
+                  slotIdx++;
+                  if (peek().type === 'rparen') {
+                    rawSlots.push(undefined);
+                    break;
+                  }
+                  continue;
+                }
+                if (cur.type === 'rparen') {
+                  rawSlots.push(undefined);
+                  break;
+                }
+
+                if (slotIdx === 3) {
+                  // Support eta-lambda bare function identifiers (e.g. SUM, AVERAGE, PERCENTOF)
+                  const tok0 = peek();
+                  const tok1 = tokens[pos + 1];
+                  if (tok0.type === 'ident' && tok1 && (tok1.type === 'comma' || tok1.type === 'rparen')) {
+                    const ident = consume().value.toUpperCase();
+                    if (isPivotByAggregator(ident)) {
+                      fnName = ident;
+                    } else {
+                      fnParseErr = '#NAME?';
+                    }
+                    rawSlots.push(undefined);
+                  } else {
+                    const m = parseComparison();
+                    const sc = matrixScalar(m);
+                    if (isErrorValue(sc)) {
+                      fnParseErr = sc.error;
+                    } else if (typeof sc === 'string' && sc.trim() !== '') {
+                      const s = sc.trim().toUpperCase();
+                      if (isPivotByAggregator(s)) fnName = s;
+                      else fnParseErr = '#NAME?';
+                    } else {
+                      fnParseErr = '#VALUE!';
+                    }
+                    rawSlots.push(m);
+                  }
+                } else {
+                  rawSlots.push(parseComparison());
+                }
+
+                slotIdx++;
+                if (peek().type === 'comma') {
+                  consume();
+                  continue;
+                }
+                break;
+              }
+            }
+
+            if (peek().type !== 'rparen') throw new Error('#ERROR!');
+            consume();
+
+            if (rawSlots.length < 4) return scalarMatrix({ error: '#VALUE!' });
+            if (fnParseErr) return scalarMatrix({ error: fnParseErr });
+            if (!fnName) return scalarMatrix({ error: '#VALUE!' });
+
+            return evaluatePivotBy({
+              rowFields: rawSlots[0],
+              colFields: rawSlots[1],
+              values: rawSlots[2],
+              fnName,
+              fieldHeaders: rawSlots[4],
+              rowTotalDepth: rawSlots[5],
+              rowSortOrder: rawSlots[6],
+              colTotalDepth: rawSlots[7],
+              colSortOrder: rawSlots[8],
+              filterArray: rawSlots[9],
+              relativeTo: rawSlots[10],
+            });
+          }
+
           const args: EvalMatrix[] = [];
           if (peek().type !== 'rparen') {
             args.push(parseComparison());
@@ -2439,6 +2525,7 @@ export const FORMULA_CATALOG = [
   { name: 'SORT', signature: 'SORT(A2:C10, 2, -1)', desc: 'Dynamic array: sort rows or columns' },
   { name: 'SORTBY', signature: 'SORTBY(A2:B10, B2:B10, -1)', desc: 'Dynamic array: sort by another range' },
   { name: 'UNIQUE', signature: 'UNIQUE(A2:A10)', desc: 'Dynamic array: distinct values' },
+  { name: 'PIVOTBY', signature: 'PIVOTBY(A2:A10, B2:B10, C2:C10, SUM)', desc: 'Dynamic array: summarize into a pivot table' },
   { name: 'SEQUENCE', signature: 'SEQUENCE(10, 1, 1, 1)', desc: 'Dynamic array: generate number grid' },
   { name: 'TRANSPOSE', signature: 'TRANSPOSE(A1:C3)', desc: 'Dynamic array: swap rows and columns' },
   { name: 'HSTACK', signature: 'HSTACK(A1:A5, B1:B5)', desc: 'Dynamic array: join side by side' },
