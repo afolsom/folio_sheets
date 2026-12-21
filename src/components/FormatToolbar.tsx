@@ -20,6 +20,8 @@ import {
   Columns3,
   Search,
   Strikethrough,
+  TableCellsMerge,
+  TableCellsSplit,
   Trash2,
   Type,
   Underline,
@@ -45,6 +47,9 @@ interface FormatToolbarProps {
   onSetNumFormat: (fmt: NumberFormatType) => void;
   onAdjustDecimals: (delta: number) => void;
   onClearFormat: () => void;
+  canMergeCells: boolean;
+  isMergedSelection: boolean;
+  onToggleMerge: () => void;
   onSortCol: (asc: boolean) => void;
   onInsertRow: () => void;
   onDeleteRow: () => void;
@@ -107,6 +112,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onSetNumFormat,
   onAdjustDecimals,
   onClearFormat,
+  canMergeCells,
+  isMergedSelection,
+  onToggleMerge,
   onSortCol,
   onInsertRow,
   onDeleteRow,
@@ -309,6 +317,27 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         aria-label="Wrap text"
       >
         <WrapText className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={onToggleMerge}
+        disabled={!canMergeCells && !isMergedSelection}
+        className={`${btnBase} ${isMergedSelection ? btnActive : ''}`}
+        title={
+          isMergedSelection
+            ? 'Unmerge cells'
+            : canMergeCells
+              ? 'Merge selected cells'
+              : 'Select multiple cells to merge'
+        }
+        aria-label={isMergedSelection ? 'Unmerge cells' : 'Merge cells'}
+        aria-pressed={isMergedSelection}
+      >
+        {isMergedSelection ? (
+          <TableCellsSplit className="h-3.5 w-3.5" />
+        ) : (
+          <TableCellsMerge className="h-3.5 w-3.5" />
+        )}
       </button>
       <button
         type="button"

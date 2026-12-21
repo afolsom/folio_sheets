@@ -136,6 +136,15 @@ import {
   isCellPopulated,
 } from './spreadsheet/navigation';
 import {
+  expandRangeForMerges,
+  findMergeAt,
+  findOverlappingMerges,
+  shiftMergesOnDeleteCol,
+  shiftMergesOnDeleteRow,
+  shiftMergesOnInsertCol,
+  shiftMergesOnInsertRow,
+} from './spreadsheet/mergeUtils';
+import {
   computeHiddenRows,
   getActiveFilterColumnCount,
   getCellFilterValue,
@@ -1183,6 +1192,120 @@ export default function App() {
     [showToast, updateActiveSheet],
   );
 
+  // --- Merge / Unmerge Cells ---
+  const mergesRef = useRef<NormalizedRange[] | undefined>(activeSheet?.merges);
+  mergesRef.current = activeSheet?.merges;
+
+  const handleGridSelect = useCallback((range: SelectionRange) => {
+    const merges = mergesRef.current;
+    if (!merges || merges.length === 0) {
+      setSelection(range);
+      return;
+    }
+    const rawNorm = normalizeRange(range);
+    const expanded = expandRangeForMerges(rawNorm, merges);
+    if (
+      expanded.minRow === rawNorm.minRow &&
+      expanded.maxRow === rawNorm.maxRow &&
+      expanded.minCol === rawNorm.minCol &&
+      expanded.maxCol === rawNorm.maxCol
+    ) {
+      setSelection(range);
+      return;
+    }
+    setSelection({
+      start: { row: expanded.minRow, col: expanded.minCol },
+      end: { row: expanded.maxRow, col: expanded.maxCol },
+    });
+  }, []);
+
+  const mergeSelectionState = useMemo(() => {
+    const norm = normalizeRange(selection);
+    const isMulti = norm.maxRow > norm.minRow || norm.maxCol > norm.minCol;
+    const overlapping = findOverlappingMerges(activeSheet?.merges, norm);
+    return {
+      isMergedSelection: overlapping.length > 0,
+      canMergeCells: isMulti && overlapping.length === 0,
+    };
+  }, [activeSheet?.merges, selection]);
+
+  const { isMergedSelection, canMergeCells } = mergeSelectionState;
+
+  const handleToggleMerge = useCallback(() => {
+    if (!activeSheet) return;
+    const norm = normalizeRange(selection);
+    const overlapping = findOverlappingMerges(activeSheet.merges, norm);
+
+    if (overlapping.length > 0) {
+      updateActiveSheet((s) => {
+        const nextMerges = (s.merges ?? []).filter(
+          (m) =>
+            !overlapping.some(
+              (o) =>
+                o.minRow === m.minRow &&
+                o.maxRow === m.maxRow &&
+                o.minCol === m.minCol &&
+                o.maxCol === m.maxCol,
+            ),
+        );
+        return { ...s, merges: nextMerges.length > 0 ? nextMerges : undefined };
+      });
+      showToast(overlapping.length > 1 ? `Unmerged ${overlapping.length} regions` : 'Unmerged cells');
+      return;
+    }
+
+    if (norm.maxRow === norm.minRow && norm.maxCol === norm.minCol) return;
+
+    const anchorKey = cellKey(norm.minRow, norm.minCol);
+    let keptValue = activeSheet.cells[anchorKey]?.raw ?? '';
+    let nonEmptyCount = keptValue !== '' ? 1 : 0;
+    let promoted = false;
+
+    for (let r = norm.minRow; r <= norm.maxRow; r++) {
+      for (let c = norm.minCol; c <= norm.maxCol; c++) {
+        if (r === norm.minRow && c === norm.minCol) continue;
+        const raw = activeSheet.cells[cellKey(r, c)]?.raw ?? '';
+        if (raw !== '') {
+          nonEmptyCount++;
+          if (keptValue === '') {
+            keptValue = raw;
+            promoted = true;
+          }
+        }
+      }
+    }
+
+    updateActiveSheet((s) => {
+      const cells = { ...s.cells };
+      if (promoted) {
+        cells[anchorKey] = cells[anchorKey]
+          ? { ...cells[anchorKey], raw: keptValue }
+          : { raw: keptValue };
+      }
+      for (let r = norm.minRow; r <= norm.maxRow; r++) {
+        for (let c = norm.minCol; c <= norm.maxCol; c++) {
+          if (r === norm.minRow && c === norm.minCol) continue;
+          const k = cellKey(r, c);
+          if (cells[k]) {
+            if (cells[k].style) {
+              cells[k] = { ...cells[k], raw: '' };
+            } else {
+              delete cells[k];
+            }
+          }
+        }
+      }
+      const nextMerges = [...(s.merges ?? []), norm];
+      return { ...s, cells, merges: nextMerges };
+    });
+
+    setSelection({
+      start: { row: norm.minRow, col: norm.minCol },
+      end: { row: norm.maxRow, col: norm.maxCol },
+    });
+    showToast(nonEmptyCount > 1 ? 'Merged cells (kept first value)' : 'Merged cells');
+  }, [activeSheet, selection, updateActiveSheet, showToast]);
+
   const applySqlRefreshFromSession = useCallback(
     (session: SqliteSession, targetSheetId: string, source: SheetSqlSource) => {
       const result = session.runQuery(source.query);
@@ -1841,7 +1964,15 @@ export default function App() {
           },
         };
       }
-      return { ...sheet, rowCount: sheet.rowCount + 1, cells, rowHeights, autoFilter };
+      const merges = shiftMergesOnInsertRow(sheet.merges, insertAt);
+      return {
+        ...sheet,
+        rowCount: sheet.rowCount + 1,
+        cells,
+        rowHeights,
+        autoFilter,
+        ...(merges ? { merges } : { merges: undefined }),
+      };
     });
   };
 
@@ -1875,12 +2006,14 @@ export default function App() {
               : undefined;
         }
       }
+      const merges = shiftMergesOnDeleteRow(sheet.merges, delAt);
       return {
         ...sheet,
         rowCount: Math.max(10, sheet.rowCount - 1),
         cells,
         rowHeights,
         autoFilter,
+        ...(merges ? { merges } : { merges: undefined }),
       };
     });
   };
@@ -1918,7 +2051,15 @@ export default function App() {
           columns: nextColumns,
         };
       }
-      return { ...sheet, colCount: sheet.colCount + 1, cells, colWidths, autoFilter };
+      const merges = shiftMergesOnInsertCol(sheet.merges, insertAt);
+      return {
+        ...sheet,
+        colCount: sheet.colCount + 1,
+        cells,
+        colWidths,
+        autoFilter,
+        ...(merges ? { merges } : { merges: undefined }),
+      };
     });
   };
 
@@ -1958,12 +2099,14 @@ export default function App() {
           };
         }
       }
+      const merges = shiftMergesOnDeleteCol(sheet.merges, delAt);
       return {
         ...sheet,
         colCount: Math.max(5, sheet.colCount - 1),
         cells,
         colWidths,
         autoFilter,
+        ...(merges ? { merges } : { merges: undefined }),
       };
     });
   };
@@ -2334,10 +2477,30 @@ export default function App() {
       const moveSelection = (nr: number, nc: number, extend: boolean) => {
         const clampedR = Math.max(0, Math.min(activeSheet.rowCount - 1, nr));
         const clampedC = Math.max(0, Math.min(activeSheet.colCount - 1, nc));
-        setSelection({
-          start: extend ? selection.start : { row: clampedR, col: clampedC },
-          end: { row: clampedR, col: clampedC },
-        });
+        const landMerge = findMergeAt(activeSheet.merges, clampedR, clampedC);
+        if (extend) {
+          const expanded = expandRangeForMerges(
+            normalizeRange({ start: selection.start, end: { row: clampedR, col: clampedC } }),
+            activeSheet.merges,
+          );
+          setSelection({
+            start: selection.start,
+            end: {
+              row: clampedR >= selection.start.row ? expanded.maxRow : expanded.minRow,
+              col: clampedC >= selection.start.col ? expanded.maxCol : expanded.minCol,
+            },
+          });
+        } else if (landMerge) {
+          setSelection({
+            start: { row: landMerge.minRow, col: landMerge.minCol },
+            end: { row: landMerge.maxRow, col: landMerge.maxCol },
+          });
+        } else {
+          setSelection({
+            start: { row: clampedR, col: clampedC },
+            end: { row: clampedR, col: clampedC },
+          });
+        }
       };
 
       const arrowDir: Record<string, [-1 | 0 | 1, -1 | 0 | 1]> = {
@@ -2351,12 +2514,29 @@ export default function App() {
         e.preventDefault();
         const [dRow, dCol] = arrowDir[e.key];
         const origin = e.shiftKey ? selection.end : selection.start;
+        const originMerge = !e.shiftKey
+          ? findMergeAt(activeSheet.merges, origin.row, origin.col)
+          : undefined;
+        const stepRow = originMerge
+          ? dRow > 0
+            ? originMerge.maxRow
+            : dRow < 0
+              ? originMerge.minRow
+              : origin.row
+          : origin.row;
+        const stepCol = originMerge
+          ? dCol > 0
+            ? originMerge.maxCol
+            : dCol < 0
+              ? originMerge.minCol
+              : origin.col
+          : origin.col;
         if (mod) {
-          const target = findDataEdge(activeSheet, evaluated, origin.row, origin.col, dRow, dCol);
+          const target = findDataEdge(activeSheet, evaluated, stepRow, stepCol, dRow, dCol);
           moveSelection(target.row, target.col, e.shiftKey);
         } else {
-          let nextR = origin.row + dRow;
-          const nextC = origin.col + dCol;
+          let nextR = stepRow + dRow;
+          const nextC = stepCol + dCol;
           if (dRow !== 0 && hiddenRows.size > 0) {
             while (nextR >= 0 && nextR < activeSheet.rowCount && hiddenRows.has(nextR)) {
               nextR += dRow;
@@ -2369,7 +2549,13 @@ export default function App() {
         }
       } else if (e.key === 'Tab') {
         e.preventDefault();
-        moveSelection(row, col + (e.shiftKey ? -1 : 1), false);
+        const originMerge = findMergeAt(activeSheet.merges, row, col);
+        const tabCol = originMerge
+          ? e.shiftKey
+            ? originMerge.minCol - 1
+            : originMerge.maxCol + 1
+          : col + (e.shiftKey ? -1 : 1);
+        moveSelection(row, tabCol, false);
       } else if (e.key === 'Home') {
         e.preventDefault();
         if (mod) {
@@ -3033,6 +3219,9 @@ export default function App() {
                 onSetNumFormat={handleSetNumFormat}
                 onAdjustDecimals={handleAdjustDecimals}
                 onClearFormat={handleClearFormat}
+                canMergeCells={canMergeCells}
+                isMergedSelection={isMergedSelection}
+                onToggleMerge={handleToggleMerge}
                 onSortCol={handleSortCol}
                 onInsertRow={handleInsertRow}
                 onDeleteRow={handleDeleteRow}
@@ -3419,7 +3608,7 @@ export default function App() {
                 autoFilter={activeAutoFilter}
                 hiddenRows={hiddenRows}
                 onOpenFilterMenu={handleOpenFilterMenu}
-                onSelect={setSelection}
+                onSelect={handleGridSelect}
                 onStartEdit={startEdit}
                 onEditChange={handleGridEditChange}
                 onCellInputFocus={handleCellInputFocus}

@@ -10,6 +10,11 @@ import {
   normalizeRange,
   parseCellRef,
 } from '../spreadsheet/formulaEngine';
+import {
+  buildMergeLookup,
+  findMergeAt,
+  rangesOverlap,
+} from '../spreadsheet/mergeUtils';
 import type {
   CellAddress,
   EvalValue,
@@ -218,6 +223,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   const norm = useMemo(() => normalizeRange(selection), [selection]);
   const cols = useMemo(() => Array.from({ length: sheet.colCount }, (_, i) => i), [sheet.colCount]);
   const rows = useMemo(() => Array.from({ length: sheet.rowCount }, (_, i) => i), [sheet.rowCount]);
+  const mergeLookup = useMemo(() => buildMergeLookup(sheet.merges), [sheet.merges]);
 
   // Keep latest callbacks/state accessible to global touch listeners without re-binding
   const latestRef = useRef({
@@ -261,12 +267,15 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   useEffect(() => {
     if (touchRef.current) return; // avoid fighting touch drag auto-scroll
     if (!containerRef.current) return;
-    const key = cellKey(selection.end.row, selection.end.col);
+    const endMerge = findMergeAt(sheet.merges, selection.end.row, selection.end.col);
+    const key = endMerge
+      ? cellKey(endMerge.minRow, endMerge.minCol)
+      : cellKey(selection.end.row, selection.end.col);
     const el = containerRef.current.querySelector(`[data-cell="${key}"]`) as HTMLElement | null;
     if (el) {
       el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
-  }, [selection.end.row, selection.end.col]);
+  }, [selection.end.row, selection.end.col, sheet.merges]);
 
   useEffect(() => {
     const handlePointerUp = () => {
@@ -585,7 +594,12 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       e.preventDefault();
       onSelect({ start: selection.start, end: { row: r, col: c } });
     } else {
-      onSelect({ start: { row: r, col: c }, end: { row: r, col: c } });
+      const m = findMergeAt(sheet.merges, r, c);
+      onSelect(
+        m
+          ? { start: { row: m.minRow, col: m.minCol }, end: { row: m.maxRow, col: m.maxCol } }
+          : { start: { row: r, col: c }, end: { row: r, col: c } },
+      );
       setDraggingSelect(true);
     }
   };
@@ -740,6 +754,35 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
 
                 {cols.map((c) => {
                   const k = cellKey(r, c);
+                  // Skip cells covered by a merged region's top-left anchor
+                  if (mergeLookup.covered.has(k)) {
+                    // Edge case: if anchor row is hidden by filter, render a blank spacer cell so table columns stay aligned
+                    const ownerMerge = mergeLookup.covered.get(k)!;
+                    if (!hiddenRows?.has(ownerMerge.minRow)) return null;
+                    return (
+                      <td
+                        key={c}
+                        className="border-b border-r border-slate-200 bg-white px-2 py-0"
+                      />
+                    );
+                  }
+                  const merge = mergeLookup.anchors.get(k);
+                  const mergeEndRow = merge ? Math.min(sheet.rowCount - 1, merge.maxRow) : r;
+                  const mergeEndCol = merge ? Math.min(sheet.colCount - 1, merge.maxCol) : c;
+                  const colSpan = merge ? mergeEndCol - c + 1 : 1;
+                  let rowSpan = 1;
+                  if (merge && mergeEndRow > r) {
+                    if (hiddenRows && hiddenRows.size > 0) {
+                      rowSpan = 0;
+                      for (let rr = r; rr <= mergeEndRow; rr++) {
+                        if (!hiddenRows.has(rr)) rowSpan++;
+                      }
+                      rowSpan = Math.max(1, rowSpan);
+                    } else {
+                      rowSpan = mergeEndRow - r + 1;
+                    }
+                  }
+
                   const cell = sheet.cells[k];
                   const style = cell?.style;
                   const val = evaluated[k] ?? null;
@@ -747,11 +790,27 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const isActive = selection.start.row === r && selection.start.col === c;
                   const isEditing =
                     editingCell !== null && editingCell.row === r && editingCell.col === c;
-                  const selected = isCellSelected(r, c);
+                  const selected = merge
+                    ? rangesOverlap(norm, {
+                        minRow: r,
+                        maxRow: mergeEndRow,
+                        minCol: c,
+                        maxCol: mergeEndCol,
+                      })
+                    : isCellSelected(r, c);
                   const inFill = isCellInFill(r, c);
                   const isRangeStartCorner = r === norm.minRow && c === norm.minCol && !editingCell;
-                  const isRangeCorner = r === norm.maxRow && c === norm.maxCol && !editingCell;
-                  const isMulti = norm.minRow !== norm.maxRow || norm.minCol !== norm.maxCol;
+                  const isRangeCorner =
+                    mergeEndRow === norm.maxRow && mergeEndCol === norm.maxCol && !editingCell;
+                  const isSingleMergedSelection =
+                    merge !== undefined &&
+                    norm.minRow === r &&
+                    norm.maxRow === mergeEndRow &&
+                    norm.minCol === c &&
+                    norm.maxCol === mergeEndCol;
+                  const isMulti =
+                    !isSingleMergedSelection &&
+                    (norm.minRow !== norm.maxRow || norm.minCol !== norm.maxCol);
 
                   const align =
                     style?.align ??
@@ -784,7 +843,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
 
                   const tdStyle: React.CSSProperties = {
                     backgroundColor:
-                      isActive && !isMulti
+                      (isActive && !isMulti) || isSingleMergedSelection
                         ? style?.bg || '#FFFFFF'
                         : selected && !isEditing
                           ? style?.bg
@@ -817,11 +876,11 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     top: isFrozenRow ? stickyTop : undefined,
                   };
 
-                  // Highlight outer edges of selection range cleanly
+                  // Highlight outer edges of selection range cleanly (respecting merged bounds)
                   const selTop = selected && r === norm.minRow;
-                  const selBottom = selected && r === norm.maxRow;
+                  const selBottom = selected && mergeEndRow === norm.maxRow;
                   const selLeft = selected && c === norm.minCol;
-                  const selRight = selected && c === norm.maxCol;
+                  const selRight = selected && mergeEndCol === norm.maxCol;
 
                   // Highlight cells referenced inside the active formula
                   const matchedRef =
@@ -845,6 +904,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   return (
                     <td
                       key={c}
+                      rowSpan={rowSpan > 1 ? rowSpan : undefined}
+                      colSpan={colSpan > 1 ? colSpan : undefined}
                       data-cell={k}
                       data-cell-r={r}
                       data-cell-c={c}

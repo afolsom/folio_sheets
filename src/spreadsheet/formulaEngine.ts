@@ -2890,6 +2890,21 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                 ),
               }
             : {}),
+          ...(Array.isArray(s.merges) && s.merges.length > 0
+            ? {
+                merges: s.merges.filter(
+                  (m) =>
+                    m &&
+                    typeof m.minRow === 'number' &&
+                    typeof m.maxRow === 'number' &&
+                    typeof m.minCol === 'number' &&
+                    typeof m.maxCol === 'number' &&
+                    m.maxRow >= m.minRow &&
+                    m.maxCol >= m.minCol &&
+                    (m.maxRow > m.minRow || m.maxCol > m.minCol),
+                ),
+              }
+            : {}),
         })),
         activeSheetId: parsed.activeSheetId || parsed.sheets[0].id,
         updatedAt: parsed.updatedAt || new Date().toISOString(),

@@ -84,6 +84,7 @@ export interface SheetData {
   sqlSource?: SheetSqlSource;
   autoFilter?: SheetAutoFilter;
   charts?: SheetChart[];
+  merges?: NormalizedRange[];
 }
 
 export interface WorkbookData {
