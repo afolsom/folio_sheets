@@ -584,6 +584,18 @@ export const FORMULA_DOCS: FormulaDoc[] = [
       { name: 'if_not_found', desc: 'Value returned if no match exists (default #N/A)', optional: true },
     ],
   },
+  {
+    name: 'XMATCH',
+    category: 'Lookup',
+    summary: 'Returns the 1-based position of an item in a row or column. Defaults to exact match and supports next smaller/larger, wildcards, reverse search, and binary search.',
+    example: '=XMATCH("Apples", A2:A10)',
+    params: [
+      { name: 'lookup_value', desc: 'Value (or wildcard pattern when match_mode=2) to find' },
+      { name: 'lookup_array', desc: 'Single row or single column range to search' },
+      { name: 'match_mode', desc: '0 = exact (default), -1 = exact or next smaller, 1 = exact or next larger, 2 = wildcard (*, ?, ~)', optional: true },
+      { name: 'search_mode', desc: '1 = first-to-last (default), -1 = last-to-first, 2 = binary ascending, -2 = binary descending', optional: true },
+    ],
+  },
 
   // --- Math Helpers ---
   {
@@ -691,6 +703,19 @@ export const FORMULA_DOCS: FormulaDoc[] = [
     ],
   },
   {
+    name: 'TEXTJOIN',
+    category: 'Text',
+    summary: 'Joins text from multiple values or ranges using a delimiter, optionally skipping empty cells.',
+    example: '=TEXTJOIN(", ", TRUE, A1:A10)',
+    repeatGroupSize: 1,
+    params: [
+      { name: 'delimiter', desc: 'Text separator placed between values (e.g. ", " or " - ")' },
+      { name: 'ignore_empty', desc: 'TRUE to skip blank cells, FALSE to include them' },
+      { name: 'text1', desc: 'First text value or range to join' },
+      { name: 'text2', desc: 'Additional text values or ranges', optional: true, repeatable: true },
+    ],
+  },
+  {
     name: 'UPPER',
     category: 'Text',
     summary: 'Converts text to uppercase.',
@@ -764,6 +789,17 @@ export const FORMULA_DOCS: FormulaDoc[] = [
     params: [
       { name: 'value', desc: 'Number, date, cell, or range to format' },
       { name: 'format_text', desc: 'Format pattern (e.g. "yyyy-mm-dd", "h:mm AM/PM", "$#,##0.00", "0.0%", "00000")' },
+    ],
+  },
+  {
+    name: 'SEARCH',
+    category: 'Text',
+    summary: 'Returns the 1-based starting position of one text string inside another (case-insensitive, supports * and ? wildcards).',
+    example: '=SEARCH("sheet", A1, 1)',
+    params: [
+      { name: 'find_text', desc: 'Text or wildcard pattern (*, ?, ~) to find' },
+      { name: 'within_text', desc: 'Text string or range to search inside' },
+      { name: 'start_num', desc: '1-based character position to begin searching (default 1)', optional: true },
     ],
   },
 

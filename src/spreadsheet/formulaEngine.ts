@@ -507,6 +507,25 @@ function valuesEqualLoose(a: EvalValue, b: EvalValue): boolean {
   return compareValues(a, b) === 0;
 }
 
+function compileExcelWildcard(pattern: string, anchored: boolean): RegExp {
+  let src = anchored ? '^' : '';
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '~' && i + 1 < pattern.length) {
+      const next = pattern[++i];
+      src += next.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    } else if (ch === '*') {
+      src += '[\\s\\S]*';
+    } else if (ch === '?') {
+      src += '[\\s\\S]';
+    } else {
+      src += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  if (anchored) src += '$';
+  return new RegExp(src, 'i');
+}
+
 function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
   switch (name) {
     // --- Aggregate Functions (collapse matrices to scalars) ---
@@ -1253,6 +1272,184 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
       }
       return lookupSingle(matrixScalar(lookupValMat));
     }
+    case 'XMATCH': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      const lookupValMat = rawArgs[0];
+      const lookupArr = rawArgs[1];
+      const matchModeMat = rawArgs.length >= 3 ? rawArgs[2] : scalarMatrix(0);
+      const searchModeMat = rawArgs.length >= 4 ? rawArgs[3] : scalarMatrix(1);
+
+      const rows = lookupArr.length;
+      const cols = lookupArr[0]?.length ?? 0;
+      if (rows > 1 && cols > 1) return scalarMatrix({ error: '#N/A' });
+      const list = rows === 1 ? lookupArr[0] : lookupArr.map((r) => r[0]);
+
+      const valueTypeOf = (v: EvalValue): 'number' | 'boolean' | 'string' | 'empty' => {
+        if (v === null || v === '' || isErrorValue(v)) return 'empty';
+        if (typeof v === 'number') return 'number';
+        if (typeof v === 'boolean') return 'boolean';
+        return 'string';
+      };
+
+      const cmpSameType = (a: EvalValue, b: EvalValue): number => {
+        if (typeof a === 'number' && typeof b === 'number') return a - b;
+        if (typeof a === 'boolean' && typeof b === 'boolean') return (a ? 1 : 0) - (b ? 1 : 0);
+        return String(a).toLowerCase().localeCompare(String(b).toLowerCase());
+      };
+
+      const xmatchOne = (lv: EvalValue, mmRaw: EvalValue, smRaw: EvalValue): EvalValue => {
+        if (isErrorValue(lv)) return lv;
+        if (isErrorValue(mmRaw)) return mmRaw;
+        if (isErrorValue(smRaw)) return smRaw;
+
+        const matchMode = Math.trunc(toNumber(mmRaw));
+        const searchMode = Math.trunc(toNumber(smRaw));
+        if (matchMode !== 0 && matchMode !== -1 && matchMode !== 1 && matchMode !== 2) {
+          return { error: '#VALUE!' };
+        }
+        if (searchMode !== 1 && searchMode !== -1 && searchMode !== 2 && searchMode !== -2) {
+          return { error: '#VALUE!' };
+        }
+        // Binary search modes do not support wildcard mode in Excel
+        if (matchMode === 2 && (searchMode === 2 || searchMode === -2)) {
+          return { error: '#VALUE!' };
+        }
+
+        const n = list.length;
+        if (n === 0) return { error: '#N/A' };
+
+        // Wildcard match (mode 2)
+        if (matchMode === 2) {
+          const pattern = toString(lv);
+          const re = compileExcelWildcard(pattern, true);
+          if (searchMode === -1) {
+            for (let i = n - 1; i >= 0; i--) {
+              const cand = list[i];
+              if (typeof cand === 'string' && re.test(cand)) return i + 1;
+            }
+          } else {
+            for (let i = 0; i < n; i++) {
+              const cand = list[i];
+              if (typeof cand === 'string' && re.test(cand)) return i + 1;
+            }
+          }
+          return { error: '#N/A' };
+        }
+
+        // Exact match (mode 0)
+        if (matchMode === 0) {
+          if (searchMode === 2 || searchMode === -2) {
+            const asc = searchMode === 2;
+            const lvType = valueTypeOf(lv);
+            let lo = 0;
+            let hi = n - 1;
+            while (lo <= hi) {
+              const mid = (lo + hi) >> 1;
+              const cand = list[mid];
+              if (isErrorValue(cand) || cand === null || cand === '') {
+                lo = mid + 1;
+                continue;
+              }
+              if (valuesEqualLoose(cand, lv)) return mid + 1;
+              const candType = valueTypeOf(cand);
+              const cmp =
+                candType === lvType ? cmpSameType(cand, lv) : compareValues(cand, lv);
+              if (asc ? cmp < 0 : cmp > 0) lo = mid + 1;
+              else hi = mid - 1;
+            }
+            return { error: '#N/A' };
+          }
+          if (searchMode === -1) {
+            for (let i = n - 1; i >= 0; i--) {
+              const cand = list[i];
+              if (isErrorValue(cand) || cand === null || cand === '') continue;
+              if (valuesEqualLoose(cand, lv)) return i + 1;
+            }
+          } else {
+            for (let i = 0; i < n; i++) {
+              const cand = list[i];
+              if (isErrorValue(cand) || cand === null || cand === '') continue;
+              if (valuesEqualLoose(cand, lv)) return i + 1;
+            }
+          }
+          return { error: '#N/A' };
+        }
+
+        // Approximate match (mode -1 = exact or next smaller, mode 1 = exact or next larger)
+        const lvType = valueTypeOf(lv);
+        if (searchMode === 2 || searchMode === -2) {
+          const asc = searchMode === 2;
+          let lo = 0;
+          let hi = n - 1;
+          let bestIdx = -1;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const cand = list[mid];
+            if (isErrorValue(cand) || cand === null || cand === '') {
+              lo = mid + 1;
+              continue;
+            }
+            if (valueTypeOf(cand) !== lvType) {
+              lo = mid + 1;
+              continue;
+            }
+            const cmp = cmpSameType(cand, lv);
+            if (cmp === 0) return mid + 1;
+            if (matchMode === -1) {
+              if (cmp < 0) {
+                bestIdx = mid;
+                if (asc) lo = mid + 1;
+                else hi = mid - 1;
+              } else {
+                if (asc) hi = mid - 1;
+                else lo = mid + 1;
+              }
+            } else {
+              // matchMode === 1 (next larger)
+              if (cmp > 0) {
+                bestIdx = mid;
+                if (asc) hi = mid - 1;
+                else lo = mid + 1;
+              } else {
+                if (asc) lo = mid + 1;
+                else hi = mid - 1;
+              }
+            }
+          }
+          return bestIdx >= 0 ? bestIdx + 1 : { error: '#N/A' };
+        }
+
+        // Linear approximate search (works on unsorted arrays too!)
+        let bestIdx = -1;
+        let bestVal: EvalValue = null;
+        const start = searchMode === -1 ? n - 1 : 0;
+        const end = searchMode === -1 ? -1 : n;
+        const step = searchMode === -1 ? -1 : 1;
+        for (let i = start; i !== end; i += step) {
+          const cand = list[i];
+          if (isErrorValue(cand) || cand === null || cand === '') continue;
+          if (valueTypeOf(cand) !== lvType) continue;
+          const cmp = cmpSameType(cand, lv);
+          if (cmp === 0) return i + 1;
+          if (matchMode === -1 && cmp < 0) {
+            if (bestIdx === -1 || cmpSameType(cand, bestVal) > 0) {
+              bestIdx = i;
+              bestVal = cand;
+            }
+          } else if (matchMode === 1 && cmp > 0) {
+            if (bestIdx === -1 || cmpSameType(cand, bestVal) < 0) {
+              bestIdx = i;
+              bestVal = cand;
+            }
+          }
+        }
+        return bestIdx >= 0 ? bestIdx + 1 : { error: '#N/A' };
+      };
+
+      return broadcastArgs([lookupValMat, matchModeMat, searchModeMat], ([lv, mm, sm]) =>
+        xmatchOne(lv, mm, sm),
+      );
+    }
 
     // --- Math & Utility Functions (broadcast over dynamic arrays) ---
     case 'ROUND': {
@@ -1363,6 +1560,35 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
     case 'CONCAT':
     case 'CONCATENATE':
       return scalarMatrix(flattenArgs(rawArgs).map((v) => toString(v)).join(''));
+    case 'TEXTJOIN': {
+      if (rawArgs.length < 3) return scalarMatrix({ error: '#VALUE!' });
+      const delimVals = matrixFlatten(rawArgs[0]);
+      for (const dv of delimVals) {
+        if (isErrorValue(dv)) return scalarMatrix(dv);
+      }
+      const delims = delimVals.length > 0 ? delimVals.map((dv) => toString(dv)) : [''];
+      const ignoreEmptyRaw = matrixScalar(rawArgs[1]);
+      if (isErrorValue(ignoreEmptyRaw)) return scalarMatrix(ignoreEmptyRaw);
+      const ignoreEmpty = toBool(ignoreEmptyRaw);
+
+      const items = flattenArgs(rawArgs.slice(2));
+      const parts: string[] = [];
+      for (const v of items) {
+        if (isErrorValue(v)) return scalarMatrix(v);
+        if (ignoreEmpty && (v === null || v === '')) continue;
+        parts.push(toString(v));
+      }
+
+      if (parts.length === 0) return scalarMatrix('');
+      if (delims.length === 1) {
+        return scalarMatrix(parts.join(delims[0]));
+      }
+      let out = parts[0];
+      for (let i = 1; i < parts.length; i++) {
+        out += delims[(i - 1) % delims.length] + parts[i];
+      }
+      return scalarMatrix(out);
+    }
     case 'UPPER':
       return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => toString(v).toUpperCase());
     case 'LOWER':
@@ -1411,6 +1637,30 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
           return s.slice(start - 1, start - 1 + len);
         },
       );
+    case 'SEARCH': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastArgs(
+        [rawArgs[0], rawArgs[1], rawArgs[2] ?? scalarMatrix(1)],
+        ([findVal, withinVal, startVal]) => {
+          if (isErrorValue(findVal)) return findVal;
+          if (isErrorValue(withinVal)) return withinVal;
+          if (isErrorValue(startVal)) return startVal;
+          const needle = toString(findVal);
+          const haystack = toString(withinVal);
+          const startNum = Math.trunc(toNumber(startVal));
+          if (startNum < 1 || startNum > haystack.length + 1) return { error: '#VALUE!' };
+          if (needle === '') return startNum;
+          const slice = haystack.slice(startNum - 1);
+          if (!/[*?~]/.test(needle)) {
+            const idx = slice.toLowerCase().indexOf(needle.toLowerCase());
+            return idx >= 0 ? startNum + idx : { error: '#VALUE!' };
+          }
+          const re = compileExcelWildcard(needle, false);
+          const match = re.exec(slice);
+          return match ? startNum + match.index : { error: '#VALUE!' };
+        },
+      );
+    }
     case 'TODAY': {
       const d = new Date();
       return scalarMatrix(
@@ -2540,7 +2790,9 @@ export const FORMULA_CATALOG = [
   { name: 'WRAPCOLS', signature: 'WRAPCOLS(A1:A10, 3, "")', desc: 'Dynamic array: wrap vector into cols' },
   { name: 'RANDARRAY', signature: 'RANDARRAY(5, 2, 1, 100, TRUE)', desc: 'Dynamic array: random number grid' },
   { name: 'INDEX', signature: 'INDEX(A1:C10, 2, 0)', desc: 'Return cell, row, or column from array' },
+  { name: 'XMATCH', signature: 'XMATCH("Key", A2:A10)', desc: 'Exact, approximate, wildcard, or reverse position lookup' },
   { name: 'XLOOKUP', signature: 'XLOOKUP("Key", A2:A10, B2:C10)', desc: 'Look up value and return matching row' },
+  { name: 'SEARCH', signature: 'SEARCH("pro", A1)', desc: 'Find text position (case-insensitive, wildcards)' },
   // Core Functions
   { name: 'SUM', signature: 'SUM(A1:A10)', desc: 'Adds all numbers in a range' },
   { name: 'AVERAGE', signature: 'AVERAGE(A1:A10)', desc: 'Average of numeric cells' },
@@ -2566,6 +2818,7 @@ export const FORMULA_CATALOG = [
   { name: 'ROUND', signature: 'ROUND(A1, 2)', desc: 'Rounds number to decimal places' },
   { name: 'ABS', signature: 'ABS(A1)', desc: 'Absolute value' },
   { name: 'CONCAT', signature: 'CONCAT(A1, " ", B1)', desc: 'Joins text values together' },
+  { name: 'TEXTJOIN', signature: 'TEXTJOIN(", ", TRUE, A1:A10)', desc: 'Joins text with delimiter and optional blank skip' },
   { name: 'TEXT', signature: 'TEXT(A1, "mmm d, yyyy")', desc: 'Formats numbers and dates as text' },
   // Date & Time Functions
   { name: 'TODAY', signature: 'TODAY()', desc: 'Current date (YYYY-MM-DD)' },
