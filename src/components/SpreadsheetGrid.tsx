@@ -249,16 +249,16 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
     }
   }, [pendingCaret]);
 
-  // Keep active cell scrolled into view when navigating via keyboard
+  // Keep active selection edge scrolled into view when navigating via keyboard
   useEffect(() => {
     if (touchRef.current) return; // avoid fighting touch drag auto-scroll
     if (!containerRef.current) return;
-    const key = cellKey(selection.start.row, selection.start.col);
+    const key = cellKey(selection.end.row, selection.end.col);
     const el = containerRef.current.querySelector(`[data-cell="${key}"]`) as HTMLElement | null;
     if (el) {
       el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
-  }, [selection.start.row, selection.start.col]);
+  }, [selection.end.row, selection.end.col]);
 
   useEffect(() => {
     const handlePointerUp = () => {

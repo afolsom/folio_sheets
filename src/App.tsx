@@ -8,6 +8,7 @@ import {
   FolderOpen,
   FunctionSquare,
   HelpCircle,
+  Keyboard,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -23,6 +24,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FileSidebar } from './components/FileSidebar';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ShareModal } from './components/ShareModal';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
@@ -104,6 +106,12 @@ import {
   writeWorkspaceFile,
   writeWorkspaceFileBinary,
 } from './storage/fileSystem';
+import {
+  findCurrentRegion,
+  findDataEdge,
+  getPopulatedBounds,
+  isCellPopulated,
+} from './spreadsheet/navigation';
 
 const MAX_HISTORY = 60;
 
@@ -149,6 +157,7 @@ export default function App() {
   // Modals & Toast
   const [modal, setModal] = useState<ModalState>({ type: 'none' });
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [confirmDiscardPreview, setConfirmDiscardPreview] = useState(false);
   const [missingLinkPath, setMissingLinkPath] = useState<string | null>(null);
   const [pendingReconnectLink, setPendingReconnectLink] = useState<
@@ -1728,74 +1737,306 @@ export default function App() {
         return;
       }
 
-      if (inInput || modal.type !== 'none' || editingCell) return;
+      if ((e.metaKey || e.ctrlKey) && (e.key === '/' || e.code === 'Slash') && !e.altKey) {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      if (inInput || modal.type !== 'none' || shortcutsOpen || editingCell) return;
       if (!activeSheet) return;
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      const mod = e.metaKey || e.ctrlKey;
+      const keyLower = e.key.toLowerCase();
+
+      if (mod && keyLower === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+      if (mod && keyLower === 'y') {
         e.preventDefault();
         handleRedo();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+      if (mod && keyLower === 'b' && !e.shiftKey) {
         e.preventDefault();
         handleToggleStyle('bold');
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+      if (mod && keyLower === 'i' && !e.shiftKey) {
         e.preventDefault();
         handleToggleStyle('italic');
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'u') {
+      if (mod && keyLower === 'u' && !e.shiftKey) {
         e.preventDefault();
         handleToggleStyle('underline');
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+      if (mod && keyLower === 'c' && !e.shiftKey) {
         e.preventDefault();
         void copySelectionToClipboard(false);
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x') {
+      if (mod && keyLower === 'x' && !e.shiftKey) {
         e.preventDefault();
         void copySelectionToClipboard(true);
         return;
       }
 
+      // Smart Select All (Ctrl/Cmd + A): first press selects data region, second selects entire sheet
+      if (mod && keyLower === 'a' && !e.shiftKey) {
+        e.preventDefault();
+        const curNorm = normalizeRange(selection);
+        const fullSheet: NormalizedRange = {
+          minRow: 0,
+          maxRow: activeSheet.rowCount - 1,
+          minCol: 0,
+          maxCol: activeSheet.colCount - 1,
+        };
+        const region = findCurrentRegion(activeSheet, evaluated, selection.start.row, selection.start.col);
+        const sameAsCur =
+          region.minRow === curNorm.minRow &&
+          region.maxRow === curNorm.maxRow &&
+          region.minCol === curNorm.minCol &&
+          region.maxCol === curNorm.maxCol;
+        const targetRange = sameAsCur ? fullSheet : region;
+        setSelection({
+          start: { row: targetRange.minRow, col: targetRange.minCol },
+          end: { row: targetRange.maxRow, col: targetRange.maxCol },
+        });
+        return;
+      }
+
+      // Select entire column(s) with Ctrl + Space (avoid Cmd+Space on macOS)
+      if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'Space' || e.key === ' ')) {
+        e.preventDefault();
+        const n = normalizeRange(selection);
+        setSelection({
+          start: { row: 0, col: n.minCol },
+          end: { row: activeSheet.rowCount - 1, col: n.maxCol },
+        });
+        return;
+      }
+
+      // Select entire row(s) with Shift + Space
+      if (e.shiftKey && !mod && !e.altKey && (e.code === 'Space' || e.key === ' ')) {
+        e.preventDefault();
+        const n = normalizeRange(selection);
+        setSelection({
+          start: { row: n.minRow, col: 0 },
+          end: { row: n.maxRow, col: activeSheet.colCount - 1 },
+        });
+        return;
+      }
+
+      // Fill Down (Ctrl/Cmd + D)
+      if (mod && keyLower === 'd' && !e.shiftKey) {
+        e.preventDefault();
+        const selNorm = normalizeRange(selection);
+        if (selNorm.maxRow > selNorm.minRow) {
+          handleFillRange(
+            {
+              minRow: selNorm.minRow,
+              maxRow: selNorm.minRow,
+              minCol: selNorm.minCol,
+              maxCol: selNorm.maxCol,
+            },
+            selNorm,
+          );
+          showToast('Filled down');
+        } else if (selNorm.minRow > 0) {
+          handleFillRange(
+            {
+              minRow: selNorm.minRow - 1,
+              maxRow: selNorm.minRow - 1,
+              minCol: selNorm.minCol,
+              maxCol: selNorm.maxCol,
+            },
+            {
+              minRow: selNorm.minRow - 1,
+              maxRow: selNorm.minRow,
+              minCol: selNorm.minCol,
+              maxCol: selNorm.maxCol,
+            },
+          );
+          setSelection({
+            start: { row: selNorm.minRow, col: selNorm.minCol },
+            end: { row: selNorm.minRow, col: selNorm.maxCol },
+          });
+          showToast('Filled down');
+        }
+        return;
+      }
+
+      // Fill Right (Ctrl/Cmd + R)
+      if (mod && keyLower === 'r' && !e.shiftKey) {
+        e.preventDefault();
+        const selNorm = normalizeRange(selection);
+        if (selNorm.maxCol > selNorm.minCol) {
+          handleFillRange(
+            {
+              minRow: selNorm.minRow,
+              maxRow: selNorm.maxRow,
+              minCol: selNorm.minCol,
+              maxCol: selNorm.minCol,
+            },
+            selNorm,
+          );
+          showToast('Filled right');
+        } else if (selNorm.minCol > 0) {
+          handleFillRange(
+            {
+              minRow: selNorm.minRow,
+              maxRow: selNorm.maxRow,
+              minCol: selNorm.minCol - 1,
+              maxCol: selNorm.minCol - 1,
+            },
+            {
+              minRow: selNorm.minRow,
+              maxRow: selNorm.maxRow,
+              minCol: selNorm.minCol - 1,
+              maxCol: selNorm.minCol,
+            },
+          );
+          setSelection({
+            start: { row: selNorm.minRow, col: selNorm.minCol },
+            end: { row: selNorm.maxRow, col: selNorm.minCol },
+          });
+          showToast('Filled right');
+        }
+        return;
+      }
+
+      // Insert current date (Ctrl/Cmd + ;) or current time (Ctrl/Cmd + Shift + ;)
+      if (mod && !e.altKey && (e.code === 'Semicolon' || e.key === ';' || e.key === ':')) {
+        e.preventDefault();
+        const now = new Date();
+        const value = e.shiftKey
+          ? `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+          : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const k = cellKey(selection.start.row, selection.start.col);
+        updateActiveSheet((sheet) => ({
+          ...sheet,
+          cells: {
+            ...sheet.cells,
+            [k]: { ...(sheet.cells[k] || {}), raw: value },
+          },
+        }));
+        return;
+      }
+
+      // Quick number format shortcuts (Ctrl/Cmd + Shift + 1 / 4 / 5)
+      if (mod && e.shiftKey && !e.altKey) {
+        if (e.code === 'Digit1') {
+          e.preventDefault();
+          handleSetNumFormat('number');
+          return;
+        }
+        if (e.code === 'Digit4') {
+          e.preventDefault();
+          handleSetNumFormat('currency');
+          return;
+        }
+        if (e.code === 'Digit5') {
+          e.preventDefault();
+          handleSetNumFormat('percent');
+          return;
+        }
+      }
+
+      // Switch tabs with Ctrl/Cmd + PageDown / PageUp
+      if (mod && (e.key === 'PageDown' || e.key === 'PageUp')) {
+        if (doc && doc.workbook.sheets.length > 1) {
+          e.preventDefault();
+          const sheets = doc.workbook.sheets;
+          const idx = sheets.findIndex((s) => s.id === doc.workbook.activeSheetId);
+          const nextIdx =
+            e.key === 'PageDown'
+              ? Math.min(sheets.length - 1, idx + 1)
+              : Math.max(0, idx - 1);
+          if (nextIdx !== idx) {
+            updateWorkbook((wb) => ({ ...wb, activeSheetId: sheets[nextIdx].id }), false);
+            setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+          }
+        }
+        return;
+      }
+
       const { row, col } = selection.start;
-      if (e.key === 'ArrowDown') {
+      const moveSelection = (nr: number, nc: number, extend: boolean) => {
+        const clampedR = Math.max(0, Math.min(activeSheet.rowCount - 1, nr));
+        const clampedC = Math.max(0, Math.min(activeSheet.colCount - 1, nc));
+        setSelection({
+          start: extend ? selection.start : { row: clampedR, col: clampedC },
+          end: { row: clampedR, col: clampedC },
+        });
+      };
+
+      const arrowDir: Record<string, [-1 | 0 | 1, -1 | 0 | 1]> = {
+        ArrowDown: [1, 0],
+        ArrowUp: [-1, 0],
+        ArrowRight: [0, 1],
+        ArrowLeft: [0, -1],
+      };
+
+      if (e.key in arrowDir && !e.altKey) {
         e.preventDefault();
-        const nr = Math.min(activeSheet.rowCount - 1, (e.shiftKey ? selection.end.row : row) + 1);
-        const nc = e.shiftKey ? selection.end.col : col;
-        setSelection({ start: e.shiftKey ? selection.start : { row: nr, col: nc }, end: { row: nr, col: nc } });
-      } else if (e.key === 'ArrowUp') {
+        const [dRow, dCol] = arrowDir[e.key];
+        const origin = e.shiftKey ? selection.end : selection.start;
+        if (mod) {
+          const target = findDataEdge(activeSheet, evaluated, origin.row, origin.col, dRow, dCol);
+          moveSelection(target.row, target.col, e.shiftKey);
+        } else {
+          moveSelection(origin.row + dRow, origin.col + dCol, e.shiftKey);
+        }
+      } else if (e.key === 'Tab') {
         e.preventDefault();
-        const nr = Math.max(0, (e.shiftKey ? selection.end.row : row) - 1);
-        const nc = e.shiftKey ? selection.end.col : col;
-        setSelection({ start: e.shiftKey ? selection.start : { row: nr, col: nc }, end: { row: nr, col: nc } });
-      } else if (e.key === 'ArrowRight' || (e.key === 'Tab' && !e.shiftKey)) {
+        moveSelection(row, col + (e.shiftKey ? -1 : 1), false);
+      } else if (e.key === 'Home') {
         e.preventDefault();
-        const nr = e.shiftKey ? selection.end.row : row;
-        const nc = Math.min(activeSheet.colCount - 1, (e.shiftKey ? selection.end.col : col) + 1);
-        setSelection({ start: e.shiftKey ? selection.start : { row: nr, col: nc }, end: { row: nr, col: nc } });
-      } else if (e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey)) {
+        if (mod) {
+          moveSelection(0, 0, e.shiftKey);
+        } else {
+          moveSelection(e.shiftKey ? selection.end.row : row, 0, e.shiftKey);
+        }
+      } else if (e.key === 'End') {
         e.preventDefault();
-        const nr = row;
-        const nc = Math.max(0, col - 1);
-        setSelection({ start: { row: nr, col: nc }, end: { row: nr, col: nc } });
+        if (mod) {
+          const bounds = getPopulatedBounds(activeSheet, evaluated);
+          moveSelection(bounds.maxRow, bounds.maxCol, e.shiftKey);
+        } else {
+          const targetRow = e.shiftKey ? selection.end.row : row;
+          let lastCol = -1;
+          for (let c = activeSheet.colCount - 1; c >= 0; c--) {
+            if (isCellPopulated(activeSheet, evaluated, targetRow, c)) {
+              lastCol = c;
+              break;
+            }
+          }
+          moveSelection(
+            targetRow,
+            lastCol >= 0 ? lastCol : activeSheet.colCount - 1,
+            e.shiftKey,
+          );
+        }
+      } else if (e.key === 'PageDown') {
+        e.preventDefault();
+        const origin = e.shiftKey ? selection.end : selection.start;
+        moveSelection(origin.row + 15, origin.col, e.shiftKey);
+      } else if (e.key === 'PageUp') {
+        e.preventDefault();
+        const origin = e.shiftKey ? selection.end : selection.start;
+        moveSelection(origin.row - 15, origin.col, e.shiftKey);
       } else if (e.key === 'Enter' || e.key === 'F2') {
         e.preventDefault();
         startEdit(selection.start);
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         clearSelectedCells();
-      } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      } else if (e.key.length === 1 && !mod && !e.altKey) {
         e.preventDefault();
         startEdit(selection.start, e.key);
       }
@@ -2188,6 +2429,16 @@ export default function App() {
               <span className="hidden sm:inline">Save</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
+            title="Keyboard shortcuts (Ctrl+/)"
+            aria-label="Keyboard shortcuts"
+          >
+            <Keyboard className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Shortcuts</span>
+          </button>
           <PWAInstallButton />
         </div>
       </header>
@@ -3079,6 +3330,12 @@ export default function App() {
         onClose={() => setShareModalOpen(false)}
         onToast={showToast}
         onOpenExportCsv={() => setModal({ type: 'export-csv' })}
+      />
+
+      {/* Keyboard Shortcuts Modal */}
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
 
       {/* Offline Banner */}
