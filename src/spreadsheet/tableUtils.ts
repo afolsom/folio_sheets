@@ -321,6 +321,46 @@ export function suggestTableName(workbook: WorkbookData): string {
   return `Table${i}`;
 }
 
+/**
+ * Turns a free-form label (e.g. a SQLite table or tab name like "Monthly Orders" or "Q1")
+ * into a valid, workbook-unique structured table identifier.
+ */
+export function suggestTableNameFromLabel(
+  rawLabel: string,
+  workbook?: WorkbookData,
+  excludeSheetId?: string,
+): string {
+  let base = rawLabel
+    .trim()
+    .replace(/\s+/g, '_')
+    .replace(/[^A-Za-z0-9_.]/g, '')
+    .replace(/^[0-9.]+/, '');
+
+  if (!base || !/^[A-Za-z_]/.test(base)) {
+    base = base ? `_${base}` : 'QueryTable';
+  }
+  const upper = base.toUpperCase();
+  if (upper === 'TRUE' || upper === 'FALSE' || looksLikeCellRef(base)) {
+    base = `${base}_Table`;
+  }
+  base = base.slice(0, 56);
+
+  const used = new Set<string>();
+  if (workbook) {
+    for (const s of workbook.sheets) {
+      if (excludeSheetId && s.id === excludeSheetId) continue;
+      for (const t of s.tables ?? []) {
+        used.add(t.name.toLowerCase());
+      }
+    }
+  }
+
+  if (!used.has(base.toLowerCase())) return base;
+  let i = 2;
+  while (used.has(`${base}_${i}`.toLowerCase())) i++;
+  return `${base}_${i}`;
+}
+
 export function getTableDataBounds(table: SheetTable): {
   minRow: number;
   maxRow: number;

@@ -51,6 +51,7 @@ interface SqliteExplorerModalProps {
     tabName: string,
     mode: 'new-sheet' | 'replace-sheet',
     query: string,
+    options?: { createAsTable: boolean; tableName: string },
   ) => void;
 }
 
@@ -148,6 +149,8 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const [result, setResult] = useState<SqliteQueryResult | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
   const [tabName, setTabName] = useState('SQL Query');
+  const [createAsTable, setCreateAsTable] = useState(true);
+  const [queryTableName, setQueryTableName] = useState('');
   const [insertMode, setInsertMode] = useState<'new-sheet' | 'replace-sheet'>('new-sheet');
   const [lastExecutedSql, setLastExecutedSql] = useState('');
 
@@ -185,6 +188,8 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     setRowNulls({});
     setShowNewDbForm(false);
     setNewDbError(null);
+    setCreateAsTable(true);
+    setQueryTableName('');
 
     if (session) {
       const initialTables = session.listTables();
@@ -1046,9 +1051,32 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                         value={tabName}
                         onChange={(e) => setTabName(e.target.value)}
                         placeholder="Tab name"
-                        className="h-8 w-40 rounded-lg border border-slate-300 bg-white px-2.5 text-base sm:text-xs font-medium text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                        className="h-8 w-36 rounded-lg border border-slate-300 bg-white px-2.5 text-base sm:text-xs font-medium text-slate-900 focus:border-[#0D6E52] focus:outline-none"
                         aria-label="Destination tab name"
                       />
+                      <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={createAsTable}
+                          onChange={(e) => setCreateAsTable(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
+                        />
+                        <span>As table</span>
+                      </label>
+                      {createAsTable && (
+                        <input
+                          value={queryTableName}
+                          onChange={(e) => setQueryTableName(e.target.value)}
+                          placeholder={
+                            (tabName.trim() || 'QueryTable')
+                              .replace(/\s+/g, '_')
+                              .replace(/[^A-Za-z0-9_.]/g, '') || 'QueryTable'
+                          }
+                          className="h-8 w-36 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                          aria-label="Table name"
+                          title="Name for the created table (used in formulas like TableName[Field])"
+                        />
+                      )}
                       <div className="flex items-center rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-medium">
                         <button
                           type="button"
@@ -1086,12 +1114,16 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                           tabName.trim() || 'SQL Query',
                           insertMode,
                           lastExecutedSql || sql.trim(),
+                          {
+                            createAsTable,
+                            tableName: queryTableName.trim() || tabName.trim() || 'SQL_Query',
+                          },
                         );
                         onClose();
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
                     >
-                      Insert into spreadsheet
+                      {createAsTable ? 'Insert as table' : 'Insert into spreadsheet'}
                     </button>
                   </div>
                 </>

@@ -125,6 +125,7 @@ import {
   shiftTablesOnDeleteRow,
   shiftTablesOnInsertCol,
   shiftTablesOnInsertRow,
+  suggestTableNameFromLabel,
 } from './spreadsheet/tableUtils';
 import {
   computeDefaultChartLayout,
@@ -1635,7 +1636,15 @@ export default function App() {
               updates.bandedRows !== undefined ? updates.bandedRows : existing.bandedRows,
             showTotalsRow: wantTotals,
             style: updates.style !== undefined ? updates.style : existing.style,
+            ...(existing.sqlSource
+              ? { sqlSource: { ...existing.sqlSource, tableId: existing.id, tableName: nextName } }
+              : {}),
           };
+
+          const nextSheetSqlSource =
+            s.sqlSource && s.sqlSource.tableId === existing.id
+              ? { ...s.sqlSource, tableName: nextName }
+              : s.sqlSource;
 
           // Seed default totals formulas when enabling totals row
           if (wantTotals && !wasTotals) {
@@ -1670,6 +1679,7 @@ export default function App() {
             rowCount: nextRowCount,
             colCount: nextColCount,
             cells,
+            ...(nextSheetSqlSource ? { sqlSource: nextSheetSqlSource } : {}),
             tables: (s.tables ?? []).map((t) => (t.id === tableId ? updatedTable : t)),
           };
         });
@@ -1695,7 +1705,15 @@ export default function App() {
         sheets: wb.sheets.map((s) => {
           if (s.id !== sheetId) return s;
           const next = (s.tables ?? []).filter((t) => t.id !== tableId);
-          return { ...s, tables: next.length > 0 ? next : undefined };
+          const nextSqlSource =
+            s.sqlSource && s.sqlSource.tableId === tableId
+              ? { ...s.sqlSource, tableId: undefined, tableName: undefined }
+              : s.sqlSource;
+          return {
+            ...s,
+            tables: next.length > 0 ? next : undefined,
+            ...(nextSqlSource ? { sqlSource: nextSqlSource } : {}),
+          };
         }),
       }));
       showToast(`Converted "${existing.name}" back to a normal range`);
@@ -2117,14 +2135,173 @@ export default function App() {
         showToast('Query returned no columns to display.', 'err');
         return;
       }
+      const refreshedAt = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
       const nextSource: SheetSqlSource = {
         ...source,
-        lastRefreshedAt: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
+        lastRefreshedAt: refreshedAt,
       };
-      const rebuilt = buildSheetFromQueryResult(result, 'SQL Query', nextSource);
+
+      const targetSheet = docRef.current?.workbook.sheets.find((s) => s.id === targetSheetId);
+      const linkedTable = targetSheet?.tables?.find(
+        (t) =>
+          (source.tableId && t.id === source.tableId) ||
+          (!source.tableId && source.tableName && t.name.toLowerCase() === source.tableName.toLowerCase()),
+      );
+
+      if (targetSheet && linkedTable) {
+        const oldRange = linkedTable.range;
+        const newMinRow = oldRange.minRow;
+        const newMinCol = oldRange.minCol;
+        const newMaxCol = newMinCol + result.columns.length - 1;
+        const hasTotals = Boolean(linkedTable.showTotalsRow);
+        const dataRowCount = result.rows.length;
+        // Keep at least 1 data row slot inside the table so structure stays valid even for empty results
+        const newDataMaxRow = newMinRow + Math.max(1, dataRowCount);
+        const newMaxRow = hasTotals ? newDataMaxRow + 1 : newDataMaxRow;
+        const newRange: NormalizedRange = {
+          minRow: newMinRow,
+          maxRow: newMaxRow,
+          minCol: newMinCol,
+          maxCol: newMaxCol,
+        };
+        const updatedTableSource: SheetSqlSource = {
+          ...nextSource,
+          tableId: linkedTable.id,
+          tableName: linkedTable.name,
+        };
+
+        updateWorkbook((wb) => ({
+          ...wb,
+          sheets: wb.sheets.map((s) => {
+            if (s.id !== targetSheetId) return s;
+            const cells = { ...s.cells };
+            // Clear stale cells from the previous table footprint (headers, data, and old totals row)
+            for (let r = oldRange.minRow; r <= oldRange.maxRow; r++) {
+              for (let c = oldRange.minCol; c <= oldRange.maxCol; c++) {
+                delete cells[cellKey(r, c)];
+              }
+            }
+
+            // Write fresh header row (no hardcoded bg/color so table theme applies seamlessly)
+            result.columns.forEach((col, offset) => {
+              cells[cellKey(newMinRow, newMinCol + offset)] = { raw: col };
+            });
+
+            // Write fresh data rows
+            result.rows.forEach((rowVals, rOffset) => {
+              const targetR = newMinRow + 1 + rOffset;
+              rowVals.forEach((val, cOffset) => {
+                if (val !== '') {
+                  cells[cellKey(targetR, newMinCol + cOffset)] = { raw: val };
+                }
+              });
+            });
+
+            // Ensure sheet dimensions comfortably fit new rows & columns
+            const nextRowCount = Math.max(s.rowCount, newMaxRow + 10);
+            const nextColCount = Math.max(s.colCount, newMaxCol + 5);
+
+            // Auto-size columns for the refreshed table (preserving wider custom widths)
+            const nextColWidths = { ...s.colWidths };
+            result.columns.forEach((col, offset) => {
+              const cIdx = newMinCol + offset;
+              let maxLen = col.length;
+              const sampleLimit = Math.min(result.rows.length, 40);
+              for (let r = 0; r < sampleLimit; r++) {
+                maxLen = Math.max(maxLen, (result.rows[r][offset] || '').length);
+              }
+              const ideal = Math.min(260, Math.max(100, Math.round(maxLen * 8 + 24)));
+              nextColWidths[cIdx] = Math.max(nextColWidths[cIdx] ?? 0, ideal);
+            });
+
+            const updatedTable: SheetTable = {
+              ...linkedTable,
+              range: newRange,
+              hasHeaders: true,
+              sqlSource: updatedTableSource,
+            };
+
+            // Refresh default totals formulas when the table has a Totals row enabled
+            if (hasTotals) {
+              const tempSheet: SheetData = {
+                ...s,
+                cells,
+                rowCount: nextRowCount,
+                colCount: nextColCount,
+              };
+              const fields = getTableColumnFields(updatedTable, tempSheet);
+              fields.forEach((field, offset) => {
+                const formula = buildDefaultTotalFormula(
+                  updatedTable,
+                  tempSheet,
+                  field.col,
+                  offset,
+                  field.name,
+                  {},
+                );
+                if (formula) cells[cellKey(newMaxRow, field.col)] = { raw: formula };
+              });
+            }
+
+            // Keep autoFilter aligned if it matched the old table range
+            let nextAutoFilter = s.autoFilter;
+            if (nextAutoFilter) {
+              const afR = nextAutoFilter.range;
+              const matchesOldTable =
+                afR.minRow === oldRange.minRow &&
+                afR.minCol === oldRange.minCol &&
+                afR.maxCol === oldRange.maxCol;
+              if (matchesOldTable) {
+                const keptCols: Record<number, string[]> = {};
+                for (const [cStr, vals] of Object.entries(nextAutoFilter.columns)) {
+                  const colNum = Number(cStr);
+                  if (colNum >= newMinCol && colNum <= newMaxCol) {
+                    keptCols[colNum] = vals;
+                  }
+                }
+                nextAutoFilter = {
+                  range: {
+                    minRow: newMinRow,
+                    maxRow: hasTotals ? Math.max(newMinRow, newMaxRow - 1) : newMaxRow,
+                    minCol: newMinCol,
+                    maxCol: newMaxCol,
+                  },
+                  columns: keptCols,
+                };
+              }
+            }
+
+            const syncSheetSqlSource =
+              !s.sqlSource ||
+              s.sqlSource.tableId === linkedTable.id ||
+              (s.sqlSource.query === source.query && s.sqlSource.fileName === source.fileName);
+
+            return {
+              ...s,
+              rowCount: nextRowCount,
+              colCount: nextColCount,
+              cells,
+              colWidths: nextColWidths,
+              autoFilter: nextAutoFilter,
+              sqlSource: syncSheetSqlSource ? updatedTableSource : s.sqlSource,
+              tables: (s.tables ?? []).map((t) =>
+                t.id === linkedTable.id ? updatedTable : t,
+              ),
+            };
+          }),
+        }));
+
+        showToast(
+          `Refreshed table "${linkedTable.name}" (${result.rowCount.toLocaleString()} rows × ${result.columns.length} cols)`,
+        );
+        return;
+      }
+
+      // Legacy non-table SQL sheet fallback
+      const rebuilt = buildSheetFromQueryResult(result, 'SQL Query', nextSource, undefined, false);
       updateWorkbook((wb) => ({
         ...wb,
         sheets: wb.sheets.map((s) =>
@@ -2137,21 +2314,34 @@ export default function App() {
     [updateWorkbook, showToast],
   );
 
-  const handleRefreshSqlSheet = useCallback(async () => {
-    if (!activeSheet?.sqlSource || sqlRefreshing) return;
-    const source = activeSheet.sqlSource;
+  const handleRefreshSqlSheet = useCallback(async (explicitTableId?: string) => {
+    if (!activeSheet || sqlRefreshing) return;
+    const activeTbl = explicitTableId
+      ? activeSheet.tables?.find((t) => t.id === explicitTableId)
+      : activeTable?.sqlSource
+        ? activeTable
+        : undefined;
+    const source = activeTbl?.sqlSource ?? activeSheet.sqlSource;
+    if (!source) return;
+    const effectiveSource: SheetSqlSource = activeTbl
+      ? { ...source, tableId: activeTbl.id, tableName: activeTbl.name }
+      : source;
     const targetSheetId = activeSheet.id;
 
-    if (source.sourcePath) {
+    if (effectiveSource.sourcePath) {
       setSqlRefreshing(true);
       let tempSession: SqliteSession | null = null;
       try {
-        const bytes = await readWorkspaceFileBinary(backend, localRoot, source.sourcePath);
-        tempSession = await SqliteSession.open(bytes, source.fileName, source.sourcePath);
-        applySqlRefreshFromSession(tempSession, targetSheetId, source);
+        const bytes = await readWorkspaceFileBinary(backend, localRoot, effectiveSource.sourcePath);
+        tempSession = await SqliteSession.open(
+          bytes,
+          effectiveSource.fileName,
+          effectiveSource.sourcePath,
+        );
+        applySqlRefreshFromSession(tempSession, targetSheetId, effectiveSource);
       } catch (err) {
         showToast(
-          err instanceof Error ? err.message : `Could not refresh from ${source.fileName}`,
+          err instanceof Error ? err.message : `Could not refresh from ${effectiveSource.fileName}`,
           'err',
         );
       } finally {
@@ -2162,10 +2352,10 @@ export default function App() {
     }
 
     const activeSession = sqliteSessionRef.current;
-    if (activeSession && activeSession.fileName === source.fileName) {
+    if (activeSession && activeSession.fileName === effectiveSource.fileName) {
       setSqlRefreshing(true);
       try {
-        applySqlRefreshFromSession(activeSession, targetSheetId, source);
+        applySqlRefreshFromSession(activeSession, targetSheetId, effectiveSource);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Could not re-run SQL query', 'err');
       } finally {
@@ -2174,10 +2364,10 @@ export default function App() {
       return;
     }
 
-    pendingSqlRefreshRef.current = { sheetId: targetSheetId, source };
-    showToast(`Select ${source.fileName} to refresh this tab`);
+    pendingSqlRefreshRef.current = { sheetId: targetSheetId, source: effectiveSource };
+    showToast(`Select ${effectiveSource.fileName} to refresh this table`);
     sqlRefreshInputRef.current?.click();
-  }, [activeSheet, sqlRefreshing, backend, localRoot, applySqlRefreshFromSession, showToast]);
+  }, [activeSheet, activeTable, sqlRefreshing, backend, localRoot, applySqlRefreshFromSession, showToast]);
 
   const handleSqlRefreshFilePicked = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -3915,13 +4105,13 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {doc && activeSheet?.sqlSource && (
+          {doc && (activeTable?.sqlSource || activeSheet?.sqlSource) && (
             <button
               type="button"
-              onClick={() => void handleRefreshSqlSheet()}
+              onClick={() => void handleRefreshSqlSheet(activeTable?.sqlSource ? activeTable.id : undefined)}
               disabled={sqlRefreshing}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#0D6E52]/30 bg-[#ECFDF5] px-2.5 py-1.5 text-xs font-medium text-[#065F46] hover:border-[#0D6E52]/60 hover:bg-[#D1FAE5] disabled:opacity-60 whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
-              title={`Re-run SQL query on ${activeSheet.sqlSource.fileName} (Last refreshed ${activeSheet.sqlSource.lastRefreshedAt})\n${activeSheet.sqlSource.query}`}
+              title={`Re-run SQL query on ${(activeTable?.sqlSource ?? activeSheet?.sqlSource)?.fileName} (Last refreshed ${(activeTable?.sqlSource ?? activeSheet?.sqlSource)?.lastRefreshedAt})\n${(activeTable?.sqlSource ?? activeSheet?.sqlSource)?.query}`}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${sqlRefreshing ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">{sqlRefreshing ? 'Refreshing…' : 'Refresh SQL'}</span>
@@ -4593,6 +4783,18 @@ export default function App() {
                           />
                         ))}
                       </div>
+                      {activeTable.sqlSource && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRefreshSqlSheet(activeTable.id)}
+                          disabled={sqlRefreshing}
+                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium text-[#065F46] bg-[#ECFDF5] hover:bg-[#D1FAE5] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                          title={`Refresh table from ${activeTable.sqlSource.fileName} (last refreshed ${activeTable.sqlSource.lastRefreshedAt})`}
+                        >
+                          <RefreshCw className={`h-3 w-3 ${sqlRefreshing ? 'animate-spin' : ''}`} />
+                          {sqlRefreshing ? 'Refreshing…' : 'Refresh'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleAddTableRow(activeTable.id)}
@@ -5209,7 +5411,14 @@ export default function App() {
             onDownloadDb={handleDownloadSqliteDb}
             onDatabaseChanged={handlePersistSqliteChanges}
             onDisconnect={handleDisconnectSqlite}
-            onInsertResult={(result, tabName, mode, query) => {
+            onInsertResult={(result, tabName, mode, query, options) => {
+              const createAsTable = options?.createAsTable ?? true;
+              const rawTableLabel = options?.tableName?.trim() || tabName;
+              const excludeSheetId = mode === 'replace-sheet' ? activeSheet?.id : undefined;
+              const resolvedTableName = createAsTable
+                ? suggestTableNameFromLabel(rawTableLabel, doc?.workbook, excludeSheetId)
+                : undefined;
+
               const sqlSource: SheetSqlSource | undefined = sqliteSession
                 ? {
                     query,
@@ -5221,7 +5430,13 @@ export default function App() {
                     }),
                   }
                 : undefined;
-              const built = buildSheetFromQueryResult(result, tabName, sqlSource);
+              const built = buildSheetFromQueryResult(
+                result,
+                tabName,
+                sqlSource,
+                resolvedTableName,
+                createAsTable,
+              );
 
               if (!doc) {
                 void (async () => {
@@ -5244,7 +5459,11 @@ export default function App() {
                     );
                     await refreshTree();
                     await openFile(targetPath);
-                    showToast(`Inserted ${result.rowCount} rows into “${tabName}”`);
+                    showToast(
+                      resolvedTableName
+                        ? `Created table “${resolvedTableName}” (${result.rowCount} rows)`
+                        : `Inserted ${result.rowCount} rows into “${tabName}”`,
+                    );
                   } catch (err) {
                     showToast(
                       err instanceof Error ? err.message : 'Failed to create workbook from query',
@@ -5262,11 +5481,19 @@ export default function App() {
                   activeSheetId: built.id,
                 }));
                 setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
-                showToast(`Added tab “${tabName}” (${result.rowCount} rows)`);
+                showToast(
+                  resolvedTableName
+                    ? `Created table “${resolvedTableName}” on tab “${tabName}” (${result.rowCount} rows)`
+                    : `Added tab “${tabName}” (${result.rowCount} rows)`,
+                );
               } else {
                 updateActiveSheet((cur) => ({ ...built, id: cur.id, name: cur.name }));
                 setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
-                showToast(`Inserted ${result.rowCount} rows into “${activeSheet?.name || tabName}”`);
+                showToast(
+                  resolvedTableName
+                    ? `Created table “${resolvedTableName}” on “${activeSheet?.name || tabName}” (${result.rowCount} rows)`
+                    : `Inserted ${result.rowCount} rows into “${activeSheet?.name || tabName}”`,
+                );
               }
             }}
           />
@@ -5389,23 +5616,27 @@ function buildSheetFromQueryResult(
   result: SqliteQueryResult,
   tabName: string,
   sqlSource?: SheetSqlSource,
+  tableName?: string,
+  createAsTable = true,
 ): SheetData {
   const allRows = [result.columns, ...result.rows];
   const built = rowsToSheet(allRows, tabName);
 
-  // Style header row cleanly and auto-size columns from content
+  // Auto-size columns from content
   const colWidths: Record<number, number> = {};
   result.columns.forEach((col, c) => {
     const key = cellKey(0, c);
-    built.cells[key] = {
-      raw: col,
-      style: {
-        bold: true,
-        bg: '#ECFDF5',
-        color: '#065F46',
-        borders: { bottom: '#0D6E52' },
-      },
-    };
+    built.cells[key] = createAsTable
+      ? { raw: col }
+      : {
+          raw: col,
+          style: {
+            bold: true,
+            bg: '#ECFDF5',
+            color: '#065F46',
+            borders: { bottom: '#0D6E52' },
+          },
+        };
     let maxLen = col.length;
     const sampleLimit = Math.min(result.rows.length, 40);
     for (let r = 0; r < sampleLimit; r++) {
@@ -5415,9 +5646,37 @@ function buildSheetFromQueryResult(
   });
   built.colWidths = colWidths;
   built.frozenRows = 1;
-  if (sqlSource) {
+
+  if (createAsTable && result.columns.length > 0) {
+    const tblId = createTableId();
+    const effectiveName = tableName || suggestTableNameFromLabel(tabName);
+    const linkedSource: SheetSqlSource | undefined = sqlSource
+      ? { ...sqlSource, tableId: tblId, tableName: effectiveName }
+      : undefined;
+    const tableRange: NormalizedRange = {
+      minRow: 0,
+      maxRow: Math.max(1, result.rows.length),
+      minCol: 0,
+      maxCol: result.columns.length - 1,
+    };
+    const table: SheetTable = {
+      id: tblId,
+      name: effectiveName,
+      range: tableRange,
+      hasHeaders: true,
+      bandedRows: true,
+      showTotalsRow: false,
+      style: 'emerald',
+      ...(linkedSource ? { sqlSource: linkedSource } : {}),
+    };
+    built.tables = [table];
+    if (linkedSource) {
+      built.sqlSource = linkedSource;
+    }
+  } else if (sqlSource) {
     built.sqlSource = sqlSource;
   }
+
   return built;
 }
 

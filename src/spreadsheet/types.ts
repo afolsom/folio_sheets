@@ -43,6 +43,10 @@ export interface SheetSqlSource {
   fileName: string;
   sourcePath: string | null;
   lastRefreshedAt: string;
+  /** Optional linked structured table ID on the owning sheet */
+  tableId?: string;
+  /** Optional linked structured table name (fallback if ID is missing) */
+  tableName?: string;
 }
 
 export interface SheetAutoFilter {
@@ -98,6 +102,8 @@ export interface SheetTable {
   bandedRows?: boolean;
   /** Color theme for header, borders, and banding (default 'emerald') */
   style?: TableStyleId;
+  /** Optional SQL query source powering this table so Refresh updates it in place */
+  sqlSource?: SheetSqlSource;
 }
 
 export interface SheetData {

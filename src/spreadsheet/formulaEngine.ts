@@ -3065,20 +3065,34 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
             : {}),
           ...(Array.isArray(s.tables) && s.tables.length > 0
             ? {
-                tables: s.tables.filter(
-                  (t) =>
-                    t &&
-                    typeof t.id === 'string' &&
-                    typeof t.name === 'string' &&
-                    t.name.trim().length > 0 &&
-                    t.range &&
-                    typeof t.range.minRow === 'number' &&
-                    typeof t.range.maxRow === 'number' &&
-                    typeof t.range.minCol === 'number' &&
-                    typeof t.range.maxCol === 'number' &&
-                    t.range.maxRow >= t.range.minRow &&
-                    t.range.maxCol >= t.range.minCol,
-                ),
+                tables: s.tables
+                  .filter(
+                    (t) =>
+                      t &&
+                      typeof t.id === 'string' &&
+                      typeof t.name === 'string' &&
+                      t.name.trim().length > 0 &&
+                      t.range &&
+                      typeof t.range.minRow === 'number' &&
+                      typeof t.range.maxRow === 'number' &&
+                      typeof t.range.minCol === 'number' &&
+                      typeof t.range.maxCol === 'number' &&
+                      t.range.maxRow >= t.range.minRow &&
+                      t.range.maxCol >= t.range.minCol,
+                  )
+                  .map((t) => {
+                    if (
+                      t.sqlSource &&
+                      typeof t.sqlSource.query === 'string' &&
+                      typeof t.sqlSource.fileName === 'string'
+                    ) {
+                      return t;
+                    }
+                    if (t.sqlSource === undefined) return t;
+                    const { sqlSource: _omit, ...rest } = t;
+                    void _omit;
+                    return rest;
+                  }),
               }
             : {}),
         })),
