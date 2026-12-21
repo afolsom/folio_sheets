@@ -366,6 +366,13 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
           >
             Reconnect folder
           </button>
+          <button
+            type="button"
+            onClick={onSwitchToBrowserWorkspace}
+            className="mt-1.5 w-full rounded-md py-1 text-[11px] font-medium text-[#065F46]/80 hover:text-[#065F46] hover:bg-emerald-100/70 cursor-pointer"
+          >
+            Use browser workspace
+          </button>
         </div>
       )}
 

@@ -149,6 +149,9 @@ export default function App() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [confirmDiscardPreview, setConfirmDiscardPreview] = useState(false);
   const [missingLinkPath, setMissingLinkPath] = useState<string | null>(null);
+  const [pendingReconnectLink, setPendingReconnectLink] = useState<
+    Extract<ParsedShareTarget, { kind: 'workspace' }> | null
+  >(null);
   const [toast, setToast] = useState<{ text: string; tone?: 'ok' | 'err' } | null>(null);
 
   // SQLite Explorer state
@@ -428,6 +431,7 @@ export default function App() {
       const found = findEntryByPath(entryList, target.path);
       if (found && found.type === 'file') {
         pendingLinkTargetRef.current = null;
+        setPendingReconnectLink(null);
         await openFile(found.path, useBackend, handle, {
           sheet: target.sheet,
           range: target.range,
@@ -438,17 +442,18 @@ export default function App() {
 
       if (hasPendingReconnect) {
         pendingLinkTargetRef.current = target;
+        setPendingReconnectLink(target);
         clearShareUrlFromAddressBar();
-        showToast(`Reconnect your local folder to open “${baseNameOf(target.path)}”`);
         return false;
       }
 
       pendingLinkTargetRef.current = null;
+      setPendingReconnectLink(null);
       setMissingLinkPath(target.path);
       clearShareUrlFromAddressBar();
       return false;
     },
-    [openFile, openSnapshotPreview, showToast],
+    [openFile, openSnapshotPreview],
   );
 
   const handleIncomingShareUrl = useCallback(
@@ -624,37 +629,47 @@ export default function App() {
 
         const savedHandle = await getSavedRootHandle();
         const lastOpened = await getLastOpenedPath();
+        let activePendingHandle: FileSystemDirectoryHandle | null = null;
 
         if (savedHandle) {
-          const perm = await queryDirPermission(savedHandle);
-          if (perm === 'granted' && active) {
-            setLocalRoot(savedHandle);
-            setBackend('local');
-            const list = await refreshTree('local', savedHandle);
-            if (initialTarget) {
-              const handled = await applyShareTarget(
-                initialTarget,
-                'local',
-                savedHandle,
-                list,
-                false,
-              );
-              if (handled) return;
-            }
-            if (lastOpened && lastOpened.backend === 'local') {
-              try {
-                await openFile(lastOpened.path, 'local', savedHandle);
-              } catch {
-                // Fall through to first spreadsheet
+          if (!supportsLocalFolderAccess()) {
+            // Clear stale handles on browsers that don't support local folder access
+            // (prevents endless reconnect prompts from blocking share links on mobile).
+            await clearSavedRootHandle();
+          } else {
+            const perm = await queryDirPermission(savedHandle);
+            if (perm === 'granted' && active) {
+              setLocalRoot(savedHandle);
+              setBackend('local');
+              const list = await refreshTree('local', savedHandle);
+              if (initialTarget) {
+                const handled = await applyShareTarget(
+                  initialTarget,
+                  'local',
+                  savedHandle,
+                  list,
+                  false,
+                );
+                if (handled) return;
               }
-            } else {
-              const first = findFirstSpreadsheet(list);
-              if (first) await openFile(first.path, 'local', savedHandle);
+              if (lastOpened && lastOpened.backend === 'local') {
+                try {
+                  await openFile(lastOpened.path, 'local', savedHandle);
+                } catch {
+                  // Fall through to first spreadsheet
+                }
+              } else {
+                const first = findFirstSpreadsheet(list);
+                if (first) await openFile(first.path, 'local', savedHandle);
+              }
+              return;
+            } else if (perm === 'denied') {
+              await clearSavedRootHandle();
+            } else if (active) {
+              // Permission is 'prompt' — keep pending handle so user can reconnect with one tap
+              activePendingHandle = savedHandle;
+              setPendingHandle(savedHandle);
             }
-            return;
-          } else if (active) {
-            // Browser requires a user click to re-grant permission after reopening the app
-            setPendingHandle(savedHandle);
           }
         }
 
@@ -662,13 +677,12 @@ export default function App() {
         if (!active) return;
         const list = await refreshTree('browser', null);
         if (initialTarget) {
-          const hasPending = Boolean(savedHandle);
           const handled = await applyShareTarget(
             initialTarget,
             'browser',
             null,
             list,
-            hasPending,
+            Boolean(activePendingHandle),
           );
           if (handled) return;
         }
@@ -735,34 +749,45 @@ export default function App() {
     if (!pendingHandle) return;
     const perm = await requestDirPermission(pendingHandle);
     if (perm === 'granted') {
-      setLocalRoot(pendingHandle);
+      const handle = pendingHandle;
+      setLocalRoot(handle);
       setPendingHandle(null);
       setBackend('local');
-      const list = await refreshTree('local', pendingHandle);
+      const list = await refreshTree('local', handle);
       const pendingTarget = pendingLinkTargetRef.current;
       if (pendingTarget) {
         pendingLinkTargetRef.current = null;
+        setPendingReconnectLink(null);
         const found = findEntryByPath(list, pendingTarget.path);
         if (found && found.type === 'file') {
-          await openFile(found.path, 'local', pendingHandle, {
+          await openFile(found.path, 'local', handle, {
             sheet: pendingTarget.sheet,
             range: pendingTarget.range,
           });
-          showToast(`Reconnected “${pendingHandle.name}” and opened ${found.name}`);
+          showToast(`Reconnected “${handle.name}” and opened ${found.name}`);
           return;
         }
         setMissingLinkPath(pendingTarget.path);
       }
       const last = await getLastOpenedPath();
       if (last && last.backend === 'local') {
-        await openFile(last.path, 'local', pendingHandle);
+        await openFile(last.path, 'local', handle);
       } else {
         const first = findFirstSpreadsheet(list);
-        if (first) await openFile(first.path, 'local', pendingHandle);
+        if (first) await openFile(first.path, 'local', handle);
       }
-      showToast(`Reconnected “${pendingHandle.name}”`);
+      showToast(`Reconnected “${handle.name}”`);
     } else {
-      showToast('Folder permission was declined', 'err');
+      // Clear stale/declined handle so mobile browsers stop looping reconnect prompts
+      const waitingLink = pendingLinkTargetRef.current;
+      await clearSavedRootHandle();
+      setPendingHandle(null);
+      pendingLinkTargetRef.current = null;
+      setPendingReconnectLink(null);
+      if (waitingLink) {
+        setMissingLinkPath(waitingLink.path);
+      }
+      showToast('Folder access unavailable — using Browser Workspace', 'err');
     }
   };
 
@@ -771,6 +796,7 @@ export default function App() {
     setLocalRoot(null);
     setPendingHandle(null);
     pendingLinkTargetRef.current = null;
+    setPendingReconnectLink(null);
     setBackend('browser');
     const list = await refreshTree('browser', null);
     const first = findFirstSpreadsheet(list);
@@ -2114,11 +2140,55 @@ export default function App() {
 
         {/* Spreadsheet Viewport */}
         <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-white">
+          {pendingHandle && pendingReconnectLink && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46] shrink-0">
+              <div className="min-w-0 flex-1">
+                <span>Reconnect </span>
+                <span className="font-semibold">“{pendingHandle.name}”</span>
+                <span> to open </span>
+                <span className="font-mono font-medium break-all">
+                  {baseNameOf(pendingReconnectLink.path)}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleReconnectFolder()}
+                  className="rounded-md bg-[#0D6E52] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0A5842] whitespace-nowrap cursor-pointer"
+                >
+                  Reconnect folder
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchToBrowserWorkspace()}
+                  className="rounded-md border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-medium text-[#065F46] hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                >
+                  Use browser workspace
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    pendingLinkTargetRef.current = null;
+                    setPendingReconnectLink(null);
+                  }}
+                  className="rounded-md p-1 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                  aria-label="Dismiss reconnect prompt"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {missingLinkPath && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 shrink-0">
               <div className="min-w-0 flex-1">
                 <span>Could not find linked file: </span>
                 <span className="font-mono font-medium break-all">{missingLinkPath}</span>
+                {!supportsLocalFolderAccess() && (
+                  <span className="text-amber-800/90">
+                    {' '}· Use a Snapshot link to share across devices.
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {supportsLocalFolderAccess() && (

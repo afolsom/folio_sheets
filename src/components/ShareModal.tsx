@@ -263,7 +263,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
             </div>
             <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
               {mode === 'workspace'
-                ? 'Links to this file path in your browser workspace or connected folder. Recipients need the same file in their workspace.'
+                ? 'Links to this file path in your browser workspace or connected folder. Use Snapshot link when sharing across devices (like desktop to Android).'
                 : 'Embeds a compressed copy inside the link so anyone can preview and save it with no server or shared folder.'}
             </p>
           </div>
