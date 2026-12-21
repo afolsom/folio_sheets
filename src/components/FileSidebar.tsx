@@ -98,10 +98,51 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true,
   );
+  const [desktopWidth, setDesktopWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return 256;
+    try {
+      const saved = Number(window.localStorage.getItem('foliosheets-sidebar-width'));
+      if (Number.isFinite(saved) && saved >= 180 && saved <= 480) return Math.round(saved);
+    } catch {
+      // Ignore storage errors
+    }
+    return 256;
+  });
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  const resizeStartRef = useRef<{ startX: number; startW: number } | null>(null);
+  const latestWidthRef = useRef(desktopWidth);
+  latestWidthRef.current = desktopWidth;
   const menuRef = useRef<HTMLDivElement>(null);
   const rootPickerRef = useRef<HTMLDivElement>(null);
   const localSupported = supportsLocalFolderAccess();
   const isAtRootLimit = savedRoots.length >= MAX_SAVED_ROOT_FOLDERS;
+
+  useEffect(() => {
+    if (!sidebarResizing) return;
+    const onMove = (e: PointerEvent) => {
+      const st = resizeStartRef.current;
+      if (!st) return;
+      const next = Math.max(180, Math.min(480, Math.round(st.startW + (e.clientX - st.startX))));
+      setDesktopWidth(next);
+    };
+    const onUp = () => {
+      setSidebarResizing(false);
+      resizeStartRef.current = null;
+      try {
+        window.localStorage.setItem('foliosheets-sidebar-width', String(latestWidthRef.current));
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [sidebarResizing]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -465,7 +506,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   };
 
   const sidebarContent = (
-    <aside className="flex h-full w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-50/90 select-none">
+    <aside className="flex h-full w-64 md:w-full shrink-0 flex-col border-r border-slate-200 bg-slate-50/90 select-none min-w-0">
       {/* Header: Root Folder Picker & Switcher */}
       <div
         ref={rootPickerRef}
@@ -763,8 +804,40 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
 
   if (isDesktop) {
     return (
-      <div className={`flex h-full transition-all ${open ? 'w-64' : 'w-0 overflow-hidden'}`}>
+      <div
+        className={`relative flex h-full shrink-0 ${
+          open ? '' : 'w-0 overflow-hidden'
+        } ${sidebarResizing ? 'select-none' : 'transition-[width] duration-150'}`}
+        style={open ? { width: desktopWidth } : undefined}
+      >
         {sidebarContent}
+        {open && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            aria-valuemin={180}
+            aria-valuemax={480}
+            aria-valuenow={desktopWidth}
+            title="Drag to resize sidebar · Double-click to reset"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              resizeStartRef.current = { startX: e.clientX, startW: desktopWidth };
+              setSidebarResizing(true);
+            }}
+            onDoubleClick={() => {
+              setDesktopWidth(256);
+              try {
+                window.localStorage.setItem('foliosheets-sidebar-width', '256');
+              } catch {
+                // Ignore storage errors
+              }
+            }}
+            className={`absolute -right-[3px] top-0 bottom-0 z-20 w-1.5 cursor-col-resize transition-colors ${
+              sidebarResizing ? 'bg-[#0D6E52]/55' : 'hover:bg-[#0D6E52]/30'
+            }`}
+          />
+        )}
       </div>
     );
   }

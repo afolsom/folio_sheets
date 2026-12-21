@@ -7,6 +7,7 @@ import {
   BarChart3,
   Bold,
   BookOpen,
+  Check,
   Database,
   Download,
   Eraser,
@@ -68,25 +69,300 @@ interface FormatToolbarProps {
   onExportCsv: () => void;
 }
 
-const TEXT_COLORS = [
-  { label: 'Default', value: '' },
-  { label: 'Slate', value: '#0F172A' },
-  { label: 'Muted', value: '#475569' },
-  { label: 'Emerald', value: '#065F46' },
-  { label: 'Blue', value: '#1D4ED8' },
-  { label: 'Amber', value: '#B45309' },
-  { label: 'Red', value: '#B91C1C' },
+// Shared 10-column × 7-row palette used identically for both Cell Fill and Text Color
+const COLOR_PALETTE: { label: string; value: string }[][] = [
+  // Row 0: Neutrals (white to black)
+  [
+    { label: 'White', value: '#FFFFFF' },
+    { label: 'Snow', value: '#F8FAFC' },
+    { label: 'Light gray', value: '#F1F5F9' },
+    { label: 'Silver', value: '#E2E8F0' },
+    { label: 'Cool gray', value: '#CBD5E1' },
+    { label: 'Gray', value: '#94A3B8' },
+    { label: 'Muted slate', value: '#64748B' },
+    { label: 'Slate', value: '#475569' },
+    { label: 'Charcoal', value: '#1E293B' },
+    { label: 'Black', value: '#000000' },
+  ],
+  // Row 1: Vivid primaries & accents
+  [
+    { label: 'Red', value: '#DC2626' },
+    { label: 'Orange', value: '#EA580C' },
+    { label: 'Amber', value: '#D97706' },
+    { label: 'Yellow', value: '#CA8A04' },
+    { label: 'Lime', value: '#65A30D' },
+    { label: 'Emerald', value: '#059669' },
+    { label: 'Teal', value: '#0D9488' },
+    { label: 'Blue', value: '#2563EB' },
+    { label: 'Indigo', value: '#4F46E5' },
+    { label: 'Purple', value: '#9333EA' },
+  ],
+  // Row 2: Ultra-light tints (great for cell fills)
+  [
+    { label: 'Rose tint', value: '#FEF2F2' },
+    { label: 'Orange tint', value: '#FFF7ED' },
+    { label: 'Amber tint', value: '#FFFBEB' },
+    { label: 'Cream', value: '#FEFCE8' },
+    { label: 'Lime tint', value: '#F7FEE7' },
+    { label: 'Mint tint', value: '#ECFDF5' },
+    { label: 'Teal tint', value: '#F0FDFA' },
+    { label: 'Sky tint', value: '#EFF6FF' },
+    { label: 'Indigo tint', value: '#EEF2FF' },
+    { label: 'Lavender tint', value: '#FAF5FF' },
+  ],
+  // Row 3: Soft pastel fills
+  [
+    { label: 'Soft red', value: '#FEE2E2' },
+    { label: 'Soft orange', value: '#FFEDD5' },
+    { label: 'Soft amber', value: '#FEF3C7' },
+    { label: 'Soft yellow', value: '#FEF9C3' },
+    { label: 'Soft lime', value: '#ECFCCB' },
+    { label: 'Soft emerald', value: '#D1FAE5' },
+    { label: 'Soft teal', value: '#CCFBF1' },
+    { label: 'Soft blue', value: '#DBEAFE' },
+    { label: 'Soft indigo', value: '#E0E7FF' },
+    { label: 'Soft purple', value: '#F3E8FF' },
+  ],
+  // Row 4: Light-medium highlights
+  [
+    { label: 'Light red', value: '#FCA5A5' },
+    { label: 'Light orange', value: '#FDBA74' },
+    { label: 'Light amber', value: '#FCD34D' },
+    { label: 'Light yellow', value: '#FDE047' },
+    { label: 'Light lime', value: '#BEF264' },
+    { label: 'Light emerald', value: '#6EE7B7' },
+    { label: 'Light teal', value: '#5EEAD4' },
+    { label: 'Light blue', value: '#93C5FD' },
+    { label: 'Light indigo', value: '#A5B4FC' },
+    { label: 'Light purple', value: '#D8B4FE' },
+  ],
+  // Row 5: Strong midtones (readable labels & accents)
+  [
+    { label: 'Crimson', value: '#B91C1C' },
+    { label: 'Burnt orange', value: '#C2410C' },
+    { label: 'Ochre', value: '#B45309' },
+    { label: 'Gold', value: '#A16207' },
+    { label: 'Moss', value: '#4D7C0F' },
+    { label: 'Deep emerald', value: '#047857' },
+    { label: 'Deep teal', value: '#0F766E' },
+    { label: 'Royal blue', value: '#1D4ED8' },
+    { label: 'Deep indigo', value: '#4338CA' },
+    { label: 'Violet', value: '#7E22CE' },
+  ],
+  // Row 6: Deep darks (crisp text & high-contrast fills)
+  [
+    { label: 'Dark red', value: '#7F1D1D' },
+    { label: 'Dark orange', value: '#7C2D12' },
+    { label: 'Dark amber', value: '#78350F' },
+    { label: 'Dark gold', value: '#713F12' },
+    { label: 'Dark olive', value: '#365314' },
+    { label: 'Forest', value: '#064E3B' },
+    { label: 'Dark teal', value: '#134E4A' },
+    { label: 'Navy', value: '#1E3A8A' },
+    { label: 'Midnight indigo', value: '#312E81' },
+    { label: 'Plum', value: '#581C87' },
+  ],
 ];
 
-const FILL_COLORS = [
-  { label: 'None', value: '' },
-  { label: 'Cloud', value: '#F1F5F9' },
-  { label: 'Mint', value: '#ECFDF5' },
-  { label: 'Sky', value: '#EFF6FF' },
-  { label: 'Cream', value: '#FEFCE8' },
-  { label: 'Amber', value: '#FEF3C7' },
-  { label: 'Rose', value: '#FEF2F2' },
-];
+const CUSTOM_COLORS_KEY = 'foliosheets-custom-colors';
+
+function loadRecentCustomColors(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_COLORS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((c): c is string => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c))
+      .slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentCustomColors(colors: string[]): void {
+  try {
+    window.localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(colors.slice(0, 10)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isLightHex(hex: string): boolean {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return true;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return (r * 299 + g * 587 + b * 114) / 1000 > 165;
+}
+
+function normalizeHexInput(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const expanded = trimmed
+      .split('')
+      .map((ch) => ch + ch)
+      .join('');
+    return `#${expanded.toUpperCase()}`;
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return `#${trimmed.toUpperCase()}`;
+  }
+  return null;
+}
+
+interface ColorPickerPopoverProps {
+  title: string;
+  resetLabel: string;
+  resetSwatchBg: string;
+  selectedColor: string | undefined;
+  recentColors: string[];
+  position: { top: number; left: number };
+  onSelect: (color: string | undefined) => void;
+  onAddRecent: (hex: string) => void;
+}
+
+const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
+  title,
+  resetLabel,
+  resetSwatchBg,
+  selectedColor,
+  recentColors,
+  position,
+  onSelect,
+  onAddRecent,
+}) => {
+  const [hexDraft, setHexDraft] = useState(selectedColor ? selectedColor.toUpperCase() : '#0D6E52');
+  const normSelected = selectedColor ? selectedColor.toUpperCase() : '';
+
+  const applyCustom = (hex: string) => {
+    const normalized = normalizeHexInput(hex);
+    if (!normalized) return;
+    onAddRecent(normalized);
+    onSelect(normalized);
+  };
+
+  return (
+    <div
+      className="fixed z-40 w-[264px] max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl"
+      style={{ top: position.top, left: position.left }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+    >
+      {/* Header + Reset */}
+      <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+        <span className="text-[11px] font-semibold text-slate-600">{title}</span>
+        <button
+          type="button"
+          onClick={() => onSelect(undefined)}
+          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+        >
+          <span
+            className="h-3 w-3 rounded-[3px] border border-slate-300"
+            style={{ backgroundColor: resetSwatchBg }}
+          />
+          {resetLabel}
+        </button>
+      </div>
+
+      {/* 10 × 7 Shared Palette Grid */}
+      <div className="space-y-1">
+        {COLOR_PALETTE.map((row, rowIdx) => (
+          <div key={rowIdx} className="grid grid-cols-10 gap-1">
+            {row.map((swatch) => {
+              const isSelected = normSelected === swatch.value.toUpperCase();
+              const checkColor = isLightHex(swatch.value) ? '#0F172A' : '#FFFFFF';
+              return (
+                <button
+                  key={swatch.value}
+                  type="button"
+                  title={`${swatch.label} (${swatch.value})`}
+                  aria-label={`${swatch.label} (${swatch.value})`}
+                  onClick={() => onSelect(swatch.value)}
+                  className={`flex aspect-square w-full items-center justify-center rounded-[4px] border transition-transform hover:scale-110 cursor-pointer ${
+                    isSelected
+                      ? 'border-[#0D6E52] ring-2 ring-[#0D6E52]/35'
+                      : 'border-slate-300/70'
+                  }`}
+                  style={{ backgroundColor: swatch.value }}
+                >
+                  {isSelected && <Check className="h-3 w-3" style={{ color: checkColor }} />}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+
+      {/* Recent Custom Colors */}
+      {recentColors.length > 0 && (
+        <div className="mt-2.5 border-t border-slate-100 pt-2">
+          <div className="mb-1 px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+            Custom
+          </div>
+          <div className="grid grid-cols-10 gap-1">
+            {recentColors.map((hex) => {
+              const isSelected = normSelected === hex.toUpperCase();
+              const checkColor = isLightHex(hex) ? '#0F172A' : '#FFFFFF';
+              return (
+                <button
+                  key={hex}
+                  type="button"
+                  title={hex}
+                  aria-label={`Custom color ${hex}`}
+                  onClick={() => onSelect(hex)}
+                  className={`flex aspect-square w-full items-center justify-center rounded-[4px] border transition-transform hover:scale-110 cursor-pointer ${
+                    isSelected
+                      ? 'border-[#0D6E52] ring-2 ring-[#0D6E52]/35'
+                      : 'border-slate-300/80'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                >
+                  {isSelected && <Check className="h-3 w-3" style={{ color: checkColor }} />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Custom Hex & Native Color Picker */}
+      <form
+        className="mt-2.5 flex items-center gap-1.5 border-t border-slate-100 pt-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          applyCustom(hexDraft);
+        }}
+      >
+        <input
+          type="color"
+          value={normalizeHexInput(hexDraft) ?? '#0D6E52'}
+          onChange={(e) => setHexDraft(e.target.value.toUpperCase())}
+          aria-label="Pick custom color"
+          className="h-7 w-7 shrink-0 cursor-pointer rounded border border-slate-300 bg-white p-0.5"
+        />
+        <input
+          type="text"
+          value={hexDraft}
+          onChange={(e) => setHexDraft(e.target.value.toUpperCase())}
+          placeholder="#0D6E52"
+          maxLength={7}
+          aria-label="Custom hex color code"
+          className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-base sm:text-xs text-slate-800 focus:border-[#0D6E52] focus:bg-white focus:outline-none"
+        />
+        <button
+          type="submit"
+          disabled={!normalizeHexInput(hexDraft)}
+          className="shrink-0 rounded-md bg-[#0D6E52] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 cursor-pointer"
+        >
+          Apply
+        </button>
+      </form>
+    </div>
+  );
+};
 
 const NUM_FORMATS: { value: NumberFormatType; label: string }[] = [
   { value: 'auto', label: 'Auto' },
@@ -133,7 +409,36 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onExportCsv,
 }) => {
   const [openMenu, setOpenMenu] = useState<'text' | 'fill' | 'border' | 'rows' | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 96, left: 16 });
+  const [recentColors, setRecentColors] = useState<string[]>(() => loadRecentCustomColors());
   const barRef = useRef<HTMLDivElement>(null);
+
+  const toggleAnchoredMenu = (
+    name: 'text' | 'fill' | 'border' | 'rows',
+    e: React.MouseEvent<HTMLButtonElement>,
+    estWidth = 264,
+  ) => {
+    if (openMenu === name) {
+      setOpenMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const maxLeft = Math.max(12, window.innerWidth - estWidth - 12);
+    setMenuPos({
+      top: Math.round(rect.bottom + 4),
+      left: Math.round(Math.max(12, Math.min(rect.left, maxLeft))),
+    });
+    setOpenMenu(name);
+  };
+
+  const handleAddRecentColor = (hex: string) => {
+    setRecentColors((prev) => {
+      const upper = hex.toUpperCase();
+      const next = [upper, ...prev.filter((c) => c.toUpperCase() !== upper)].slice(0, 10);
+      saveRecentCustomColors(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const close = (e: MouseEvent | TouchEvent) => {
@@ -141,12 +446,17 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         setOpenMenu(null);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
     if (openMenu) {
       document.addEventListener('mousedown', close);
       document.addEventListener('touchstart', close);
+      document.addEventListener('keydown', onKey);
       return () => {
         document.removeEventListener('mousedown', close);
         document.removeEventListener('touchstart', close);
+        document.removeEventListener('keydown', onKey);
       };
     }
   }, [openMenu]);
@@ -244,7 +554,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       {/* Text Color */}
       <button
         type="button"
-        onClick={() => setOpenMenu(openMenu === 'text' ? null : 'text')}
+        onClick={(e) => toggleAnchoredMenu('text', e, 264)}
         className={`${btnBase} flex-col gap-0 ${openMenu === 'text' ? 'bg-slate-200' : ''}`}
         title="Text color"
         aria-label="Text color"
@@ -256,7 +566,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       {/* Fill Color */}
       <button
         type="button"
-        onClick={() => setOpenMenu(openMenu === 'fill' ? null : 'fill')}
+        onClick={(e) => toggleAnchoredMenu('fill', e, 264)}
         className={`${btnBase} flex-col gap-0 ${openMenu === 'fill' ? 'bg-slate-200' : ''}`}
         title="Cell fill color"
         aria-label="Cell fill color"
@@ -271,7 +581,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       {/* Borders */}
       <button
         type="button"
-        onClick={() => setOpenMenu(openMenu === 'border' ? null : 'border')}
+        onClick={(e) => toggleAnchoredMenu('border', e, 176)}
         className={`${btnBase} ${openMenu === 'border' ? 'bg-slate-200' : ''}`}
         title="Borders"
         aria-label="Borders"
@@ -354,7 +664,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       {/* Rows / Columns / Sort / Freeze */}
       <button
         type="button"
-        onClick={() => setOpenMenu(openMenu === 'rows' ? null : 'rows')}
+        onClick={(e) => toggleAnchoredMenu('rows', e, 192)}
         className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1 rounded-md px-2.5 sm:px-2 text-xs font-medium text-slate-700 hover:bg-slate-200/80 active:bg-slate-200 cursor-pointer ${
           openMenu === 'rows' ? 'bg-slate-200' : ''
         }`}
@@ -474,51 +784,44 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         <span>CSV</span>
       </button>
 
-      {/* Popover Menus rendered relative to fixed viewport so overflow-x-auto never clips them */}
+      {/* Popover Menus anchored dynamically under their toolbar buttons */}
       {openMenu === 'text' && (
-        <div className="fixed inset-x-3 top-[102px] sm:inset-x-auto sm:top-[88px] sm:left-80 z-40 rounded-lg border border-slate-200 bg-white p-2.5 sm:p-2 shadow-lg">
-          <div className="text-[11px] font-medium text-slate-500 px-1 mb-1.5">Text color</div>
-          <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-1.5">
-            {TEXT_COLORS.map((c) => (
-              <button
-                key={c.label}
-                type="button"
-                title={c.label}
-                onClick={() => {
-                  onSetColor(c.value || undefined);
-                  setOpenMenu(null);
-                }}
-                className="h-8 w-8 sm:h-6 sm:w-6 rounded-md border border-slate-300 flex items-center justify-center hover:scale-110 transition-transform cursor-pointer"
-                style={{ backgroundColor: c.value || '#0F172A' }}
-              />
-            ))}
-          </div>
-        </div>
+        <ColorPickerPopover
+          title="Text color"
+          resetLabel="Default"
+          resetSwatchBg="#0F172A"
+          selectedColor={activeStyle.color}
+          recentColors={recentColors}
+          position={menuPos}
+          onAddRecent={handleAddRecentColor}
+          onSelect={(color) => {
+            onSetColor(color);
+            setOpenMenu(null);
+          }}
+        />
       )}
 
       {openMenu === 'fill' && (
-        <div className="fixed inset-x-3 top-[102px] sm:inset-x-auto sm:top-[88px] sm:left-80 z-40 rounded-lg border border-slate-200 bg-white p-2.5 sm:p-2 shadow-lg">
-          <div className="text-[11px] font-medium text-slate-500 px-1 mb-1.5">Cell fill</div>
-          <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-1.5">
-            {FILL_COLORS.map((c) => (
-              <button
-                key={c.label}
-                type="button"
-                title={c.label}
-                onClick={() => {
-                  onSetBg(c.value || undefined);
-                  setOpenMenu(null);
-                }}
-                className="h-8 w-8 sm:h-6 sm:w-6 rounded-md border border-slate-300 hover:scale-110 transition-transform cursor-pointer"
-                style={{ backgroundColor: c.value || '#FFFFFF' }}
-              />
-            ))}
-          </div>
-        </div>
+        <ColorPickerPopover
+          title="Cell fill"
+          resetLabel="No fill"
+          resetSwatchBg="#FFFFFF"
+          selectedColor={activeStyle.bg}
+          recentColors={recentColors}
+          position={menuPos}
+          onAddRecent={handleAddRecentColor}
+          onSelect={(bg) => {
+            onSetBg(bg);
+            setOpenMenu(null);
+          }}
+        />
       )}
 
       {openMenu === 'border' && (
-        <div className="fixed inset-x-3 top-[102px] sm:inset-x-auto sm:top-[88px] sm:left-96 sm:w-44 z-40 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-sm sm:text-xs text-slate-700">
+        <div
+          className="fixed z-40 w-44 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-sm sm:text-xs text-slate-700"
+          style={{ top: menuPos.top, left: menuPos.left }}
+        >
           {(
             [
               ['all', 'All borders'],
@@ -545,7 +848,10 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       )}
 
       {openMenu === 'rows' && (
-        <div className="fixed inset-x-3 top-[102px] sm:inset-x-auto sm:top-[88px] sm:left-[480px] sm:w-48 z-40 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-sm sm:text-xs text-slate-700">
+        <div
+          className="fixed z-40 w-48 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-sm sm:text-xs text-slate-700"
+          style={{ top: menuPos.top, left: menuPos.left }}
+        >
           <button
             type="button"
             onClick={() => {
