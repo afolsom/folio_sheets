@@ -95,17 +95,38 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   const [menuPath, setMenuPath] = useState<string | null>(null);
   const [rootPickerOpen, setRootPickerOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true,
+  );
   const menuRef = useRef<HTMLDivElement>(null);
   const rootPickerRef = useRef<HTMLDivElement>(null);
   const localSupported = supportsLocalFolderAccess();
   const isAtRootLimit = savedRoots.length >= MAX_SAVED_ROOT_FOLDERS;
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as Element | null;
+      if (
+        menuRef.current &&
+        !menuRef.current.contains(target as Node) &&
+        !target?.closest?.('[data-entry-menu="true"]')
+      ) {
         setMenuPath(null);
       }
-      if (rootPickerRef.current && !rootPickerRef.current.contains(e.target as Node)) {
+      if (
+        rootPickerRef.current &&
+        !rootPickerRef.current.contains(target as Node) &&
+        !target?.closest?.('[data-root-picker="true"]')
+      ) {
         setRootPickerOpen(false);
       }
     };
@@ -288,6 +309,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
             {isMenuOpen && (
               <div
                 ref={menuRef}
+                data-entry-menu="true"
                 className="absolute right-2 top-full z-30 mt-0.5 w-44 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-xs text-slate-700"
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
@@ -424,7 +446,11 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   const sidebarContent = (
     <aside className="flex h-full w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-50/90 select-none">
       {/* Header: Root Folder Picker & Switcher */}
-      <div ref={rootPickerRef} className="relative border-b border-slate-200 px-2 py-2">
+      <div
+        ref={rootPickerRef}
+        data-root-picker="true"
+        className="relative border-b border-slate-200 px-2 py-2"
+      >
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -714,20 +740,18 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
     </aside>
   );
 
-  return (
-    <>
-      {/* Desktop sidebar */}
-      <div className={`hidden md:flex h-full transition-all ${open ? 'w-64' : 'w-0 overflow-hidden'}`}>
+  if (isDesktop) {
+    return (
+      <div className={`flex h-full transition-all ${open ? 'w-64' : 'w-0 overflow-hidden'}`}>
         {sidebarContent}
       </div>
+    );
+  }
 
-      {/* Mobile slide-over drawer */}
-      {open && (
-        <div className="fixed inset-0 z-40 flex md:hidden">
-          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]" onClick={onCloseMobile} />
-          <div className="relative z-10 h-full shadow-2xl">{sidebarContent}</div>
-        </div>
-      )}
-    </>
-  );
+  return open ? (
+    <div className="fixed inset-0 z-40 flex">
+      <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]" onClick={onCloseMobile} />
+      <div className="relative z-10 h-full shadow-2xl">{sidebarContent}</div>
+    </div>
+  ) : null;
 };

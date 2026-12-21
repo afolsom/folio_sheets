@@ -999,8 +999,8 @@ export default function App() {
           }
         }
 
-        const [initialRoots, initialActiveRootId, savedHandle, lastOpened] = await Promise.all([
-          getSavedRootFolders(),
+        const initialRoots = await getSavedRootFolders();
+        const [initialActiveRootId, savedHandle, lastOpened] = await Promise.all([
           getActiveRootFolderId(),
           getSavedRootHandle(),
           getLastOpenedPath(),
@@ -1097,6 +1097,10 @@ export default function App() {
 
   // --- Folder Connection & Multi-Root Switcher Actions ---
   const flushBeforeRootSwitch = async () => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     if (doc?.isDirty) {
       await saveDocument();
     }
@@ -1104,6 +1108,11 @@ export default function App() {
       await splitPaneRef.current?.flushSave();
       setSplitFilePath(null);
     }
+    setEditingCell(null);
+    setSelectedChartId(null);
+    setOpenFilterMenu(null);
+    setHistory([]);
+    setFuture([]);
   };
 
   const handleConnectLocalFolder = async () => {
@@ -1160,12 +1169,15 @@ export default function App() {
   const handleSelectSavedRoot = async (folder: SavedRootFolder) => {
     if (backend === 'local' && activeRootId === folder.id) return;
     try {
-      let perm = await queryDirPermission(folder.handle);
+      // Call requestPermission directly inside the click gesture so Chromium/Android
+      // does not expire transient user activation before showing a prompt (if already
+      // granted, Chromium resolves 'granted' immediately with no dialog).
+      const perm = await requestDirPermission(folder.handle);
       if (perm !== 'granted') {
-        perm = await requestDirPermission(folder.handle);
-      }
-      if (perm !== 'granted') {
-        showToast(`Permission needed to open “${folder.name}”`, 'err');
+        showToast(
+          `Access needed for “${folder.name}” — remove and re-add it if access was revoked`,
+          'err',
+        );
         return;
       }
       await flushBeforeRootSwitch();
