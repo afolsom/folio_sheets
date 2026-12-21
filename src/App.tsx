@@ -113,6 +113,8 @@ import {
   type SqliteTableInfo,
 } from './spreadsheet/sqliteClient';
 import {
+  MAX_SAVED_ROOT_FOLDERS,
+  type SavedRootFolder,
   baseNameOf,
   classifyFileKind,
   clearLastOpenedPath,
@@ -121,7 +123,9 @@ import {
   createWorkspaceSpreadsheet,
   createWorkspaceSqliteFile,
   deleteWorkspaceEntry,
+  getActiveRootFolderId,
   getLastOpenedPath,
+  getSavedRootFolders,
   getSavedRootHandle,
   joinPath,
   listWorkspaceTree,
@@ -131,10 +135,13 @@ import {
   queryDirPermission,
   readWorkspaceFile,
   readWorkspaceFileBinary,
+  removeSavedRootFolder,
   requestDirPermission,
   saveFileToDevice,
   saveLastOpenedPath,
+  setActiveRootFolder,
   supportsLocalFolderAccess,
+  upsertSavedRootFolder,
   writeWorkspaceFile,
   writeWorkspaceFileBinary,
 } from './storage/fileSystem';
@@ -176,6 +183,8 @@ export default function App() {
   const [backend, setBackend] = useState<StorageBackend>('browser');
   const [localRoot, setLocalRoot] = useState<FileSystemDirectoryHandle | null>(null);
   const [pendingHandle, setPendingHandle] = useState<FileSystemDirectoryHandle | null>(null);
+  const [savedRoots, setSavedRoots] = useState<SavedRootFolder[]>([]);
+  const [activeRootId, setActiveRootId] = useState<string | null>(null);
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
@@ -990,20 +999,34 @@ export default function App() {
           }
         }
 
-        const savedHandle = await getSavedRootHandle();
-        const lastOpened = await getLastOpenedPath();
+        const [initialRoots, initialActiveRootId, savedHandle, lastOpened] = await Promise.all([
+          getSavedRootFolders(),
+          getActiveRootFolderId(),
+          getSavedRootHandle(),
+          getLastOpenedPath(),
+        ]);
+        if (active) {
+          setSavedRoots(initialRoots);
+          setActiveRootId(initialActiveRootId);
+        }
         let activePendingHandle: FileSystemDirectoryHandle | null = null;
 
         if (savedHandle) {
           if (!supportsLocalFolderAccess()) {
-            // Clear stale handles on browsers that don't support local folder access
+            // Clear stale active handle on browsers that don't support local folder access
             // (prevents endless reconnect prompts from blocking share links on mobile).
             await clearSavedRootHandle();
+            if (active) setActiveRootId(null);
           } else {
             const perm = await queryDirPermission(savedHandle);
             if (perm === 'granted' && active) {
               setLocalRoot(savedHandle);
               setBackend('local');
+              if (initialActiveRootId) {
+                setActiveRootId(initialActiveRootId);
+              } else if (initialRoots.length > 0) {
+                setActiveRootId(initialRoots[0].id);
+              }
               const list = await refreshTree('local', savedHandle);
               if (initialTarget) {
                 const handled = await applyShareTarget(
@@ -1072,10 +1095,32 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // --- Folder Connection Actions ---
+  // --- Folder Connection & Multi-Root Switcher Actions ---
+  const flushBeforeRootSwitch = async () => {
+    if (doc?.isDirty) {
+      await saveDocument();
+    }
+    if (splitFilePathRef.current) {
+      await splitPaneRef.current?.flushSave();
+      setSplitFilePath(null);
+    }
+  };
+
   const handleConnectLocalFolder = async () => {
     try {
       const handle = await pickLocalRootDirectory();
+      const result = await upsertSavedRootFolder(handle);
+      if (result.status === 'limit-reached') {
+        setSavedRoots(result.folders);
+        showToast(
+          `Maximum ${MAX_SAVED_ROOT_FOLDERS} root folders saved — remove one to add another`,
+          'err',
+        );
+        return;
+      }
+      await flushBeforeRootSwitch();
+      setSavedRoots(result.folders);
+      setActiveRootId(result.active.id);
       setLocalRoot(handle);
       setPendingHandle(null);
       setBackend('local');
@@ -1101,11 +1146,75 @@ export default function App() {
       } else {
         setDoc(null);
       }
-      showToast(`Connected to “${handle.name}”`);
+      showToast(
+        result.isExisting
+          ? `Switched to “${handle.name}”`
+          : `Saved & connected “${handle.name}” (${result.folders.length}/${MAX_SAVED_ROOT_FOLDERS})`,
+      );
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
       showToast('Could not open local folder. Check browser permissions.', 'err');
     }
+  };
+
+  const handleSelectSavedRoot = async (folder: SavedRootFolder) => {
+    if (backend === 'local' && activeRootId === folder.id) return;
+    try {
+      let perm = await queryDirPermission(folder.handle);
+      if (perm !== 'granted') {
+        perm = await requestDirPermission(folder.handle);
+      }
+      if (perm !== 'granted') {
+        showToast(`Permission needed to open “${folder.name}”`, 'err');
+        return;
+      }
+      await flushBeforeRootSwitch();
+      const updated = await setActiveRootFolder(folder);
+      setSavedRoots(updated);
+      setActiveRootId(folder.id);
+      setLocalRoot(folder.handle);
+      setPendingHandle(null);
+      pendingLinkTargetRef.current = null;
+      setPendingReconnectLink(null);
+      setBackend('local');
+      const list = await refreshTree('local', folder.handle);
+      const first = findFirstSpreadsheet(list);
+      if (first) {
+        await openFile(first.path, 'local', folder.handle);
+      } else {
+        setDoc(null);
+      }
+      showToast(`Switched to “${folder.name}”`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : `Could not open “${folder.name}”`,
+        'err',
+      );
+    }
+  };
+
+  const handleRemoveSavedRoot = async (folder: SavedRootFolder) => {
+    const wasActive = backend === 'local' && activeRootId === folder.id;
+    const next = await removeSavedRootFolder(folder.id);
+    setSavedRoots(next);
+    if (pendingHandle && pendingHandle.name === folder.name && activeRootId === folder.id) {
+      setPendingHandle(null);
+      pendingLinkTargetRef.current = null;
+      setPendingReconnectLink(null);
+    }
+    if (wasActive) {
+      await flushBeforeRootSwitch();
+      setActiveRootId(null);
+      setLocalRoot(null);
+      setBackend('browser');
+      const list = await refreshTree('browser', null);
+      const first = findFirstSpreadsheet(list);
+      if (first) await openFile(first.path, 'browser', null);
+      else setDoc(null);
+    } else if (activeRootId === folder.id) {
+      setActiveRootId(null);
+    }
+    showToast(`Removed “${folder.name}” from saved folders`);
   };
 
   const handleReconnectFolder = async () => {
@@ -1113,6 +1222,12 @@ export default function App() {
     const perm = await requestDirPermission(pendingHandle);
     if (perm === 'granted') {
       const handle = pendingHandle;
+      await flushBeforeRootSwitch();
+      const updated = await upsertSavedRootFolder(handle);
+      if (updated.status === 'saved') {
+        setSavedRoots(updated.folders);
+        setActiveRootId(updated.active.id);
+      }
       setLocalRoot(handle);
       setPendingHandle(null);
       setBackend('local');
@@ -1141,9 +1256,10 @@ export default function App() {
       }
       showToast(`Reconnected “${handle.name}”`);
     } else {
-      // Clear stale/declined handle so mobile browsers stop looping reconnect prompts
+      // Clear active handle so mobile browsers stop looping reconnect prompts
       const waitingLink = pendingLinkTargetRef.current;
       await clearSavedRootHandle();
+      setActiveRootId(null);
       setPendingHandle(null);
       pendingLinkTargetRef.current = null;
       setPendingReconnectLink(null);
@@ -1155,7 +1271,9 @@ export default function App() {
   };
 
   const handleSwitchToBrowserWorkspace = async () => {
+    await flushBeforeRootSwitch();
     await clearSavedRootHandle();
+    setActiveRootId(null);
     setLocalRoot(null);
     setPendingHandle(null);
     pendingLinkTargetRef.current = null;
@@ -3351,6 +3469,8 @@ export default function App() {
           onCloseMobile={() => setSidebarOpen(false)}
           backend={backend}
           rootName={localRoot?.name || 'Local Folder'}
+          savedRoots={savedRoots}
+          activeRootId={activeRootId}
           entries={entries}
           activeFilePath={doc?.isPreview ? null : doc?.path ?? null}
           secondaryFilePath={splitFilePath}
@@ -3358,6 +3478,8 @@ export default function App() {
           pendingReconnectName={pendingHandle?.name ?? null}
           onReconnect={() => void handleReconnectFolder()}
           onConnectLocalFolder={() => void handleConnectLocalFolder()}
+          onSelectSavedRoot={(folder) => void handleSelectSavedRoot(folder)}
+          onRemoveSavedRoot={(folder) => void handleRemoveSavedRoot(folder)}
           onSwitchToBrowserWorkspace={() => void handleSwitchToBrowserWorkspace()}
           onRefresh={() => void refreshTree()}
           onOpenFile={(entry) => void openFile(entry.path)}

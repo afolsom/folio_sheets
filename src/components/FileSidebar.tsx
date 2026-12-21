@@ -1,4 +1,5 @@
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Database,
@@ -21,13 +22,21 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import type { StorageBackend, WorkspaceEntry } from '../spreadsheet/types';
-import { isSpreadsheetFile, isSqliteFile, supportsLocalFolderAccess } from '../storage/fileSystem';
+import {
+  MAX_SAVED_ROOT_FOLDERS,
+  type SavedRootFolder,
+  isSpreadsheetFile,
+  isSqliteFile,
+  supportsLocalFolderAccess,
+} from '../storage/fileSystem';
 
 interface FileSidebarProps {
   open: boolean;
   onCloseMobile: () => void;
   backend: StorageBackend;
   rootName: string;
+  savedRoots: SavedRootFolder[];
+  activeRootId: string | null;
   entries: WorkspaceEntry[];
   activeFilePath: string | null;
   secondaryFilePath?: string | null;
@@ -35,6 +44,8 @@ interface FileSidebarProps {
   pendingReconnectName: string | null;
   onReconnect: () => void;
   onConnectLocalFolder: () => void;
+  onSelectSavedRoot: (folder: SavedRootFolder) => void;
+  onRemoveSavedRoot: (folder: SavedRootFolder) => void;
   onSwitchToBrowserWorkspace: () => void;
   onRefresh: () => void;
   onOpenFile: (entry: WorkspaceEntry) => void;
@@ -55,6 +66,8 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   onCloseMobile,
   backend,
   rootName,
+  savedRoots,
+  activeRootId,
   entries,
   activeFilePath,
   secondaryFilePath,
@@ -62,6 +75,8 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   pendingReconnectName,
   onReconnect,
   onConnectLocalFolder,
+  onSelectSavedRoot,
+  onRemoveSavedRoot,
   onSwitchToBrowserWorkspace,
   onRefresh,
   onOpenFile,
@@ -78,21 +93,37 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
 }) => {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['Templates']));
   const [menuPath, setMenuPath] = useState<string | null>(null);
+  const [rootPickerOpen, setRootPickerOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const rootPickerRef = useRef<HTMLDivElement>(null);
   const localSupported = supportsLocalFolderAccess();
+  const isAtRootLimit = savedRoots.length >= MAX_SAVED_ROOT_FOLDERS;
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuPath(null);
       }
+      if (rootPickerRef.current && !rootPickerRef.current.contains(e.target as Node)) {
+        setRootPickerOpen(false);
+      }
     };
-    if (menuPath) {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuPath(null);
+        setRootPickerOpen(false);
+      }
+    };
+    if (menuPath || rootPickerOpen) {
       document.addEventListener('mousedown', handleOutside);
-      return () => document.removeEventListener('mousedown', handleOutside);
+      document.addEventListener('keydown', handleEsc);
+      return () => {
+        document.removeEventListener('mousedown', handleOutside);
+        document.removeEventListener('keydown', handleEsc);
+      };
     }
-  }, [menuPath]);
+  }, [menuPath, rootPickerOpen]);
 
   const toggleFolder = (path: string) => {
     setExpanded((prev) => {
@@ -392,25 +423,178 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
 
   const sidebarContent = (
     <aside className="flex h-full w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-50/90 select-none">
-      {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2.5 border-b border-slate-200">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 truncate">
-            <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
-            <span className="truncate">{backend === 'local' ? rootName : 'Browser Workspace'}</span>
-          </div>
-          <div className="text-[11px] text-slate-500 truncate mt-0.5">
-            {backend === 'local' ? 'Local folder connected' : 'Stored offline in browser'}
-          </div>
+      {/* Header: Root Folder Picker & Switcher */}
+      <div ref={rootPickerRef} className="relative border-b border-slate-200 px-2 py-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setRootPickerOpen((prev) => !prev)}
+            aria-expanded={rootPickerOpen}
+            aria-haspopup="menu"
+            className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
+              rootPickerOpen ? 'bg-slate-200/80' : 'hover:bg-slate-200/60'
+            }`}
+            title="Switch root folder"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                {backend === 'local' ? (
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                ) : (
+                  <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                )}
+                <span className="truncate">
+                  {backend === 'local' ? rootName : 'Browser Workspace'}
+                </span>
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
+                <span className="truncate">
+                  {backend === 'local' ? 'Local folder' : 'Stored offline'}
+                </span>
+                {savedRoots.length > 0 && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300">·</span>
+                    <span className="shrink-0 tabular-nums">
+                      {savedRoots.length}/{MAX_SAVED_ROOT_FOLDERS} saved
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+                rootPickerOpen ? 'rotate-180 text-slate-600' : ''
+              }`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            className="md:hidden rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 cursor-pointer shrink-0"
+            aria-label="Close files"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          className="md:hidden rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 cursor-pointer"
-          aria-label="Close files"
-        >
-          <X className="h-4 w-4" />
-        </button>
+
+        {rootPickerOpen && (
+          <div
+            role="menu"
+            aria-label="Root folder switcher"
+            className="absolute left-2 right-2 top-full z-40 mt-1 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-xs text-slate-700"
+          >
+            {/* Browser Workspace */}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setRootPickerOpen(false);
+                if (backend !== 'browser') onSwitchToBrowserWorkspace();
+              }}
+              className={`flex w-full items-center gap-2 px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                backend === 'browser'
+                  ? 'bg-[#ECFDF5] text-[#065F46] font-semibold'
+                  : 'hover:bg-slate-100'
+              }`}
+            >
+              <HardDrive
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  backend === 'browser' ? 'text-[#0D6E52]' : 'text-slate-400'
+                }`}
+              />
+              <span className="min-w-0 flex-1 truncate">Browser Workspace</span>
+              {backend === 'browser' && <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />}
+            </button>
+
+            {/* Saved Local Root Folders (up to 5) */}
+            {(savedRoots.length > 0 || localSupported) && (
+              <>
+                <div className="my-1 border-t border-slate-100" />
+                <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  <span>Saved root folders</span>
+                  <span className="tabular-nums">
+                    {savedRoots.length}/{MAX_SAVED_ROOT_FOLDERS}
+                  </span>
+                </div>
+              </>
+            )}
+
+            {savedRoots.length === 0 && localSupported && (
+              <div className="px-2.5 py-1.5 text-[11px] text-slate-400">
+                No local folders saved yet.
+              </div>
+            )}
+
+            {savedRoots.map((folder) => {
+              const isActive = backend === 'local' && activeRootId === folder.id;
+              return (
+                <div
+                  key={folder.id}
+                  className={`group flex items-center gap-1 pr-1.5 transition-colors ${
+                    isActive ? 'bg-[#ECFDF5]' : 'hover:bg-slate-100'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setRootPickerOpen(false);
+                      if (!isActive) onSelectSavedRoot(folder);
+                    }}
+                    className={`flex min-w-0 flex-1 items-center gap-2 py-2 pl-2.5 text-left cursor-pointer ${
+                      isActive ? 'text-[#065F46] font-semibold' : 'text-slate-700'
+                    }`}
+                    title={folder.name}
+                  >
+                    {isActive ? (
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                    ) : (
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                    {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveSavedRoot(folder);
+                    }}
+                    className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer shrink-0"
+                    title={`Remove “${folder.name}” from saved folders`}
+                    aria-label={`Remove ${folder.name} from saved folders`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+
+            {localSupported && (
+              <>
+                <div className="my-1 border-t border-slate-100" />
+                {isAtRootLimit ? (
+                  <p className="px-2.5 py-1.5 text-[11px] leading-snug text-slate-500">
+                    All {MAX_SAVED_ROOT_FOLDERS} slots used. Remove a folder above to add another.
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setRootPickerOpen(false);
+                      onConnectLocalFolder();
+                    }}
+                    className="flex w-full items-center gap-2 px-2.5 py-2 text-left font-medium text-[#0D6E52] hover:bg-[#ECFDF5] cursor-pointer"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+                    <span>Add root folder…</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Pending reconnect banner when browser needs user gesture after reopen */}
@@ -497,11 +681,20 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
         {localSupported ? (
           <button
             type="button"
-            onClick={onConnectLocalFolder}
+            onClick={() => {
+              if (isAtRootLimit) setRootPickerOpen(true);
+              else onConnectLocalFolder();
+            }}
             className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:border-[#0D6E52] hover:text-[#0D6E52] transition-colors cursor-pointer"
           >
             <FolderOpen className="h-3.5 w-3.5" />
-            <span>{backend === 'local' ? 'Switch local folder' : 'Connect local folder'}</span>
+            <span>
+              {isAtRootLimit
+                ? `Manage root folders (${savedRoots.length}/${MAX_SAVED_ROOT_FOLDERS})`
+                : savedRoots.length === 0
+                  ? 'Connect local folder'
+                  : `Add root folder (${savedRoots.length}/${MAX_SAVED_ROOT_FOLDERS})`}
+            </span>
           </button>
         ) : (
           <p className="text-[11px] text-slate-500 px-1 leading-snug">

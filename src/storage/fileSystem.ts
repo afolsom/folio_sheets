@@ -256,6 +256,17 @@ export function sortEntries(entries: WorkspaceEntry[]): WorkspaceEntry[] {
 
 // --- Saved Handle & Last Opened File Persistence ---
 
+export const MAX_SAVED_ROOT_FOLDERS = 5;
+const SAVED_ROOTS_KEY = 'saved-root-folders';
+const ACTIVE_ROOT_ID_KEY = 'active-root-folder-id';
+
+export interface SavedRootFolder {
+  id: string;
+  name: string;
+  handle: FileSystemDirectoryHandle;
+  lastUsedAt: number;
+}
+
 export async function getSavedRootHandle(): Promise<FileSystemDirectoryHandle | null> {
   try {
     const handle = await idbGet<FileSystemDirectoryHandle>(STORE_HANDLES, ROOT_HANDLE_KEY);
@@ -271,6 +282,125 @@ export async function saveRootHandle(handle: FileSystemDirectoryHandle): Promise
 
 export async function clearSavedRootHandle(): Promise<void> {
   await idbDelete(STORE_HANDLES, ROOT_HANDLE_KEY);
+  try {
+    await idbDelete(STORE_META, ACTIVE_ROOT_ID_KEY);
+  } catch {
+    // Non-critical
+  }
+}
+
+export async function getActiveRootFolderId(): Promise<string | null> {
+  try {
+    const id = await idbGet<string>(STORE_META, ACTIVE_ROOT_ID_KEY);
+    return id || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getSavedRootFolders(): Promise<SavedRootFolder[]> {
+  try {
+    const stored = await idbGet<SavedRootFolder[]>(STORE_HANDLES, SAVED_ROOTS_KEY);
+    if (Array.isArray(stored) && stored.length > 0) {
+      return stored.slice(0, MAX_SAVED_ROOT_FOLDERS);
+    }
+    // Migrate legacy single saved handle into the multi-root list seamlessly
+    const legacy = await getSavedRootHandle();
+    if (legacy) {
+      const migrated: SavedRootFolder[] = [
+        {
+          id: `root-legacy-${Date.now().toString(36)}`,
+          name: legacy.name || 'Local Folder',
+          handle: legacy,
+          lastUsedAt: Date.now(),
+        },
+      ];
+      await idbPut(STORE_HANDLES, migrated, SAVED_ROOTS_KEY);
+      await idbPut(STORE_META, migrated[0].id, ACTIVE_ROOT_ID_KEY);
+      return migrated;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+async function isSameDirHandle(
+  a: FileSystemDirectoryHandle,
+  b: FileSystemDirectoryHandle,
+): Promise<boolean> {
+  try {
+    if (typeof a.isSameEntry === 'function') {
+      return await a.isSameEntry(b);
+    }
+  } catch {
+    // Ignore permission/clone errors when comparing handles
+  }
+  return false;
+}
+
+export async function upsertSavedRootFolder(
+  handle: FileSystemDirectoryHandle,
+): Promise<
+  | { status: 'saved'; folders: SavedRootFolder[]; active: SavedRootFolder; isExisting: boolean }
+  | { status: 'limit-reached'; folders: SavedRootFolder[] }
+> {
+  const existing = await getSavedRootFolders();
+  const now = Date.now();
+  for (let i = 0; i < existing.length; i++) {
+    if (await isSameDirHandle(existing[i].handle, handle)) {
+      const updatedEntry: SavedRootFolder = {
+        ...existing[i],
+        name: handle.name || existing[i].name,
+        handle,
+        lastUsedAt: now,
+      };
+      const next = existing.map((f, idx) => (idx === i ? updatedEntry : f));
+      await idbPut(STORE_HANDLES, next, SAVED_ROOTS_KEY);
+      await saveRootHandle(handle);
+      await idbPut(STORE_META, updatedEntry.id, ACTIVE_ROOT_ID_KEY);
+      return { status: 'saved', folders: next, active: updatedEntry, isExisting: true };
+    }
+  }
+
+  if (existing.length >= MAX_SAVED_ROOT_FOLDERS) {
+    return { status: 'limit-reached', folders: existing };
+  }
+
+  const created: SavedRootFolder = {
+    id: `root-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name: handle.name || 'Local Folder',
+    handle,
+    lastUsedAt: now,
+  };
+  const next = [...existing, created];
+  await idbPut(STORE_HANDLES, next, SAVED_ROOTS_KEY);
+  await saveRootHandle(handle);
+  await idbPut(STORE_META, created.id, ACTIVE_ROOT_ID_KEY);
+  return { status: 'saved', folders: next, active: created, isExisting: false };
+}
+
+export async function setActiveRootFolder(folder: SavedRootFolder): Promise<SavedRootFolder[]> {
+  const existing = await getSavedRootFolders();
+  const now = Date.now();
+  const next = existing.map((f) =>
+    f.id === folder.id ? { ...f, name: folder.handle.name || f.name, handle: folder.handle, lastUsedAt: now } : f,
+  );
+  await idbPut(STORE_HANDLES, next, SAVED_ROOTS_KEY);
+  await saveRootHandle(folder.handle);
+  await idbPut(STORE_META, folder.id, ACTIVE_ROOT_ID_KEY);
+  return next;
+}
+
+export async function removeSavedRootFolder(id: string): Promise<SavedRootFolder[]> {
+  const existing = await getSavedRootFolders();
+  const next = existing.filter((f) => f.id !== id);
+  await idbPut(STORE_HANDLES, next, SAVED_ROOTS_KEY);
+  const activeId = await getActiveRootFolderId();
+  if (activeId === id) {
+    await clearSavedRootHandle();
+  }
+  return next;
 }
 
 export async function queryDirPermission(handle: FileSystemDirectoryHandle): Promise<PermissionState> {
@@ -298,7 +428,6 @@ export async function pickLocalRootDirectory(): Promise<FileSystemDirectoryHandl
     showDirectoryPicker: (opts?: { mode?: 'read' | 'readwrite'; id?: string }) => Promise<FileSystemDirectoryHandle>;
   }).showDirectoryPicker;
   const handle = await picker({ mode: 'readwrite', id: 'ledgergrid-root' });
-  await saveRootHandle(handle);
   return handle;
 }
 
