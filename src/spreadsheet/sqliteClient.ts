@@ -1,4 +1,4 @@
-import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
+import type { Database, SqlJsStatic } from 'sql.js';
 
 export const SQLITE_COLUMN_TYPES = ['INTEGER', 'TEXT', 'REAL', 'NUMERIC', 'BLOB'] as const;
 export type SqliteColumnType = (typeof SQLITE_COLUMN_TYPES)[number];
@@ -42,9 +42,13 @@ let sqlPromise: Promise<SqlJsStatic> | null = null;
 
 async function getSqlEngine(): Promise<SqlJsStatic> {
   if (!sqlPromise) {
-    sqlPromise = initSqlJs({
-      locateFile: () => './sql-wasm.wasm',
-    }).catch((err) => {
+    sqlPromise = (async () => {
+      const mod = await import('sql.js');
+      const initSqlJs = mod.default;
+      return initSqlJs({
+        locateFile: () => './sql-wasm.wasm',
+      });
+    })().catch((err) => {
       sqlPromise = null;
       throw err;
     });

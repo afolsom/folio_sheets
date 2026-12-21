@@ -18,6 +18,8 @@ const CATEGORIES: Array<'All' | FormulaCategory> = [
   'Lookup',
 ];
 
+const SORTED_DOCS: FormulaDoc[] = [...FORMULA_DOCS].sort((a, b) => a.name.localeCompare(b.name));
+
 interface FunctionDocsModalProps {
   open: boolean;
   /** Optional function name to jump straight to when opening */
@@ -44,18 +46,13 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const sortedDocs = useMemo(
-    () => [...FORMULA_DOCS].sort((a, b) => a.name.localeCompare(b.name)),
-    [],
-  );
-
   // Sync selection & reset filters whenever the modal opens (or jumps to a target function)
   useEffect(() => {
     if (!open) return;
     setCopied(false);
 
     if (initialFunctionName) {
-      const target = sortedDocs.find(
+      const target = SORTED_DOCS.find(
         (d) => d.name.toUpperCase() === initialFunctionName.toUpperCase(),
       );
       if (target) {
@@ -73,7 +70,7 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
       searchInputRef.current?.focus();
     }, 30);
     return () => window.clearTimeout(t);
-  }, [open, initialFunctionName, sortedDocs]);
+  }, [open, initialFunctionName]);
 
   // Capture Escape so closing docs never cancels an active formula edit behind it
   useEffect(() => {
@@ -91,7 +88,7 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
 
   const filteredDocs = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sortedDocs.filter((fn) => {
+    return SORTED_DOCS.filter((fn) => {
       if (category !== 'All' && fn.category !== category) return false;
       if (!q) return true;
       if (fn.name.toLowerCase().includes(q)) return true;
@@ -102,7 +99,7 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
         (p) => p.name.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q),
       );
     });
-  }, [sortedDocs, search, category]);
+  }, [search, category]);
 
   const activeDoc: FormulaDoc | undefined = useMemo(() => {
     const found = filteredDocs.find((d) => d.name === selectedName);

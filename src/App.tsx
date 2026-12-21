@@ -22,19 +22,30 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileSidebar } from './components/FileSidebar';
 import { FilterPopover } from './components/FilterPopover';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
-import { FunctionDocsModal } from './components/FunctionDocsModal';
-import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
-import { ShareModal } from './components/ShareModal';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
-import { SqliteExplorerModal } from './components/SqliteExplorerModal';
 import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
 import { type FormulaDoc, analyzeFormulaAtCaret } from './spreadsheet/formulaDocs';
+
+const FunctionDocsModal = React.lazy(() =>
+  import('./components/FunctionDocsModal').then((m) => ({ default: m.FunctionDocsModal })),
+);
+const KeyboardShortcutsModal = React.lazy(() =>
+  import('./components/KeyboardShortcutsModal').then((m) => ({ default: m.KeyboardShortcutsModal })),
+);
+const ShareModal = React.lazy(() =>
+  import('./components/ShareModal').then((m) => ({ default: m.ShareModal })),
+);
+const SqliteExplorerModal = React.lazy(() =>
+  import('./components/SqliteExplorerModal').then((m) => ({ default: m.SqliteExplorerModal })),
+);
+
+const EMPTY_HIDDEN_ROWS = new Set<number>();
 import {
   type ParsedShareTarget,
   buildWorkspaceShareUrl,
@@ -55,6 +66,7 @@ import {
   formatDisplayValue,
   formatRangeLabel,
   getSelectionStats,
+  isErrorValue,
   normalizeRange,
   parseCellRef,
   parseDelimited,
@@ -225,18 +237,31 @@ export default function App() {
   const [helperActiveIndex, setHelperActiveIndex] = useState(0);
   const [openFilterMenu, setOpenFilterMenu] = useState<{ col: number; rect: DOMRect } | null>(null);
 
+  const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast({ text, tone });
-    window.setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setToast((prev) => (prev?.text === text ? null : prev));
     }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   // Derived active sheet & formula evaluation
   const activeSheet: SheetData | null = useMemo(() => {
     if (!doc) return null;
     return doc.workbook.sheets.find((s) => s.id === doc.workbook.activeSheetId) || doc.workbook.sheets[0];
-  }, [doc]);
+  }, [doc?.workbook.sheets, doc?.workbook.activeSheetId]);
 
   const evalResult = useMemo(() => {
     if (!activeSheet) {
@@ -266,7 +291,7 @@ export default function App() {
     () =>
       activeSheet && activeAutoFilter
         ? computeHiddenRows(activeSheet, evaluated, activeAutoFilter)
-        : new Set<number>(),
+        : EMPTY_HIDDEN_ROWS,
     [activeSheet, evaluated, activeAutoFilter],
   );
   const filterMenuOptions = useMemo(() => {
@@ -1140,25 +1165,32 @@ export default function App() {
     [applySqlRefreshFromSession, showToast],
   );
 
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const futureRef = useRef(future);
+  futureRef.current = future;
+  const docRef = useRef(doc);
+  docRef.current = doc;
+
   const handleUndo = useCallback(() => {
-    setHistory((h) => {
-      if (h.length === 0 || !doc) return h;
-      const prevWb = h[h.length - 1];
-      setFuture((f) => [doc.workbook, ...f.slice(0, MAX_HISTORY - 1)]);
-      setDoc((cur) => (cur ? { ...cur, workbook: prevWb, isDirty: true } : cur));
-      return h.slice(0, -1);
-    });
-  }, [doc]);
+    const h = historyRef.current;
+    const curDoc = docRef.current;
+    if (h.length === 0 || !curDoc) return;
+    const prevWb = h[h.length - 1];
+    setHistory(h.slice(0, -1));
+    setFuture((f) => [curDoc.workbook, ...f.slice(0, MAX_HISTORY - 1)]);
+    setDoc((cur) => (cur ? { ...cur, workbook: prevWb, isDirty: true } : cur));
+  }, []);
 
   const handleRedo = useCallback(() => {
-    setFuture((f) => {
-      if (f.length === 0 || !doc) return f;
-      const nextWb = f[0];
-      setHistory((h) => [...h.slice(-MAX_HISTORY + 1), doc.workbook]);
-      setDoc((cur) => (cur ? { ...cur, workbook: nextWb, isDirty: true } : cur));
-      return f.slice(1);
-    });
-  }, [doc]);
+    const f = futureRef.current;
+    const curDoc = docRef.current;
+    if (f.length === 0 || !curDoc) return;
+    const nextWb = f[0];
+    setFuture(f.slice(1));
+    setHistory((h) => [...h.slice(-MAX_HISTORY + 1), curDoc.workbook]);
+    setDoc((cur) => (cur ? { ...cur, workbook: nextWb, isDirty: true } : cur));
+  }, []);
 
   // --- Cell Editing & Formula Reference Pointing ---
   const clearFormulaPickState = useCallback(() => {
@@ -1674,7 +1706,25 @@ export default function App() {
         const nr = ref.row >= insertAt ? ref.row + 1 : ref.row;
         cells[cellKey(nr, ref.col)] = v;
       }
-      return { ...sheet, rowCount: sheet.rowCount + 1, cells };
+      const rowHeights: Record<number, number> = {};
+      for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
+        const r = Number(rStr);
+        rowHeights[r >= insertAt ? r + 1 : r] = h;
+      }
+      let autoFilter = sheet.autoFilter;
+      if (autoFilter) {
+        const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
+        autoFilter = {
+          ...autoFilter,
+          range: {
+            minRow: insertAt <= minRow ? minRow + 1 : minRow,
+            maxRow: insertAt <= maxRow ? maxRow + 1 : maxRow,
+            minCol,
+            maxCol,
+          },
+        };
+      }
+      return { ...sheet, rowCount: sheet.rowCount + 1, cells, rowHeights, autoFilter };
     });
   };
 
@@ -1688,7 +1738,33 @@ export default function App() {
         const nr = ref.row > delAt ? ref.row - 1 : ref.row;
         cells[cellKey(nr, ref.col)] = v;
       }
-      return { ...sheet, rowCount: Math.max(10, sheet.rowCount - 1), cells };
+      const rowHeights: Record<number, number> = {};
+      for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
+        const r = Number(rStr);
+        if (r === delAt) continue;
+        rowHeights[r > delAt ? r - 1 : r] = h;
+      }
+      let autoFilter = sheet.autoFilter;
+      if (autoFilter) {
+        const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
+        if (delAt === minRow) {
+          autoFilter = undefined;
+        } else {
+          const nextMin = delAt < minRow ? minRow - 1 : minRow;
+          const nextMax = delAt <= maxRow ? maxRow - 1 : maxRow;
+          autoFilter =
+            nextMax > nextMin
+              ? { ...autoFilter, range: { minRow: nextMin, maxRow: nextMax, minCol, maxCol } }
+              : undefined;
+        }
+      }
+      return {
+        ...sheet,
+        rowCount: Math.max(10, sheet.rowCount - 1),
+        cells,
+        rowHeights,
+        autoFilter,
+      };
     });
   };
 
@@ -1702,7 +1778,30 @@ export default function App() {
         const nc = ref.col >= insertAt ? ref.col + 1 : ref.col;
         cells[cellKey(ref.row, nc)] = v;
       }
-      return { ...sheet, colCount: sheet.colCount + 1, cells };
+      const colWidths: Record<number, number> = {};
+      for (const [cStr, w] of Object.entries(sheet.colWidths)) {
+        const c = Number(cStr);
+        colWidths[c >= insertAt ? c + 1 : c] = w;
+      }
+      let autoFilter = sheet.autoFilter;
+      if (autoFilter) {
+        const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
+        const nextColumns: Record<number, string[]> = {};
+        for (const [cStr, vals] of Object.entries(autoFilter.columns)) {
+          const c = Number(cStr);
+          nextColumns[c >= insertAt ? c + 1 : c] = vals;
+        }
+        autoFilter = {
+          range: {
+            minRow,
+            maxRow,
+            minCol: insertAt <= minCol ? minCol + 1 : minCol,
+            maxCol: insertAt <= maxCol ? maxCol + 1 : maxCol,
+          },
+          columns: nextColumns,
+        };
+      }
+      return { ...sheet, colCount: sheet.colCount + 1, cells, colWidths, autoFilter };
     });
   };
 
@@ -1716,7 +1815,39 @@ export default function App() {
         const nc = ref.col > delAt ? ref.col - 1 : ref.col;
         cells[cellKey(ref.row, nc)] = v;
       }
-      return { ...sheet, colCount: Math.max(5, sheet.colCount - 1), cells };
+      const colWidths: Record<number, number> = {};
+      for (const [cStr, w] of Object.entries(sheet.colWidths)) {
+        const c = Number(cStr);
+        if (c === delAt) continue;
+        colWidths[c > delAt ? c - 1 : c] = w;
+      }
+      let autoFilter = sheet.autoFilter;
+      if (autoFilter) {
+        const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
+        const nextMin = delAt < minCol ? minCol - 1 : minCol;
+        const nextMax = delAt <= maxCol ? maxCol - 1 : maxCol;
+        if (nextMax < nextMin) {
+          autoFilter = undefined;
+        } else {
+          const nextColumns: Record<number, string[]> = {};
+          for (const [cStr, vals] of Object.entries(autoFilter.columns)) {
+            const c = Number(cStr);
+            if (c === delAt) continue;
+            nextColumns[c > delAt ? c - 1 : c] = vals;
+          }
+          autoFilter = {
+            range: { minRow, maxRow, minCol: nextMin, maxCol: nextMax },
+            columns: nextColumns,
+          };
+        }
+      }
+      return {
+        ...sheet,
+        colCount: Math.max(5, sheet.colCount - 1),
+        cells,
+        colWidths,
+        autoFilter,
+      };
     });
   };
 
@@ -1750,9 +1881,16 @@ export default function App() {
       snapshot.sort((a, b) => {
         const av = a.val;
         const bv = b.val;
-        if (av === null && bv === null) return 0;
-        if (av === null) return 1;
-        if (bv === null) return -1;
+        const aBlank = av === null || av === '';
+        const bBlank = bv === null || bv === '';
+        if (aBlank && bBlank) return 0;
+        if (aBlank) return 1;
+        if (bBlank) return -1;
+        const aErr = isErrorValue(av);
+        const bErr = isErrorValue(bv);
+        if (aErr && bErr) return av.error.localeCompare(bv.error);
+        if (aErr) return 1;
+        if (bErr) return -1;
         if (typeof av === 'number' && typeof bv === 'number') return asc ? av - bv : bv - av;
         const cmp = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
         return asc ? cmp : -cmp;
@@ -1774,7 +1912,7 @@ export default function App() {
 
       return { ...sheet, cells: nextCells };
     });
-    showToast(`Sorted column ${String.fromCharCode(65 + (sortCol % 26))} ${asc ? 'A–Z' : 'Z–A'}`);
+    showToast(`Sorted column ${colIndexToLetter(sortCol)} ${asc ? 'A–Z' : 'Z–A'}`);
   };
 
   // --- Find & Replace ---
@@ -1822,8 +1960,10 @@ export default function App() {
     return count;
   };
 
-  // --- Global Keyboard Shortcuts ---
-  useEffect(() => {
+  // --- Global Keyboard Shortcuts (single mounted listener via ref to avoid churn) ---
+  const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  const pasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
+  {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inInput =
@@ -2174,13 +2314,61 @@ export default function App() {
       pasteTextAtSelection(text);
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('paste', onPaste);
+    keyDownHandlerRef.current = onKeyDown;
+    pasteHandlerRef.current = onPaste;
+  }
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => keyDownHandlerRef.current(e);
+    const handlePaste = (e: ClipboardEvent) => pasteHandlerRef.current(e);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('paste', handlePaste);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('paste', onPaste);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('paste', handlePaste);
     };
-  });
+  }, []);
+
+  // Stable callbacks so React.memo(SpreadsheetGrid) avoids full re-renders on unrelated state updates
+  const handleOpenFilterMenu = useCallback((col: number, rect: DOMRect) => {
+    setOpenFilterMenu((prev) => (prev?.col === col ? null : { col, rect }));
+  }, []);
+  const handleGridEditChange = useCallback(
+    (val: string) => {
+      clearFormulaPickState();
+      setEditValue(val);
+    },
+    [clearFormulaPickState],
+  );
+  const handleCellInputFocus = useCallback(() => {
+    activeEditorRef.current = 'cell';
+  }, []);
+  const handleCellCaretChange = useCallback((start: number, end: number) => {
+    if (activeEditorRef.current === 'cell') {
+      formulaCaretRef.current = { start, end };
+      setFormulaCaretPos(start);
+    }
+  }, []);
+  const handleFormulaCellPointerDown = useCallback(
+    (addr: CellAddress, shiftKey: boolean) =>
+      applyFormulaReference(addr, shiftKey ? 'shift' : 'down'),
+    [applyFormulaReference],
+  );
+  const handleFormulaCellPointerDrag = useCallback(
+    (addr: CellAddress) => applyFormulaReference(addr, 'drag'),
+    [applyFormulaReference],
+  );
+  const handleFormulaCellPointerEnd = useCallback(() => {
+    // Keep picked span active so subsequent Shift+click or operator works naturally
+  }, []);
+  const handleExpandRows = useCallback(
+    () => updateActiveSheet((s) => ({ ...s, rowCount: s.rowCount + 25 })),
+    [updateActiveSheet],
+  );
+  const handleExpandCols = useCallback(
+    () => updateActiveSheet((s) => ({ ...s, colCount: s.colCount + 5 })),
+    [updateActiveSheet],
+  );
 
   // --- File Explorer Operations ---
   const handleCreateFile = async (parentDir: string, name: string, fileType: 'workbook' | 'csv') => {
@@ -3098,42 +3286,22 @@ export default function App() {
                 pendingCaret={pendingCaret}
                 autoFilter={activeAutoFilter}
                 hiddenRows={hiddenRows}
-                onOpenFilterMenu={(col, rect) =>
-                  setOpenFilterMenu((prev) => (prev?.col === col ? null : { col, rect }))
-                }
+                onOpenFilterMenu={handleOpenFilterMenu}
                 onSelect={setSelection}
                 onStartEdit={startEdit}
-                onEditChange={(val) => {
-                  clearFormulaPickState();
-                  setEditValue(val);
-                }}
-                onCellInputFocus={() => {
-                  activeEditorRef.current = 'cell';
-                }}
-                onCellCaretChange={(start, end) => {
-                  if (activeEditorRef.current === 'cell') {
-                    formulaCaretRef.current = { start, end };
-                    setFormulaCaretPos(start);
-                  }
-                }}
-                onFormulaCellPointerDown={(addr, shiftKey) =>
-                  applyFormulaReference(addr, shiftKey ? 'shift' : 'down')
-                }
-                onFormulaCellPointerDrag={(addr) => applyFormulaReference(addr, 'drag')}
-                onFormulaCellPointerEnd={() => {
-                  // Keep picked span active so subsequent Shift+click or operator works naturally
-                }}
+                onEditChange={handleGridEditChange}
+                onCellInputFocus={handleCellInputFocus}
+                onCellCaretChange={handleCellCaretChange}
+                onFormulaCellPointerDown={handleFormulaCellPointerDown}
+                onFormulaCellPointerDrag={handleFormulaCellPointerDrag}
+                onFormulaCellPointerEnd={handleFormulaCellPointerEnd}
                 onCommitEdit={commitEdit}
                 onCancelEdit={cancelEdit}
                 onEditKeyDown={handleFormulaEditorKeyDown}
                 onResizeCol={handleResizeCol}
                 onFillRange={handleFillRange}
-                onRequestExpandRows={() =>
-                  updateActiveSheet((s) => ({ ...s, rowCount: s.rowCount + 25 }))
-                }
-                onRequestExpandCols={() =>
-                  updateActiveSheet((s) => ({ ...s, colCount: s.colCount + 5 }))
-                }
+                onRequestExpandRows={handleExpandRows}
+                onRequestExpandCols={handleExpandCols}
               />
 
               {/* Mobile Formula Quick-Key Strip (visible while editing on narrow screens) */}
@@ -3443,103 +3611,117 @@ export default function App() {
         }
       />
 
-      {/* SQLite Explorer Modal */}
-      <SqliteExplorerModal
-        open={sqliteOpen}
-        session={sqliteSession}
-        tables={sqliteTables}
-        workspaceDbFiles={workspaceDbFiles}
-        hasActiveSheet={!!activeSheet}
-        loading={sqliteLoading}
-        errorMessage={sqliteError}
-        isDirty={sqliteDirty}
-        workspaceLabel={backend === 'local' && localRoot ? localRoot.name : 'Browser Workspace'}
-        onClose={() => setSqliteOpen(false)}
-        onPickLocalDbFile={(file) => void handlePickLocalDbFile(file)}
-        onOpenWorkspaceDb={(entry) => void openFile(entry.path)}
-        onCreateNewDb={handleCreateSqliteDb}
-        onDownloadDb={handleDownloadSqliteDb}
-        onDatabaseChanged={handlePersistSqliteChanges}
-        onDisconnect={handleDisconnectSqlite}
-        onInsertResult={(result, tabName, mode, query) => {
-          const sqlSource: SheetSqlSource | undefined = sqliteSession
-            ? {
-                query,
-                fileName: sqliteSession.fileName,
-                sourcePath: sqliteSession.sourcePath,
-                lastRefreshedAt: new Date().toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                }),
+      {/* Lazy-loaded Modals (code-split to keep initial bundle lean) */}
+      <Suspense fallback={null}>
+        {sqliteOpen && (
+          <SqliteExplorerModal
+            open={sqliteOpen}
+            session={sqliteSession}
+            tables={sqliteTables}
+            workspaceDbFiles={workspaceDbFiles}
+            hasActiveSheet={!!activeSheet}
+            loading={sqliteLoading}
+            errorMessage={sqliteError}
+            isDirty={sqliteDirty}
+            workspaceLabel={backend === 'local' && localRoot ? localRoot.name : 'Browser Workspace'}
+            onClose={() => setSqliteOpen(false)}
+            onPickLocalDbFile={(file) => void handlePickLocalDbFile(file)}
+            onOpenWorkspaceDb={(entry) => void openFile(entry.path)}
+            onCreateNewDb={handleCreateSqliteDb}
+            onDownloadDb={handleDownloadSqliteDb}
+            onDatabaseChanged={handlePersistSqliteChanges}
+            onDisconnect={handleDisconnectSqlite}
+            onInsertResult={(result, tabName, mode, query) => {
+              const sqlSource: SheetSqlSource | undefined = sqliteSession
+                ? {
+                    query,
+                    fileName: sqliteSession.fileName,
+                    sourcePath: sqliteSession.sourcePath,
+                    lastRefreshedAt: new Date().toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }),
+                  }
+                : undefined;
+              const built = buildSheetFromQueryResult(result, tabName, sqlSource);
+
+              if (!doc) {
+                void (async () => {
+                  try {
+                    const wb = createEmptyWorkbook(tabName);
+                    wb.sheets = [built];
+                    wb.activeSheetId = built.id;
+                    const targetPath = await createWorkspaceSpreadsheet(
+                      backend,
+                      localRoot,
+                      '',
+                      tabName,
+                      'workbook',
+                    );
+                    await writeWorkspaceFile(
+                      backend,
+                      localRoot,
+                      targetPath,
+                      JSON.stringify(wb, null, 2),
+                    );
+                    await refreshTree();
+                    await openFile(targetPath);
+                    showToast(`Inserted ${result.rowCount} rows into “${tabName}”`);
+                  } catch (err) {
+                    showToast(
+                      err instanceof Error ? err.message : 'Failed to create workbook from query',
+                      'err',
+                    );
+                  }
+                })();
+                return;
               }
-            : undefined;
-          const built = buildSheetFromQueryResult(result, tabName, sqlSource);
 
-          if (!doc) {
-            void (async () => {
-              const wb = createEmptyWorkbook(tabName);
-              wb.sheets = [built];
-              wb.activeSheetId = built.id;
-              const targetPath = await createWorkspaceSpreadsheet(
-                backend,
-                localRoot,
-                '',
-                tabName,
-                'workbook',
-              );
-              await writeWorkspaceFile(
-                backend,
-                localRoot,
-                targetPath,
-                JSON.stringify(wb, null, 2),
-              );
-              await refreshTree();
-              await openFile(targetPath);
-              showToast(`Inserted ${result.rowCount} rows into “${tabName}”`);
-            })();
-            return;
-          }
+              if (mode === 'new-sheet') {
+                updateWorkbook((wb) => ({
+                  ...wb,
+                  sheets: [...wb.sheets, built],
+                  activeSheetId: built.id,
+                }));
+                setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+                showToast(`Added tab “${tabName}” (${result.rowCount} rows)`);
+              } else {
+                updateActiveSheet((cur) => ({ ...built, id: cur.id, name: cur.name }));
+                setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+                showToast(`Inserted ${result.rowCount} rows into “${activeSheet?.name || tabName}”`);
+              }
+            }}
+          />
+        )}
 
-          if (mode === 'new-sheet') {
-            updateWorkbook((wb) => ({
-              ...wb,
-              sheets: [...wb.sheets, built],
-              activeSheetId: built.id,
-            }));
-            setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
-            showToast(`Added tab “${tabName}” (${result.rowCount} rows)`);
-          } else {
-            updateActiveSheet((cur) => ({ ...built, id: cur.id, name: cur.name }));
-            setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
-            showToast(`Inserted ${result.rowCount} rows into “${activeSheet?.name || tabName}”`);
-          }
-        }}
-      />
+        {shareModalOpen && (
+          <ShareModal
+            open={shareModalOpen}
+            doc={doc}
+            selection={selection}
+            onClose={() => setShareModalOpen(false)}
+            onToast={showToast}
+            onOpenExportCsv={() => setModal({ type: 'export-csv' })}
+          />
+        )}
 
-      {/* Share Link Modal */}
-      <ShareModal
-        open={shareModalOpen}
-        doc={doc}
-        selection={selection}
-        onClose={() => setShareModalOpen(false)}
-        onToast={showToast}
-        onOpenExportCsv={() => setModal({ type: 'export-csv' })}
-      />
+        {shortcutsOpen && (
+          <KeyboardShortcutsModal
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+          />
+        )}
 
-      {/* Keyboard Shortcuts Modal */}
-      <KeyboardShortcutsModal
-        open={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-      />
-
-      {/* Function Reference Documentation Modal */}
-      <FunctionDocsModal
-        open={functionDocsState.open}
-        initialFunctionName={functionDocsState.fnName}
-        isEditing={Boolean(editingCell)}
-        onInsertExample={(example) => startEdit(selection.start, example)}
-        onClose={() => setFunctionDocsState((prev) => ({ ...prev, open: false }))}
-      />
+        {functionDocsState.open && (
+          <FunctionDocsModal
+            open={functionDocsState.open}
+            initialFunctionName={functionDocsState.fnName}
+            isEditing={Boolean(editingCell)}
+            onInsertExample={(example) => startEdit(selection.start, example)}
+            onClose={() => setFunctionDocsState((prev) => ({ ...prev, open: false }))}
+          />
+        )}
+      </Suspense>
 
       {/* Range Filter Column Popover */}
       {openFilterMenu && activeSheet && activeAutoFilter && (

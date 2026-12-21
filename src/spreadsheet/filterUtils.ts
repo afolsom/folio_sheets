@@ -1,4 +1,4 @@
-import { cellKey, formatDisplayValue } from './formulaEngine';
+import { cellKey, formatDisplayValue, isErrorValue } from './formulaEngine';
 import type { CellData, EvalValue, SheetAutoFilter, SheetData } from './types';
 
 export interface FilterOption {
@@ -161,6 +161,11 @@ export function sortAutoFilterRange(
     if (aBlank && bBlank) return 0;
     if (aBlank) return 1;
     if (bBlank) return -1;
+    const aErr = isErrorValue(av);
+    const bErr = isErrorValue(bv);
+    if (aErr && bErr) return av.error.localeCompare(bv.error);
+    if (aErr) return 1;
+    if (bErr) return -1;
     if (typeof av === 'number' && typeof bv === 'number') {
       return asc ? av - bv : bv - av;
     }

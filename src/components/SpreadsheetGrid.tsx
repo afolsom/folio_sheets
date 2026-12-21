@@ -141,7 +141,7 @@ function cellCoordsFromPoint(clientX: number, clientY: number): CellAddress | nu
   return { row: r, col: c };
 }
 
-export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
+export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   sheet,
   evaluated,
   spilledFrom,
@@ -1080,4 +1080,5 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
       </div>
     </div>
   );
-};
+});
+SpreadsheetGrid.displayName = 'SpreadsheetGrid';
