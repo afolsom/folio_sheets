@@ -5,6 +5,7 @@ import {
   ArrowDownZA,
   ArrowUpAZ,
   Bold,
+  BookOpen,
   Database,
   Download,
   Eraser,
@@ -53,6 +54,7 @@ interface FormatToolbarProps {
   filterCount: number;
   onToggleFilter: () => void;
   onOpenFind: () => void;
+  onOpenFunctionDocs: () => void;
   onOpenSqlite: () => void;
   onImportCsv: () => void;
   onExportCsv: () => void;
@@ -112,6 +114,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   filterCount,
   onToggleFilter,
   onOpenFind,
+  onOpenFunctionDocs,
   onOpenSqlite,
   onImportCsv,
   onExportCsv,
@@ -382,7 +385,17 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
 
       <div className="flex-1 min-w-2" />
 
-      {/* SQLite & CSV Import / Export */}
+      {/* Function Reference, SQLite & CSV Import / Export */}
+      <button
+        type="button"
+        onClick={onOpenFunctionDocs}
+        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer mr-1"
+        title="Searchable function documentation"
+        aria-label="Function documentation"
+      >
+        <BookOpen className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">Functions</span>
+      </button>
       <button
         type="button"
         onClick={onOpenSqlite}

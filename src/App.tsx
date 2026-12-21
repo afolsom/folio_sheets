@@ -1,5 +1,6 @@
 import {
   ArrowDownToLine,
+  BookOpen,
   Check,
   ChevronRight,
   ClipboardPaste,
@@ -26,6 +27,7 @@ import { FileSidebar } from './components/FileSidebar';
 import { FilterPopover } from './components/FilterPopover';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
+import { FunctionDocsModal } from './components/FunctionDocsModal';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ShareModal } from './components/ShareModal';
@@ -168,6 +170,10 @@ export default function App() {
   const [modal, setModal] = useState<ModalState>({ type: 'none' });
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [functionDocsState, setFunctionDocsState] = useState<{
+    open: boolean;
+    fnName: string | null;
+  }>({ open: false, fnName: null });
   const [confirmDiscardPreview, setConfirmDiscardPreview] = useState(false);
   const [missingLinkPath, setMissingLinkPath] = useState<string | null>(null);
   const [pendingReconnectLink, setPendingReconnectLink] = useState<
@@ -1830,6 +1836,8 @@ export default function App() {
         return;
       }
 
+      if (functionDocsState.open) return;
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setModal({ type: 'find-replace' });
@@ -2719,6 +2727,7 @@ export default function App() {
                 filterCount={filterColCount}
                 onToggleFilter={handleToggleFilter}
                 onOpenFind={() => setModal({ type: 'find-replace' })}
+                onOpenFunctionDocs={() => setFunctionDocsState({ open: true, fnName: null })}
                 onOpenSqlite={() => setSqliteOpen(true)}
                 onImportCsv={() => csvInputRef.current?.click()}
                 onExportCsv={() => setModal({ type: 'export-csv' })}
@@ -2979,20 +2988,37 @@ export default function App() {
                       Insert function
                     </div>
                     {FORMULA_CATALOG.map((fn) => (
-                      <button
+                      <div
                         key={fn.name}
-                        type="button"
-                        onClick={() => {
-                          setShowFnMenu(false);
-                          startEdit(selection.start, `=${fn.signature}`);
-                        }}
-                        className="flex w-full flex-col px-3 py-2.5 sm:py-1.5 text-left hover:bg-[#ECFDF5] cursor-pointer"
+                        className="flex w-full items-center gap-1 pr-2 hover:bg-[#ECFDF5]"
                       >
-                        <span className="font-mono text-xs font-semibold text-[#065F46]">
-                          ={fn.signature}
-                        </span>
-                        <span className="text-[11px] text-slate-500">{fn.desc}</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowFnMenu(false);
+                            startEdit(selection.start, `=${fn.signature}`);
+                          }}
+                          className="flex min-w-0 flex-1 flex-col py-2.5 sm:py-1.5 pl-3 pr-1 text-left cursor-pointer"
+                        >
+                          <span className="font-mono text-xs font-semibold text-[#065F46] truncate">
+                            ={fn.signature}
+                          </span>
+                          <span className="text-[11px] text-slate-500 truncate">{fn.desc}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setShowFnMenu(false);
+                            setFunctionDocsState({ open: true, fnName: fn.name });
+                          }}
+                          className="shrink-0 inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-white hover:text-[#0D6E52] transition-colors cursor-pointer"
+                          title={`Open ${fn.name} documentation`}
+                          aria-label={`Open ${fn.name} documentation`}
+                        >
+                          <BookOpen className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -3003,6 +3029,7 @@ export default function App() {
                     activeIndex={helperActiveIndex}
                     onHoverIndex={setHelperActiveIndex}
                     onSelectFunction={handleAcceptFormulaSuggestion}
+                    onOpenDocs={(fnName) => setFunctionDocsState({ open: true, fnName })}
                     onClose={() => setFormulaHelperOpen(false)}
                   />
                 )}
@@ -3503,6 +3530,15 @@ export default function App() {
       <KeyboardShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+
+      {/* Function Reference Documentation Modal */}
+      <FunctionDocsModal
+        open={functionDocsState.open}
+        initialFunctionName={functionDocsState.fnName}
+        isEditing={Boolean(editingCell)}
+        onInsertExample={(example) => startEdit(selection.start, example)}
+        onClose={() => setFunctionDocsState((prev) => ({ ...prev, open: false }))}
       />
 
       {/* Range Filter Column Popover */}

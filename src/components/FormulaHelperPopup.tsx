@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { BookOpen, X } from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
 import {
   type FormulaDoc,
@@ -11,6 +11,7 @@ interface FormulaHelperPopupProps {
   activeIndex: number;
   onHoverIndex: (index: number) => void;
   onSelectFunction: (fn: FormulaDoc) => void;
+  onOpenDocs?: (fnName: string) => void;
   onClose: () => void;
 }
 
@@ -19,6 +20,7 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
   activeIndex,
   onHoverIndex,
   onSelectFunction,
+  onOpenDocs,
   onClose,
 }) => {
   const { autocomplete, signature } = analysis;
@@ -80,15 +82,29 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
               </div>
               <p className="mt-0.5 text-[11px] text-slate-500">{signature.fn.summary}</p>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="shrink-0 inline-flex h-8 w-8 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
-              title="Close formula helper"
-              aria-label="Close formula helper"
-            >
-              <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {onOpenDocs && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDocs(signature.fn.name)}
+                  className="inline-flex h-8 sm:h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:border-[#0D6E52]/50 hover:bg-[#ECFDF5] hover:text-[#0D6E52] transition-colors cursor-pointer"
+                  title={`Open ${signature.fn.name} documentation`}
+                  aria-label={`Open ${signature.fn.name} documentation`}
+                >
+                  <BookOpen className="h-3 w-3" />
+                  <span className="hidden sm:inline">Docs</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="shrink-0 inline-flex h-8 w-8 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
+                title="Close formula helper"
+                aria-label="Close formula helper"
+              >
+                <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              </button>
+            </div>
           </div>
 
           {!autocomplete && signature.fn.params.length > 0 && (
@@ -166,31 +182,49 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
             {autocomplete.matches.map((fn, idx) => {
               const isHighlighted = idx === activeIndex;
               return (
-                <button
+                <div
                   key={fn.name}
-                  type="button"
                   data-helper-idx={idx}
                   onMouseEnter={() => onHoverIndex(idx)}
-                  onClick={() => onSelectFunction(fn)}
-                  className={`flex w-full flex-col gap-0.5 px-3 py-1.5 text-left transition-colors cursor-pointer ${
+                  className={`flex w-full items-center gap-1 pr-2 transition-colors ${
                     isHighlighted ? 'bg-[#ECFDF5]' : 'hover:bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="font-mono text-xs truncate">
-                      <span className={`font-semibold ${isHighlighted ? 'text-[#065F46]' : 'text-slate-900'}`}>
-                        {fn.name}
+                  <button
+                    type="button"
+                    onClick={() => onSelectFunction(fn)}
+                    className="flex min-w-0 flex-1 flex-col gap-0.5 py-1.5 pl-3 pr-1 text-left cursor-pointer"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-mono text-xs truncate">
+                        <span className={`font-semibold ${isHighlighted ? 'text-[#065F46]' : 'text-slate-900'}`}>
+                          {fn.name}
+                        </span>
+                        <span className="text-slate-400">
+                          ({fn.params.map(formatParamSignature).join(', ')})
+                        </span>
                       </span>
-                      <span className="text-slate-400">
-                        ({fn.params.map(formatParamSignature).join(', ')})
+                      <span className="shrink-0 text-[10px] font-medium text-slate-400">
+                        {fn.category}
                       </span>
-                    </span>
-                    <span className="shrink-0 text-[10px] font-medium text-slate-400">
-                      {fn.category}
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-slate-500 truncate">{fn.summary}</span>
-                </button>
+                    </div>
+                    <span className="text-[11px] text-slate-500 truncate">{fn.summary}</span>
+                  </button>
+                  {onOpenDocs && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenDocs(fn.name);
+                      }}
+                      className="shrink-0 inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-white hover:text-[#0D6E52] transition-colors cursor-pointer"
+                      title={`Open ${fn.name} documentation`}
+                      aria-label={`Open ${fn.name} documentation`}
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>
