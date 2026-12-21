@@ -4423,15 +4423,40 @@ export default function App() {
 
           {/* Drag-from-sidebar Split Screen Drop Overlay */}
           {draggingSidebarFile && (
-            <div className="pointer-events-auto absolute inset-0 z-40 grid grid-cols-2 gap-3 bg-white/60 p-3 backdrop-blur-[1px]">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const side: 'left' | 'right' =
+                  e.clientX - rect.left < rect.width / 2 ? 'left' : 'right';
+                const droppedPath =
+                  e.dataTransfer.getData('text/ledgergrid-path') || draggingSidebarFile.path;
+                setDraggingSidebarFile(null);
+                setDropHoverSide(null);
+                if (droppedPath) void openSplitFile(droppedPath, side);
+              }}
+              className="pointer-events-auto absolute inset-0 z-40 grid grid-cols-2 gap-3 bg-white/65 p-3 backdrop-blur-[1px]"
+            >
               <div
+                onDragEnter={(e) => {
+                  e.preventDefault();
+                  setDropHoverSide('left');
+                }}
                 onDragOver={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   e.dataTransfer.dropEffect = 'copy';
                   if (dropHoverSide !== 'left') setDropHoverSide('left');
                 }}
-                onDragLeave={() => {
-                  setDropHoverSide((prev) => (prev === 'left' ? null : prev));
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setDropHoverSide((prev) => (prev === 'left' ? null : prev));
+                  }
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
@@ -4444,25 +4469,32 @@ export default function App() {
                 }}
                 className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed transition-colors ${
                   dropHoverSide === 'left'
-                    ? 'border-[#0D6E52] bg-[#ECFDF5]/90 text-[#065F46]'
-                    : 'border-slate-300 bg-white/80 text-slate-600'
+                    ? 'border-[#0D6E52] bg-[#ECFDF5]/95 text-[#065F46]'
+                    : 'border-slate-300 bg-white/85 text-slate-600'
                 }`}
               >
-                <PanelLeft className="h-7 w-7" />
-                <span className="text-sm font-semibold">Split left</span>
-                <span className="max-w-[80%] truncate text-xs opacity-75">
+                <PanelLeft className="pointer-events-none h-7 w-7" />
+                <span className="pointer-events-none text-sm font-semibold">Split left</span>
+                <span className="pointer-events-none max-w-[80%] truncate text-xs opacity-75">
                   {draggingSidebarFile.name}
                 </span>
               </div>
 
               <div
+                onDragEnter={(e) => {
+                  e.preventDefault();
+                  setDropHoverSide('right');
+                }}
                 onDragOver={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   e.dataTransfer.dropEffect = 'copy';
                   if (dropHoverSide !== 'right') setDropHoverSide('right');
                 }}
-                onDragLeave={() => {
-                  setDropHoverSide((prev) => (prev === 'right' ? null : prev));
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setDropHoverSide((prev) => (prev === 'right' ? null : prev));
+                  }
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
@@ -4475,13 +4507,13 @@ export default function App() {
                 }}
                 className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed transition-colors ${
                   dropHoverSide === 'right'
-                    ? 'border-[#0D6E52] bg-[#ECFDF5]/90 text-[#065F46]'
-                    : 'border-slate-300 bg-white/80 text-slate-600'
+                    ? 'border-[#0D6E52] bg-[#ECFDF5]/95 text-[#065F46]'
+                    : 'border-slate-300 bg-white/85 text-slate-600'
                 }`}
               >
-                <PanelRight className="h-7 w-7" />
-                <span className="text-sm font-semibold">Split right</span>
-                <span className="max-w-[80%] truncate text-xs opacity-75">
+                <PanelRight className="pointer-events-none h-7 w-7" />
+                <span className="pointer-events-none text-sm font-semibold">Split right</span>
+                <span className="pointer-events-none max-w-[80%] truncate text-xs opacity-75">
                   {draggingSidebarFile.name}
                 </span>
               </div>

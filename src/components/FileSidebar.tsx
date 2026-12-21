@@ -155,15 +155,36 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
     });
   };
 
+  const dragStartRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (dragStartRafRef.current !== null) {
+        window.cancelAnimationFrame(dragStartRafRef.current);
+      }
+    };
+  }, []);
+
   const handleDragStart = (e: React.DragEvent, entry: WorkspaceEntry) => {
     e.dataTransfer.setData('text/ledgergrid-path', entry.path);
-    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', entry.path);
+    e.dataTransfer.effectAllowed = 'copyMove';
     if (entry.type !== 'directory' && isSpreadsheetFile(entry.name)) {
-      onDragFileStart?.(entry);
+      if (dragStartRafRef.current !== null) {
+        window.cancelAnimationFrame(dragStartRafRef.current);
+      }
+      dragStartRafRef.current = window.requestAnimationFrame(() => {
+        dragStartRafRef.current = null;
+        onDragFileStart?.(entry);
+      });
     }
   };
 
   const handleDragEnd = () => {
+    if (dragStartRafRef.current !== null) {
+      window.cancelAnimationFrame(dragStartRafRef.current);
+      dragStartRafRef.current = null;
+    }
     setDropTarget(null);
     onDragFileEnd?.();
   };
@@ -246,7 +267,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                   toggleFolder(entry.path);
                 } else if (isSupported) {
                   onOpenFile(entry);
-                  onCloseMobile();
+                  if (!isDesktop) onCloseMobile();
                 }
               }}
               className={`flex flex-1 items-center gap-1.5 min-w-0 text-left ${
@@ -352,7 +373,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                           onClick={() => {
                             setMenuPath(null);
                             onOpenSplit(entry, 'left');
-                            onCloseMobile();
+                            if (!isDesktop) onCloseMobile();
                           }}
                           className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
                         >
@@ -364,7 +385,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                           onClick={() => {
                             setMenuPath(null);
                             onOpenSplit(entry, 'right');
-                            onCloseMobile();
+                            if (!isDesktop) onCloseMobile();
                           }}
                           className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
                         >
