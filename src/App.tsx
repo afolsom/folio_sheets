@@ -202,6 +202,7 @@ export default function App() {
     start: { row: 0, col: 0 },
     end: { row: 0, col: 0 },
   });
+  const [selectedCols, setSelectedCols] = useState<number[]>([]);
   const [editingCell, setEditingCell] = useState<CellAddress | null>(null);
   const [editValue, setEditValue] = useState('');
   const [addressDraft, setAddressDraft] = useState('A1');
@@ -353,13 +354,51 @@ export default function App() {
     return getFilterOptionsForColumn(activeSheet, evaluated, activeAutoFilter, openFilterMenu.col);
   }, [openFilterMenu, activeSheet, evaluated, activeAutoFilter]);
 
+  const selectedColsDisplayLabel = useMemo(() => {
+    if (selectedCols.length > 0) {
+      const sorted = Array.from(new Set(selectedCols)).sort((a, b) => a - b);
+      const parts: string[] = [];
+      let start = sorted[0];
+      let end = sorted[0];
+      for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i] === end + 1) {
+          end = sorted[i];
+        } else {
+          parts.push(
+            start === end
+              ? colIndexToLetter(start)
+              : `${colIndexToLetter(start)}:${colIndexToLetter(end)}`,
+          );
+          start = sorted[i];
+          end = sorted[i];
+        }
+      }
+      parts.push(
+        start === end
+          ? colIndexToLetter(start)
+          : `${colIndexToLetter(start)}:${colIndexToLetter(end)}`,
+      );
+      return parts.join(', ');
+    }
+    if (activeSheet) {
+      const n = normalizeRange(selection);
+      if (n.minRow === 0 && n.maxRow === activeSheet.rowCount - 1) {
+        return n.minCol === n.maxCol
+          ? colIndexToLetter(n.minCol)
+          : `${colIndexToLetter(n.minCol)}:${colIndexToLetter(n.maxCol)}`;
+      }
+    }
+    return formatRangeLabel(selection);
+  }, [selectedCols, selection, activeSheet]);
+
   useEffect(() => {
     setOpenFilterMenu(null);
+    setSelectedCols([]);
   }, [doc?.path, doc?.workbook.activeSheetId]);
 
   useEffect(() => {
-    setAddressDraft(formatRangeLabel(selection));
-  }, [selection]);
+    setAddressDraft(selectedColsDisplayLabel);
+  }, [selectedColsDisplayLabel]);
 
   useEffect(() => {
     const closeFn = (e: MouseEvent | TouchEvent) => {
@@ -1110,6 +1149,7 @@ export default function App() {
     }
     setEditingCell(null);
     setSelectedChartId(null);
+    setSelectedCols([]);
     setOpenFilterMenu(null);
     setHistory([]);
     setFuture([]);
@@ -1541,6 +1581,7 @@ export default function App() {
   mergesRef.current = activeSheet?.merges;
 
   const handleGridSelect = useCallback((range: SelectionRange) => {
+    setSelectedCols([]);
     const merges = mergesRef.current;
     if (!merges || merges.length === 0) {
       setSelection(range);
@@ -1563,15 +1604,49 @@ export default function App() {
     });
   }, []);
 
+  const handleSelectColumns = useCallback(
+    (cols: number[], anchorCol: number) => {
+      if (!activeSheet) return;
+      const unique = Array.from(new Set(cols))
+        .filter((c) => c >= 0 && c < activeSheet.colCount)
+        .sort((a, b) => a - b);
+      if (unique.length === 0) return;
+      // Normalize single contiguous run into regular selection so Shift/drag continues smoothly
+      const isContiguous = unique.every((col, idx) => idx === 0 || col === unique[idx - 1] + 1);
+      if (isContiguous && unique.length === 1) {
+        setSelectedCols([]);
+        setSelection({
+          start: { row: 0, col: unique[0] },
+          end: { row: activeSheet.rowCount - 1, col: unique[0] },
+        });
+        return;
+      }
+      if (isContiguous) {
+        setSelectedCols([]);
+        setSelection({
+          start: { row: 0, col: unique[0] },
+          end: { row: activeSheet.rowCount - 1, col: unique[unique.length - 1] },
+        });
+        return;
+      }
+      setSelectedCols(unique);
+      setSelection({
+        start: { row: 0, col: anchorCol },
+        end: { row: activeSheet.rowCount - 1, col: anchorCol },
+      });
+    },
+    [activeSheet],
+  );
+
   const mergeSelectionState = useMemo(() => {
     const norm = normalizeRange(selection);
     const isMulti = norm.maxRow > norm.minRow || norm.maxCol > norm.minCol;
     const overlapping = findOverlappingMerges(activeSheet?.merges, norm);
     return {
-      isMergedSelection: overlapping.length > 0,
-      canMergeCells: isMulti && overlapping.length === 0,
+      isMergedSelection: selectedCols.length === 0 && overlapping.length > 0,
+      canMergeCells: selectedCols.length === 0 && isMulti && overlapping.length === 0,
     };
-  }, [activeSheet?.merges, selection]);
+  }, [activeSheet?.merges, selection, selectedCols.length]);
 
   const { isMergedSelection, canMergeCells } = mergeSelectionState;
 
@@ -2020,26 +2095,53 @@ export default function App() {
   }, [clearFormulaPickState]);
 
   // --- Formatting Actions ---
+  const getTargetRanges = useCallback((): NormalizedRange[] => {
+    if (!activeSheet) return [];
+    if (selectedCols.length > 0) {
+      const sorted = Array.from(new Set(selectedCols))
+        .filter((c) => c >= 0 && c < activeSheet.colCount)
+        .sort((a, b) => a - b);
+      const runs: NormalizedRange[] = [];
+      for (const col of sorted) {
+        const last = runs[runs.length - 1];
+        if (last && col === last.maxCol + 1) {
+          last.maxCol = col;
+        } else {
+          runs.push({
+            minRow: 0,
+            maxRow: activeSheet.rowCount - 1,
+            minCol: col,
+            maxCol: col,
+          });
+        }
+      }
+      return runs;
+    }
+    return [normalizeRange(selection)];
+  }, [activeSheet, selection, selectedCols]);
+
   const applyStyleToSelection = useCallback(
     (updater: (prev: CellStyle | undefined) => CellStyle | undefined) => {
       if (!activeSheet) return;
-      const n = normalizeRange(selection);
+      const targets = getTargetRanges();
       updateActiveSheet((sheet) => {
         const cells = { ...sheet.cells };
-        for (let r = n.minRow; r <= n.maxRow; r++) {
-          for (let c = n.minCol; c <= n.maxCol; c++) {
-            const k = cellKey(r, c);
-            const cur = cells[k];
-            const nextStyle = updater(cur?.style);
-            const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
-            if (nextCell) cells[k] = nextCell;
-            else delete cells[k];
+        for (const n of targets) {
+          for (let r = n.minRow; r <= n.maxRow; r++) {
+            for (let c = n.minCol; c <= n.maxCol; c++) {
+              const k = cellKey(r, c);
+              const cur = cells[k];
+              const nextStyle = updater(cur?.style);
+              const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
+              if (nextCell) cells[k] = nextCell;
+              else delete cells[k];
+            }
           }
         }
         return { ...sheet, cells };
       });
     },
-    [activeSheet, selection, updateActiveSheet],
+    [activeSheet, getTargetRanges, updateActiveSheet],
   );
 
   const handleToggleStyle = (key: 'bold' | 'italic' | 'underline' | 'strikethrough' | 'wrap') => {
@@ -2071,37 +2173,39 @@ export default function App() {
 
   const handleSetBorders = (preset: BorderPreset) => {
     if (!activeSheet) return;
-    const n = normalizeRange(selection);
+    const targets = getTargetRanges();
     const thin = '#64748B';
     const thick = '#0F172A';
     updateActiveSheet((sheet) => {
       const cells = { ...sheet.cells };
-      for (let r = n.minRow; r <= n.maxRow; r++) {
-        for (let c = n.minCol; c <= n.maxCol; c++) {
-          const k = cellKey(r, c);
-          const cur = cells[k];
-          let borders: CellBorders | undefined;
-          if (preset === 'none') borders = undefined;
-          else if (preset === 'all') borders = { top: thin, right: thin, bottom: thin, left: thin };
-          else if (preset === 'outer') {
-            borders = {
-              ...(cur?.style?.borders || {}),
-              ...(r === n.minRow ? { top: thin } : {}),
-              ...(r === n.maxRow ? { bottom: thin } : {}),
-              ...(c === n.minCol ? { left: thin } : {}),
-              ...(c === n.maxCol ? { right: thin } : {}),
-            };
-          } else if (preset === 'bottom') {
-            borders = { ...(cur?.style?.borders || {}), bottom: thin };
-          } else if (preset === 'thick-bottom') {
-            borders = { ...(cur?.style?.borders || {}), bottom: thick };
-          } else if (preset === 'top-bottom') {
-            borders = { ...(cur?.style?.borders || {}), top: thin, bottom: thin };
+      for (const n of targets) {
+        for (let r = n.minRow; r <= n.maxRow; r++) {
+          for (let c = n.minCol; c <= n.maxCol; c++) {
+            const k = cellKey(r, c);
+            const cur = cells[k];
+            let borders: CellBorders | undefined;
+            if (preset === 'none') borders = undefined;
+            else if (preset === 'all') borders = { top: thin, right: thin, bottom: thin, left: thin };
+            else if (preset === 'outer') {
+              borders = {
+                ...(cur?.style?.borders || {}),
+                ...(r === n.minRow ? { top: thin } : {}),
+                ...(r === n.maxRow ? { bottom: thin } : {}),
+                ...(c === n.minCol ? { left: thin } : {}),
+                ...(c === n.maxCol ? { right: thin } : {}),
+              };
+            } else if (preset === 'bottom') {
+              borders = { ...(cur?.style?.borders || {}), bottom: thin };
+            } else if (preset === 'thick-bottom') {
+              borders = { ...(cur?.style?.borders || {}), bottom: thick };
+            } else if (preset === 'top-bottom') {
+              borders = { ...(cur?.style?.borders || {}), top: thin, bottom: thin };
+            }
+            const nextStyle: CellStyle = { ...(cur?.style || {}), borders };
+            const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
+            if (nextCell) cells[k] = nextCell;
+            else delete cells[k];
           }
-          const nextStyle: CellStyle = { ...(cur?.style || {}), borders };
-          const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
-          if (nextCell) cells[k] = nextCell;
-          else delete cells[k];
         }
       }
       return { ...sheet, cells };
@@ -2115,21 +2219,23 @@ export default function App() {
   // --- Clear, Copy, Cut, Paste ---
   const clearSelectedCells = useCallback(() => {
     if (!activeSheet) return;
-    const n = normalizeRange(selection);
+    const targets = getTargetRanges();
     updateActiveSheet((sheet) => {
       const cells = { ...sheet.cells };
-      for (let r = n.minRow; r <= n.maxRow; r++) {
-        for (let c = n.minCol; c <= n.maxCol; c++) {
-          const k = cellKey(r, c);
-          const cur = cells[k];
-          if (!cur) continue;
-          if (cur.style) cells[k] = { raw: '', style: cur.style };
-          else delete cells[k];
+      for (const n of targets) {
+        for (let r = n.minRow; r <= n.maxRow; r++) {
+          for (let c = n.minCol; c <= n.maxCol; c++) {
+            const k = cellKey(r, c);
+            const cur = cells[k];
+            if (!cur) continue;
+            if (cur.style) cells[k] = { raw: '', style: cur.style };
+            else delete cells[k];
+          }
         }
       }
       return { ...sheet, cells };
     });
-  }, [activeSheet, selection, updateActiveSheet]);
+  }, [activeSheet, getTargetRanges, updateActiveSheet]);
 
   const internalClipboardRef = useRef<string | null>(null);
 
@@ -2826,6 +2932,7 @@ export default function App() {
 
       const { row, col } = selection.start;
       const moveSelection = (nr: number, nc: number, extend: boolean) => {
+        setSelectedCols([]);
         const clampedR = Math.max(0, Math.min(activeSheet.rowCount - 1, nr));
         const clampedC = Math.max(0, Math.min(activeSheet.colCount - 1, nc));
         const landMerge = findMergeAt(activeSheet.merges, clampedR, clampedC);
@@ -3323,7 +3430,7 @@ export default function App() {
     if (!activeSheet) return;
     const ref = parseCellRef(addressDraft);
     if (!ref) {
-      setAddressDraft(formatRangeLabel(selection));
+      setAddressDraft(selectedColsDisplayLabel);
       return;
     }
     const r = Math.min(activeSheet.rowCount - 1, Math.max(0, ref.row));
@@ -3785,7 +3892,7 @@ export default function App() {
                   <input
                     value={addressDraft}
                     onChange={(e) => setAddressDraft(e.target.value.toUpperCase())}
-                    onBlur={() => setAddressDraft(formatRangeLabel(selection))}
+                    onBlur={() => setAddressDraft(selectedColsDisplayLabel)}
                     className="h-11 sm:h-9 w-16 sm:w-20 border-r border-slate-200 px-1.5 sm:px-2 text-center font-mono text-[16px] sm:text-xs font-semibold text-slate-800 focus:bg-slate-50 focus:outline-none"
                     aria-label="Cell reference"
                     title="Active cell or range (type e.g. D12 and press Enter)"
@@ -4081,6 +4188,7 @@ export default function App() {
                 spillRanges={evalResult.spillRanges}
                 spillErrors={evalResult.spillErrors}
                 selection={selection}
+                selectedCols={selectedCols}
                 editingCell={editingCell}
                 editValue={editValue}
                 pendingCaret={pendingCaret}
@@ -4088,6 +4196,7 @@ export default function App() {
                 hiddenRows={hiddenRows}
                 onOpenFilterMenu={handleOpenFilterMenu}
                 onSelect={handleGridSelect}
+                onSelectColumns={handleSelectColumns}
                 onStartEdit={startEdit}
                 onEditChange={handleGridEditChange}
                 onCellInputFocus={handleCellInputFocus}
@@ -4227,7 +4336,7 @@ export default function App() {
                 return (
                   <div className="md:hidden flex shrink-0 items-center justify-between gap-2 border-t border-emerald-200/80 bg-[#ECFDF5] px-2.5 py-1.5">
                     <div className="flex items-center gap-2 min-w-0 text-[11px] font-mono tabular-nums text-[#065F46] overflow-x-auto no-scrollbar">
-                      <span className="font-semibold shrink-0">{formatRangeLabel(selection)}</span>
+                      <span className="font-semibold shrink-0">{selectedColsDisplayLabel}</span>
                       {!isSingle && selectionStats && selectionStats.numericCount > 0 ? (
                         <span className="shrink-0">
                           Sum {selectionStats.sum.toLocaleString(undefined, { maximumFractionDigits: 2 })}
