@@ -22,6 +22,7 @@ import {
   SaveAll,
   Scissors,
   Share2,
+  Table2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -34,7 +35,10 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
 import { type SplitPaneHandle, SplitPaneViewer } from './components/SplitPaneViewer';
 import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
-import { type FormulaDoc, analyzeFormulaAtCaret } from './spreadsheet/formulaDocs';
+import {
+  type FormulaAutocompleteItem,
+  analyzeFormulaAtCaret,
+} from './spreadsheet/formulaDocs';
 
 const ChartsModal = React.lazy(() =>
   import('./components/ChartsModal').then((m) => ({ default: m.ChartsModal })),
@@ -50,6 +54,9 @@ const ShareModal = React.lazy(() =>
 );
 const SqliteExplorerModal = React.lazy(() =>
   import('./components/SqliteExplorerModal').then((m) => ({ default: m.SqliteExplorerModal })),
+);
+const TableModal = React.lazy(() =>
+  import('./components/TableModal').then((m) => ({ default: m.TableModal })),
 );
 
 const EMPTY_HIDDEN_ROWS = new Set<number>();
@@ -98,10 +105,27 @@ import type {
   SheetChart,
   SheetData,
   SheetSqlSource,
+  SheetTable,
   StorageBackend,
+  TableStyleId,
   WorkbookData,
   WorkspaceEntry,
 } from './spreadsheet/types';
+import {
+  TABLE_THEME_LIST,
+  buildDefaultTotalFormula,
+  buildWorkbookTableAutocompleteList,
+  createTableId,
+  findTableAt,
+  formatRangeA1,
+  getTableColumnFields,
+  getTableDataBounds,
+  renameTableInFormula,
+  shiftTablesOnDeleteCol,
+  shiftTablesOnDeleteRow,
+  shiftTablesOnInsertCol,
+  shiftTablesOnInsertRow,
+} from './spreadsheet/tableUtils';
 import {
   computeDefaultChartLayout,
   duplicateChart,
@@ -217,6 +241,11 @@ export default function App() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [chartsOpen, setChartsOpen] = useState(false);
+  const [tableModalState, setTableModalState] = useState<{
+    open: boolean;
+    mode: 'create' | 'manage';
+    tableId?: string | null;
+  }>({ open: false, mode: 'create', tableId: null });
   const [selectedChartId, setSelectedChartId] = useState<string | null>(null);
   const [editingChartId, setEditingChartId] = useState<string | null>(null);
   const [functionDocsState, setFunctionDocsState] = useState<{
@@ -327,9 +356,25 @@ export default function App() {
         spillErrors: {},
       };
     }
-    return evaluateSheetWithSpills(activeSheet);
-  }, [activeSheet]);
+    return evaluateSheetWithSpills(activeSheet, doc?.workbook);
+  }, [activeSheet, doc?.workbook]);
   const evaluated = evalResult.values;
+
+  const workbookTableCount = useMemo(
+    () => (doc?.workbook.sheets ?? []).reduce((sum, s) => sum + (s.tables?.length ?? 0), 0),
+    [doc?.workbook.sheets],
+  );
+  const workbookTableHints = useMemo(
+    () => buildWorkbookTableAutocompleteList(doc?.workbook, activeSheet, evaluated),
+    [doc?.workbook, activeSheet, evaluated],
+  );
+  const activeTable = useMemo(
+    () =>
+      activeSheet
+        ? findTableAt(activeSheet.tables, selection.start.row, selection.start.col) ?? null
+        : null,
+    [activeSheet, selection.start.row, selection.start.col],
+  );
 
   const activeKey = cellKey(selection.start.row, selection.start.col);
   const activeCell = activeSheet?.cells[activeKey];
@@ -1430,6 +1475,346 @@ export default function App() {
     [updateActiveSheet],
   );
 
+  // --- Structured Tables ---
+  const handleCreateTable = useCallback(
+    (opts: {
+      name: string;
+      range: NormalizedRange;
+      hasHeaders: boolean;
+      bandedRows: boolean;
+      showTotalsRow: boolean;
+      style: TableStyleId;
+      seedBlankHeaders: boolean;
+    }) => {
+      if (!activeSheet) return;
+      const shouldAppendTotalsRow = opts.showTotalsRow && !opts.seedBlankHeaders;
+      const tableRange: NormalizedRange = shouldAppendTotalsRow
+        ? { ...opts.range, maxRow: opts.range.maxRow + 1 }
+        : { ...opts.range };
+      const newTable: SheetTable = {
+        id: createTableId(),
+        name: opts.name,
+        range: tableRange,
+        hasHeaders: opts.hasHeaders,
+        bandedRows: opts.bandedRows,
+        showTotalsRow: opts.showTotalsRow,
+        style: opts.style,
+      };
+
+      updateActiveSheet((sheet) => {
+        const nextCells = { ...sheet.cells };
+        const nextRowCount = Math.max(sheet.rowCount, tableRange.maxRow + 1);
+        const nextColCount = Math.max(sheet.colCount, tableRange.maxCol + 1);
+
+        if (opts.seedBlankHeaders) {
+          let idx = 1;
+          for (let c = tableRange.minCol; c <= tableRange.maxCol; c++) {
+            const hk = cellKey(tableRange.minRow, c);
+            if (!nextCells[hk] || nextCells[hk].raw.trim() === '') {
+              nextCells[hk] = { raw: `Column ${idx}` };
+            }
+            idx++;
+          }
+        }
+
+        if (opts.showTotalsRow) {
+          const tempSheet: SheetData = { ...sheet, cells: nextCells, rowCount: nextRowCount, colCount: nextColCount };
+          const fields = getTableColumnFields(newTable, tempSheet, evaluated);
+          fields.forEach((field, offset) => {
+            const tk = cellKey(tableRange.maxRow, field.col);
+            const val = buildDefaultTotalFormula(
+              newTable,
+              tempSheet,
+              field.col,
+              offset,
+              field.name,
+              evaluated,
+            );
+            if (val) nextCells[tk] = { raw: val };
+          });
+        }
+
+        return {
+          ...sheet,
+          rowCount: nextRowCount,
+          colCount: nextColCount,
+          cells: nextCells,
+          tables: [...(sheet.tables ?? []), newTable],
+        };
+      });
+
+      setSelection({
+        start: { row: tableRange.minRow, col: tableRange.minCol },
+        end: { row: tableRange.maxRow, col: tableRange.maxCol },
+      });
+      showToast(`Table "${opts.name}" created (${formatRangeA1(tableRange)})`);
+    },
+    [activeSheet, evaluated, showToast, updateActiveSheet],
+  );
+
+  const handleUpdateTable = useCallback(
+    (
+      sheetId: string,
+      tableId: string,
+      updates: {
+        name?: string;
+        range?: NormalizedRange;
+        bandedRows?: boolean;
+        showTotalsRow?: boolean;
+        style?: TableStyleId;
+      },
+    ) => {
+      if (!doc) return;
+      const targetSheet = doc.workbook.sheets.find((s) => s.id === sheetId);
+      const existing = targetSheet?.tables?.find((t) => t.id === tableId);
+      if (!targetSheet || !existing) return;
+
+      const oldName = existing.name;
+      const nextName = updates.name?.trim() || oldName;
+      const isRename = nextName !== oldName;
+      const wasTotals = Boolean(existing.showTotalsRow);
+      const wantTotals =
+        updates.showTotalsRow !== undefined ? updates.showTotalsRow : wasTotals;
+
+      updateWorkbook((wb) => {
+        const sheets = wb.sheets.map((s) => {
+          let cells = s.cells;
+          let cellsCopied = false;
+          const ensureCells = () => {
+            if (!cellsCopied) {
+              cells = { ...s.cells };
+              cellsCopied = true;
+            }
+          };
+
+          // Automatically update structured references across ALL sheets on rename
+          if (isRename) {
+            for (const [k, cell] of Object.entries(s.cells)) {
+              if (cell?.raw?.startsWith('=')) {
+                const updatedRaw = renameTableInFormula(cell.raw, oldName, nextName);
+                if (updatedRaw !== cell.raw) {
+                  ensureCells();
+                  cells[k] = { ...cell, raw: updatedRaw };
+                }
+              }
+            }
+          }
+
+          if (s.id !== sheetId) {
+            return cellsCopied ? { ...s, cells } : s;
+          }
+
+          let nextRange: NormalizedRange = updates.range
+            ? { ...updates.range }
+            : { ...existing.range };
+          let nextRowCount = Math.max(s.rowCount, nextRange.maxRow + 1);
+          const nextColCount = Math.max(s.colCount, nextRange.maxCol + 1);
+
+          // Safely append or remove the totals row when toggled (only if range wasn't manually resized)
+          if (!updates.range && wantTotals !== wasTotals) {
+            if (wantTotals) {
+              nextRange = { ...nextRange, maxRow: nextRange.maxRow + 1 };
+              nextRowCount = Math.max(nextRowCount, nextRange.maxRow + 1);
+            } else {
+              ensureCells();
+              for (let c = existing.range.minCol; c <= existing.range.maxCol; c++) {
+                delete cells[cellKey(existing.range.maxRow, c)];
+              }
+              nextRange = {
+                ...nextRange,
+                maxRow: Math.max(nextRange.minRow + 1, nextRange.maxRow - 1),
+              };
+            }
+          }
+
+          const updatedTable: SheetTable = {
+            ...existing,
+            name: nextName,
+            range: nextRange,
+            bandedRows:
+              updates.bandedRows !== undefined ? updates.bandedRows : existing.bandedRows,
+            showTotalsRow: wantTotals,
+            style: updates.style !== undefined ? updates.style : existing.style,
+          };
+
+          // Seed default totals formulas when enabling totals row
+          if (wantTotals && !wasTotals) {
+            ensureCells();
+            const sheetForEval: SheetData = {
+              ...s,
+              cells,
+              rowCount: nextRowCount,
+              colCount: nextColCount,
+            };
+            const evalForTotals = s.id === activeSheet?.id ? evaluated : {};
+            const fields = getTableColumnFields(updatedTable, sheetForEval, evalForTotals);
+            fields.forEach((field, offset) => {
+              const tk = cellKey(nextRange.maxRow, field.col);
+              const existingRaw = cells[tk]?.raw?.trim() ?? '';
+              if (!existingRaw) {
+                const formula = buildDefaultTotalFormula(
+                  updatedTable,
+                  sheetForEval,
+                  field.col,
+                  offset,
+                  field.name,
+                  evalForTotals,
+                );
+                if (formula) cells[tk] = { raw: formula };
+              }
+            });
+          }
+
+          return {
+            ...s,
+            rowCount: nextRowCount,
+            colCount: nextColCount,
+            cells,
+            tables: (s.tables ?? []).map((t) => (t.id === tableId ? updatedTable : t)),
+          };
+        });
+        return { ...wb, sheets };
+      });
+
+      if (isRename) {
+        showToast(`Renamed table "${oldName}" to "${nextName}" and updated formulas`);
+      } else {
+        showToast(`Updated table "${nextName}"`);
+      }
+    },
+    [activeSheet?.id, doc, evaluated, showToast, updateWorkbook],
+  );
+
+  const handleConvertTableToRange = useCallback(
+    (sheetId: string, tableId: string) => {
+      const targetSheet = doc?.workbook.sheets.find((s) => s.id === sheetId);
+      const existing = targetSheet?.tables?.find((t) => t.id === tableId);
+      if (!existing) return;
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId) return s;
+          const next = (s.tables ?? []).filter((t) => t.id !== tableId);
+          return { ...s, tables: next.length > 0 ? next : undefined };
+        }),
+      }));
+      showToast(`Converted "${existing.name}" back to a normal range`);
+    },
+    [doc?.workbook.sheets, showToast, updateWorkbook],
+  );
+
+  const handleAddTableRow = useCallback(
+    (tableId: string) => {
+      if (!activeSheet) return;
+      const target = activeSheet.tables?.find((t) => t.id === tableId);
+      if (!target) return;
+      const bounds = getTableDataBounds(target);
+      const insertAt = target.showTotalsRow ? target.range.maxRow : bounds.maxRow + 1;
+
+      updateActiveSheet((sheet) => {
+        const nextRowCount = Math.max(sheet.rowCount, insertAt + 2);
+        const cells: Record<string, CellData> = {};
+        if (target.showTotalsRow) {
+          // Shift cells within the table columns down by 1 starting at the totals row
+          for (const [k, v] of Object.entries(sheet.cells)) {
+            const ref = parseCellRef(k);
+            if (!ref) continue;
+            if (
+              ref.row >= insertAt &&
+              ref.col >= target.range.minCol &&
+              ref.col <= target.range.maxCol
+            ) {
+              cells[cellKey(ref.row + 1, ref.col)] = v;
+            } else {
+              cells[k] = v;
+            }
+          }
+        } else {
+          Object.assign(cells, sheet.cells);
+        }
+        return {
+          ...sheet,
+          rowCount: nextRowCount,
+          cells,
+          tables: (sheet.tables ?? []).map((t) =>
+            t.id === tableId
+              ? { ...t, range: { ...t.range, maxRow: t.range.maxRow + 1 } }
+              : t,
+          ),
+        };
+      });
+
+      setSelection({
+        start: { row: insertAt, col: target.range.minCol },
+        end: { row: insertAt, col: target.range.minCol },
+      });
+      showToast(`Added row to "${target.name}"`);
+    },
+    [activeSheet, showToast, updateActiveSheet],
+  );
+
+  const handleJumpToTable = useCallback(
+    (sheetId: string, range: NormalizedRange) => {
+      if (doc && doc.workbook.activeSheetId !== sheetId) {
+        updateWorkbook((wb) => ({ ...wb, activeSheetId: sheetId }));
+      }
+      setSelection({
+        start: { row: range.minRow, col: range.minCol },
+        end: { row: range.maxRow, col: range.maxCol },
+      });
+    },
+    [doc, updateWorkbook],
+  );
+
+  const handleToggleTableFilter = useCallback(
+    (table: SheetTable) => {
+      if (!activeSheet) return;
+      const sameRange =
+        activeSheet.autoFilter &&
+        activeSheet.autoFilter.range.minRow === table.range.minRow &&
+        activeSheet.autoFilter.range.maxRow === table.range.maxRow &&
+        activeSheet.autoFilter.range.minCol === table.range.minCol &&
+        activeSheet.autoFilter.range.maxCol === table.range.maxCol;
+      if (sameRange) {
+        updateActiveSheet((s) => ({ ...s, autoFilter: undefined }));
+        setOpenFilterMenu(null);
+        showToast(`Filter turned off for "${table.name}"`);
+      } else {
+        const filterEndRow = table.showTotalsRow
+          ? Math.max(table.range.minRow, table.range.maxRow - 1)
+          : table.range.maxRow;
+        updateActiveSheet((s) => ({
+          ...s,
+          autoFilter: {
+            range: {
+              minRow: table.range.minRow,
+              maxRow: filterEndRow,
+              minCol: table.range.minCol,
+              maxCol: table.range.maxCol,
+            },
+            columns: {},
+          },
+        }));
+        showToast(`Filter enabled on "${table.name}"`);
+      }
+    },
+    [activeSheet, showToast, updateActiveSheet],
+  );
+
+  const handleCopyTableText = useCallback(
+    (text: string, label: string) => {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(text)
+          .then(() => showToast(`Copied ${label}`))
+          .catch(() => showToast(`Ready: ${label}`));
+      } else {
+        showToast(`Ready: ${label}`);
+      }
+    },
+    [showToast],
+  );
+
   const handleClearAllFilters = useCallback(() => {
     updateActiveSheet((s) => {
       if (!s.autoFilter) return s;
@@ -1986,12 +2371,17 @@ export default function App() {
     if (!editingCell || !editValue.startsWith('=')) {
       return { autocomplete: null, signature: null };
     }
-    return analyzeFormulaAtCaret(editValue, formulaCaretPos);
-  }, [editingCell, editValue, formulaCaretPos]);
+    return analyzeFormulaAtCaret(editValue, formulaCaretPos, workbookTableHints);
+  }, [editingCell, editValue, formulaCaretPos, workbookTableHints]);
 
   useEffect(() => {
     setHelperActiveIndex(0);
-  }, [helperAnalysis.autocomplete?.prefix, helperAnalysis.autocomplete?.matches.length]);
+  }, [
+    helperAnalysis.autocomplete?.mode,
+    helperAnalysis.autocomplete?.tableContextName,
+    helperAnalysis.autocomplete?.prefix,
+    helperAnalysis.autocomplete?.items.length,
+  ]);
 
   const isFormulaHelperVisible =
     formulaHelperOpen &&
@@ -2001,12 +2391,13 @@ export default function App() {
     (helperAnalysis.autocomplete !== null || helperAnalysis.signature !== null);
 
   const handleAcceptFormulaSuggestion = useCallback(
-    (fn: FormulaDoc) => {
+    (item: FormulaAutocompleteItem) => {
       const ac = helperAnalysis.autocomplete;
       const cur = editValueRef.current;
       const start = ac ? ac.replaceStart : cur.length;
       const end = ac ? ac.replaceEnd : cur.length;
-      const insertion = `${fn.name}(`;
+      const insertion =
+        item.kind === 'function' ? `${item.fn.name}(` : item.insertText;
       const nextValue = cur.slice(0, start) + insertion + cur.slice(end);
       const nextCaret = start + insertion.length;
       clearFormulaPickState();
@@ -2020,21 +2411,21 @@ export default function App() {
   const handleFormulaEditorKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>): boolean => {
       if (!isFormulaHelperVisible) return false;
-      const matches = helperAnalysis.autocomplete?.matches ?? [];
-      if (matches.length > 0) {
+      const items = helperAnalysis.autocomplete?.items ?? [];
+      if (items.length > 0) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
-          setHelperActiveIndex((i) => (i + 1) % matches.length);
+          setHelperActiveIndex((i) => (i + 1) % items.length);
           return true;
         }
         if (e.key === 'ArrowUp') {
           e.preventDefault();
-          setHelperActiveIndex((i) => (i - 1 + matches.length) % matches.length);
+          setHelperActiveIndex((i) => (i - 1 + items.length) % items.length);
           return true;
         }
         if (e.key === 'Tab') {
           e.preventDefault();
-          handleAcceptFormulaSuggestion(matches[Math.min(helperActiveIndex, matches.length - 1)]);
+          handleAcceptFormulaSuggestion(items[Math.min(helperActiveIndex, items.length - 1)]);
           return true;
         }
       }
@@ -2415,6 +2806,7 @@ export default function App() {
         };
       }
       const merges = shiftMergesOnInsertRow(sheet.merges, insertAt);
+      const tables = shiftTablesOnInsertRow(sheet.tables, insertAt);
       return {
         ...sheet,
         rowCount: sheet.rowCount + 1,
@@ -2422,6 +2814,7 @@ export default function App() {
         rowHeights,
         autoFilter,
         ...(merges ? { merges } : { merges: undefined }),
+        ...(tables ? { tables } : { tables: undefined }),
       };
     });
   };
@@ -2457,6 +2850,7 @@ export default function App() {
         }
       }
       const merges = shiftMergesOnDeleteRow(sheet.merges, delAt);
+      const tables = shiftTablesOnDeleteRow(sheet.tables, delAt);
       return {
         ...sheet,
         rowCount: Math.max(10, sheet.rowCount - 1),
@@ -2464,6 +2858,7 @@ export default function App() {
         rowHeights,
         autoFilter,
         ...(merges ? { merges } : { merges: undefined }),
+        ...(tables ? { tables } : { tables: undefined }),
       };
     });
   };
@@ -2502,6 +2897,7 @@ export default function App() {
         };
       }
       const merges = shiftMergesOnInsertCol(sheet.merges, insertAt);
+      const tables = shiftTablesOnInsertCol(sheet.tables, insertAt);
       return {
         ...sheet,
         colCount: sheet.colCount + 1,
@@ -2509,6 +2905,7 @@ export default function App() {
         colWidths,
         autoFilter,
         ...(merges ? { merges } : { merges: undefined }),
+        ...(tables ? { tables } : { tables: undefined }),
       };
     });
   };
@@ -2550,6 +2947,7 @@ export default function App() {
         }
       }
       const merges = shiftMergesOnDeleteCol(sheet.merges, delAt);
+      const tables = shiftTablesOnDeleteCol(sheet.tables, delAt);
       return {
         ...sheet,
         colCount: Math.max(5, sheet.colCount - 1),
@@ -2557,6 +2955,7 @@ export default function App() {
         colWidths,
         autoFilter,
         ...(merges ? { merges } : { merges: undefined }),
+        ...(tables ? { tables } : { tables: undefined }),
       };
     });
   };
@@ -2688,7 +3087,7 @@ export default function App() {
         return;
       }
 
-      if (functionDocsState.open || chartsOpen) return;
+      if (functionDocsState.open || chartsOpen || tableModalState.open) return;
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -3816,6 +4215,15 @@ export default function App() {
                 filterActive={Boolean(activeAutoFilter)}
                 filterCount={filterColCount}
                 onToggleFilter={handleToggleFilter}
+                activeTableName={activeTable?.name ?? null}
+                tableCount={workbookTableCount}
+                onOpenTables={() =>
+                  setTableModalState({
+                    open: true,
+                    mode: activeTable ? 'manage' : 'create',
+                    tableId: activeTable?.id ?? null,
+                  })
+                }
                 onOpenFind={() => setModal({ type: 'find-replace' })}
                 chartCount={activeSheet.charts?.length ?? 0}
                 onOpenCharts={() => {
@@ -4123,12 +4531,125 @@ export default function App() {
                     analysis={helperAnalysis}
                     activeIndex={helperActiveIndex}
                     onHoverIndex={setHelperActiveIndex}
-                    onSelectFunction={handleAcceptFormulaSuggestion}
+                    onSelectItem={handleAcceptFormulaSuggestion}
                     onOpenDocs={(fnName) => setFunctionDocsState({ open: true, fnName })}
                     onClose={() => setFormulaHelperOpen(false)}
                   />
                 )}
               </div>
+
+              {/* Slim Contextual Table Bar when active cell is inside a structured table */}
+              {activeTable && (() => {
+                const tBounds = getTableDataBounds(activeTable);
+                const tDataRows = tBounds.hasDataRows ? tBounds.maxRow - tBounds.minRow + 1 : 0;
+                const tFields = getTableColumnFields(activeTable, activeSheet, evaluated);
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/95 px-3 py-1 text-[11px] text-slate-700 shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Table2 className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTableModalState({
+                            open: true,
+                            mode: 'manage',
+                            tableId: activeTable.id,
+                          })
+                        }
+                        className="font-mono font-semibold text-slate-900 hover:text-[#0D6E52] hover:underline truncate cursor-pointer"
+                        title="Click to rename or edit table settings"
+                      >
+                        {activeTable.name}
+                      </button>
+                      <span className="font-mono text-slate-400 tabular-nums shrink-0">
+                        {formatRangeA1(activeTable.range)}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300 hidden sm:inline">·</span>
+                      <span className="text-slate-500 tabular-nums hidden sm:inline shrink-0">
+                        {tFields.length} fields · {tDataRows} rows
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0 overflow-x-auto">
+                      {/* Quick style swatches */}
+                      <div className="hidden md:flex items-center gap-1 mr-1 pr-2 border-r border-slate-200">
+                        {TABLE_THEME_LIST.map((theme) => (
+                          <button
+                            key={theme.id}
+                            type="button"
+                            onClick={() =>
+                              handleUpdateTable(activeSheet.id, activeTable.id, {
+                                style: theme.id,
+                              })
+                            }
+                            title={`${theme.label} table style`}
+                            aria-label={`${theme.label} table style`}
+                            className={`h-3.5 w-3.5 rounded-sm border transition-transform cursor-pointer ${
+                              (activeTable.style ?? 'emerald') === theme.id
+                                ? 'border-slate-900 scale-110 ring-1 ring-slate-900/20'
+                                : 'border-black/15 hover:scale-110'
+                            }`}
+                            style={{ backgroundColor: theme.headerBg }}
+                          />
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleAddTableRow(activeTable.id)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium text-[#0D6E52] hover:bg-[#D1FAE5] transition-colors whitespace-nowrap cursor-pointer"
+                        title="Append a new data row to this table"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Add row
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleUpdateTable(activeSheet.id, activeTable.id, {
+                            showTotalsRow: !activeTable.showTotalsRow,
+                          })
+                        }
+                        className={`rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          activeTable.showTotalsRow
+                            ? 'bg-[#D1FAE5] text-[#065F46]'
+                            : 'text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        Totals
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleTableFilter(activeTable)}
+                        className="rounded px-2 py-0.5 font-medium text-slate-600 hover:bg-slate-200/70 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        Filter
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTableModalState({
+                            open: true,
+                            mode: 'manage',
+                            tableId: activeTable.id,
+                          })
+                        }
+                        className="rounded px-2 py-0.5 font-medium text-slate-600 hover:bg-slate-200/70 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        Settings
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleConvertTableToRange(activeSheet.id, activeTable.id)
+                        }
+                        className="hidden sm:inline-block rounded px-2 py-0.5 font-medium text-slate-500 hover:bg-red-50 hover:text-red-600 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        Convert to range
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Slim Active Filter Status Bar */}
               {activeAutoFilter && (() => {
@@ -4798,6 +5319,23 @@ export default function App() {
               setChartsOpen(false);
               setEditingChartId(null);
             }}
+          />
+        )}
+        {tableModalState.open && activeSheet && doc && (
+          <TableModal
+            open={tableModalState.open}
+            initialMode={tableModalState.mode}
+            initialTableId={tableModalState.tableId}
+            workbook={doc.workbook}
+            activeSheet={activeSheet}
+            activeEvaluated={evaluated}
+            selection={normalizeRange(selection)}
+            onClose={() => setTableModalState((prev) => ({ ...prev, open: false }))}
+            onCreateTable={handleCreateTable}
+            onUpdateTable={handleUpdateTable}
+            onConvertToRange={handleConvertTableToRange}
+            onJumpToTable={handleJumpToTable}
+            onCopyText={handleCopyTableText}
           />
         )}
       </Suspense>

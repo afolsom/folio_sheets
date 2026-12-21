@@ -1,7 +1,7 @@
-import { BookOpen, X } from 'lucide-react';
+import { BookOpen, Columns3, Hash, Table2, X } from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
 import {
-  type FormulaDoc,
+  type FormulaAutocompleteItem,
   type FormulaHelperAnalysis,
   formatParamSignature,
 } from '../spreadsheet/formulaDocs';
@@ -10,7 +10,7 @@ interface FormulaHelperPopupProps {
   analysis: FormulaHelperAnalysis;
   activeIndex: number;
   onHoverIndex: (index: number) => void;
-  onSelectFunction: (fn: FormulaDoc) => void;
+  onSelectItem: (item: FormulaAutocompleteItem) => void;
   onOpenDocs?: (fnName: string) => void;
   onClose: () => void;
 }
@@ -19,7 +19,7 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
   analysis,
   activeIndex,
   onHoverIndex,
-  onSelectFunction,
+  onSelectItem,
   onOpenDocs,
   onClose,
 }) => {
@@ -156,16 +156,20 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
         </div>
       )}
 
-      {/* Autocomplete Suggestions List */}
+      {/* Autocomplete Suggestions List (Functions, Tables & Table Fields) */}
       {autocomplete && (
         <div>
-          {!signature && (
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-3 py-1.5">
-              <span className="text-[11px] font-medium text-slate-500">
-                {autocomplete.prefix
-                  ? `Formulas matching “${autocomplete.prefix}”`
-                  : 'Popular formulas — type to filter'}
-              </span>
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-3 py-1.5">
+            <span className="text-[11px] font-medium text-slate-500 truncate">
+              {autocomplete.mode === 'table-field'
+                ? `Fields in table ${autocomplete.tableContextName}`
+                : autocomplete.prefix
+                  ? `Matches for “${autocomplete.prefix}”`
+                  : signature
+                    ? 'Tables in workbook'
+                    : 'Tables & popular formulas'}
+            </span>
+            {!signature && (
               <button
                 type="button"
                 onClick={onClose}
@@ -175,15 +179,96 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
               >
                 <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
           <div ref={listRef} className="max-h-60 overflow-y-auto py-1 grid-scroll">
-            {autocomplete.matches.map((fn, idx) => {
+            {autocomplete.items.map((item, idx) => {
               const isHighlighted = idx === activeIndex;
+
+              if (item.kind === 'table') {
+                return (
+                  <button
+                    key={`table:${item.tableName}`}
+                    type="button"
+                    data-helper-idx={idx}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    onClick={() => onSelectItem(item)}
+                    className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors cursor-pointer ${
+                      isHighlighted ? 'bg-[#ECFDF5]' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <Table2
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        isHighlighted ? 'text-[#0D6E52]' : 'text-emerald-600'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span
+                          className={`font-mono text-xs font-semibold truncate ${
+                            isHighlighted ? 'text-[#065F46]' : 'text-slate-900'
+                          }`}
+                        >
+                          {item.tableName}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-medium text-emerald-700">
+                          Table
+                        </span>
+                      </div>
+                      <span className="block text-[11px] text-slate-500 truncate">
+                        {item.sheetName} · {item.fieldCount} fields · {item.dataRowCount} rows — type [ for fields
+                      </span>
+                    </div>
+                  </button>
+                );
+              }
+
+              if (item.kind === 'field') {
+                const Icon = item.isSpecifier ? Hash : Columns3;
+                return (
+                  <button
+                    key={`field:${item.tableName}:${item.label}`}
+                    type="button"
+                    data-helper-idx={idx}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    onClick={() => onSelectItem(item)}
+                    className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors cursor-pointer ${
+                      isHighlighted ? 'bg-[#ECFDF5]' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <Icon
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        item.isSpecifier
+                          ? 'text-slate-400'
+                          : isHighlighted
+                            ? 'text-[#0D6E52]'
+                            : 'text-emerald-600'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span
+                          className={`font-mono text-xs font-semibold truncate ${
+                            isHighlighted ? 'text-[#065F46]' : 'text-slate-900'
+                          }`}
+                        >
+                          {item.label}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-medium text-slate-400">
+                          {item.isSpecifier ? 'Selector' : 'Field'}
+                        </span>
+                      </div>
+                      <span className="block text-[11px] text-slate-500 truncate">{item.desc}</span>
+                    </div>
+                  </button>
+                );
+              }
+
+              const fn = item.fn;
               return (
                 <div
-                  key={fn.name}
+                  key={`fn:${fn.name}`}
                   data-helper-idx={idx}
                   onMouseEnter={() => onHoverIndex(idx)}
                   className={`flex w-full items-center gap-1 pr-2 transition-colors ${
@@ -192,7 +277,7 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
                 >
                   <button
                     type="button"
-                    onClick={() => onSelectFunction(fn)}
+                    onClick={() => onSelectItem(item)}
                     className="flex min-w-0 flex-1 flex-col gap-0.5 py-1.5 pl-3 pr-1 text-left cursor-pointer"
                   >
                     <div className="flex items-baseline justify-between gap-2">

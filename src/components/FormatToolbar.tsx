@@ -21,6 +21,7 @@ import {
   Columns3,
   Search,
   Strikethrough,
+  Table2,
   TableCellsMerge,
   TableCellsSplit,
   Trash2,
@@ -60,6 +61,9 @@ interface FormatToolbarProps {
   filterActive: boolean;
   filterCount: number;
   onToggleFilter: () => void;
+  activeTableName?: string | null;
+  tableCount?: number;
+  onOpenTables: () => void;
   onOpenFind: () => void;
   chartCount: number;
   onOpenCharts: () => void;
@@ -400,6 +404,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   filterActive,
   filterCount,
   onToggleFilter,
+  activeTableName,
+  tableCount,
+  onOpenTables,
   onOpenFind,
   chartCount,
   onOpenCharts,
@@ -715,6 +722,33 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         <Filter className="h-3.5 w-3.5" />
         <span className="hidden sm:inline">
           {filterCount > 0 ? `Filter (${filterCount})` : 'Filter'}
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={onOpenTables}
+        className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1 rounded-md px-2.5 sm:px-2 text-xs font-medium transition-colors cursor-pointer ${
+          activeTableName
+            ? 'bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
+            : 'text-slate-700 hover:bg-slate-200/80 active:bg-slate-200'
+        }`}
+        title={
+          activeTableName
+            ? `Manage table ${activeTableName}`
+            : tableCount && tableCount > 0
+              ? `Create or manage tables (${tableCount})`
+              : 'Create a table or convert selection to a table'
+        }
+        aria-label="Tables"
+        aria-pressed={Boolean(activeTableName)}
+      >
+        <Table2 className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">
+          {activeTableName
+            ? activeTableName
+            : tableCount && tableCount > 0
+              ? `Table (${tableCount})`
+              : 'Table'}
         </span>
       </button>
       <button

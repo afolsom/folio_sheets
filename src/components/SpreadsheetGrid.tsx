@@ -15,6 +15,11 @@ import {
   findMergeAt,
   rangesOverlap,
 } from '../spreadsheet/mergeUtils';
+import {
+  findTableByName,
+  getTableTheme,
+  resolveStructuredReference,
+} from '../spreadsheet/tableUtils';
 import type {
   CellAddress,
   ChartLayout,
@@ -43,46 +48,163 @@ interface RefHighlight extends NormalizedRange {
 function parseFormulaRefHighlights(
   formula: string,
   spillRanges: Record<string, SpillRangeInfo>,
+  sheet: SheetData,
+  editingRow: number,
+  evaluated: Record<string, EvalValue>,
 ): RefHighlight[] {
   if (!formula.startsWith('=')) return [];
   const highlights: RefHighlight[] = [];
   const seen = new Map<string, string>();
-  // Match string literals (to skip) OR single/range/spill(#) cell references (not followed by '(')
-  const re =
-    /("[^"]*")|(\$?[A-Za-z]{1,3}\$?\d{1,6})(?::(\$?[A-Za-z]{1,3}\$?\d{1,6})|(#))?(?!\s*\()/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(formula)) !== null) {
-    if (match[1]) continue; // skip quoted string literals
-    const startRef = parseCellRef(match[2]);
-    if (!startRef) continue;
-    const isSpillRef = match[4] === '#';
-    const anchorKey = cellKey(startRef.row, startRef.col);
-    const spill = isSpillRef ? spillRanges[anchorKey] : undefined;
-    const endRef = !isSpillRef && match[3] ? parseCellRef(match[3]) : startRef;
-    if (!endRef) continue;
-    const token = match[0].toUpperCase();
-    let color = seen.get(token);
+  const getColor = (token: string): string => {
+    const k = token.toUpperCase();
+    let color = seen.get(k);
     if (!color) {
       color = FORMULA_REF_COLORS[seen.size % FORMULA_REF_COLORS.length];
-      seen.set(token, color);
+      seen.set(k, color);
     }
-    if (spill) {
-      highlights.push({
-        minRow: spill.minRow,
-        maxRow: spill.maxRow,
-        minCol: spill.minCol,
-        maxCol: spill.maxCol,
-        color,
-      });
-    } else {
-      highlights.push({
-        minRow: Math.min(startRef.row, endRef.row),
-        maxRow: Math.max(startRef.row, endRef.row),
-        minCol: Math.min(startRef.col, endRef.col),
-        maxCol: Math.max(startRef.col, endRef.col),
-        color,
-      });
+    return color;
+  };
+
+  // Scan left-to-right to avoid matching cell-like tokens inside strings or table brackets [...]
+  let i = 1;
+  while (i < formula.length) {
+    const ch = formula[i];
+    if (ch === '"') {
+      i++;
+      while (i < formula.length) {
+        if (formula[i] === '"') {
+          if (formula[i + 1] === '"') i += 2;
+          else {
+            i++;
+            break;
+          }
+        } else i++;
+      }
+      continue;
     }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      while (i < formula.length && /[A-Za-z0-9_$.]/.test(formula[i])) i++;
+      const ident = formula.slice(start, i);
+
+      // Structured reference: TableName[...]
+      if (i < formula.length && formula[i] === '[') {
+        i++; // skip outer [
+        const specStart = i;
+        let depth = 1;
+        while (i < formula.length && depth > 0) {
+          const c = formula[i];
+          if (c === "'" && i + 1 < formula.length && "[]#'@".includes(formula[i + 1])) {
+            i += 2;
+            continue;
+          }
+          if (c === '[') depth++;
+          else if (c === ']') depth--;
+          if (depth > 0) i++;
+        }
+        const spec = depth === 0 ? formula.slice(specStart, i) : '';
+        if (depth === 0) i++; // skip matching ]
+        const resolved = resolveStructuredReference(
+          ident,
+          spec,
+          sheet,
+          undefined,
+          editingRow,
+          sheet.id,
+          () => evaluated,
+        );
+        if (!('error' in resolved) && resolved.sheet.id === sheet.id) {
+          highlights.push({
+            ...resolved.range,
+            color: getColor(`${ident}[${spec}]`),
+          });
+        }
+        continue;
+      }
+
+      // Skip function calls
+      let look = i;
+      while (look < formula.length && /\s/.test(formula[look])) look++;
+      if (formula[look] === '(') continue;
+
+      // Range ref A1:B5 or spill ref A1# or single ref A1
+      const startRef = parseCellRef(ident);
+      if (startRef) {
+        if (formula[i] === '#') {
+          i++;
+          const anchorKey = cellKey(startRef.row, startRef.col);
+          const spill = spillRanges[anchorKey];
+          const color = getColor(`${ident}#`);
+          if (spill) {
+            highlights.push({
+              minRow: spill.minRow,
+              maxRow: spill.maxRow,
+              minCol: spill.minCol,
+              maxCol: spill.maxCol,
+              color,
+            });
+          } else {
+            highlights.push({
+              minRow: startRef.row,
+              maxRow: startRef.row,
+              minCol: startRef.col,
+              maxCol: startRef.col,
+              color,
+            });
+          }
+          continue;
+        }
+        if (formula[i] === ':') {
+          const colonIdx = i;
+          let j = i + 1;
+          while (j < formula.length && /[A-Za-z0-9_$]/.test(formula[j])) j++;
+          const endIdent = formula.slice(colonIdx + 1, j);
+          const endRef = parseCellRef(endIdent);
+          if (endRef) {
+            i = j;
+            highlights.push({
+              minRow: Math.min(startRef.row, endRef.row),
+              maxRow: Math.max(startRef.row, endRef.row),
+              minCol: Math.min(startRef.col, endRef.col),
+              maxCol: Math.max(startRef.col, endRef.col),
+              color: getColor(`${ident}:${endIdent}`),
+            });
+            continue;
+          }
+        }
+        highlights.push({
+          minRow: startRef.row,
+          maxRow: startRef.row,
+          minCol: startRef.col,
+          maxCol: startRef.col,
+          color: getColor(ident),
+        });
+        continue;
+      }
+
+      // Bare table reference on the active sheet
+      if (findTableByName(ident, sheet)) {
+        const resolved = resolveStructuredReference(
+          ident,
+          '',
+          sheet,
+          undefined,
+          editingRow,
+          sheet.id,
+          () => evaluated,
+        );
+        if (!('error' in resolved) && resolved.sheet.id === sheet.id) {
+          highlights.push({
+            ...resolved.range,
+            color: getColor(ident),
+          });
+        }
+      }
+      continue;
+    }
+
+    i++;
   }
   return highlights;
 }
@@ -217,8 +339,11 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
 
   const isFormulaMode = editingCell !== null && editValue.startsWith('=');
   const refHighlights = useMemo(
-    () => (isFormulaMode ? parseFormulaRefHighlights(editValue, spillRanges) : []),
-    [isFormulaMode, editValue, spillRanges],
+    () =>
+      isFormulaMode
+        ? parseFormulaRefHighlights(editValue, spillRanges, sheet, editingCell?.row ?? -1, evaluated)
+        : [],
+    [isFormulaMode, editValue, spillRanges, sheet, editingCell?.row, evaluated],
   );
 
   // Detect coarse pointer (touch devices) reactively
@@ -966,38 +1091,123 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const isColumnFiltered =
                     isFilterHeaderCell && autoFilter !== undefined && c in autoFilter.columns;
 
-                  const tdStyle: React.CSSProperties = {
-                    backgroundColor:
-                      (isActive && !isMulti) || isSingleMergedSelection
-                        ? style?.bg || '#FFFFFF'
-                        : selected && !isEditing
-                          ? style?.bg
-                            ? style.bg
+                  // Distinct structured table styling
+                  const cellTable =
+                    sheet.tables && sheet.tables.length > 0
+                      ? sheet.tables.find(
+                          (t) =>
+                            r >= t.range.minRow &&
+                            r <= t.range.maxRow &&
+                            c >= t.range.minCol &&
+                            c <= t.range.maxCol,
+                        )
+                      : undefined;
+                  const tableTheme = cellTable ? getTableTheme(cellTable.style) : undefined;
+                  const isTableHeaderCell = Boolean(
+                    cellTable && cellTable.hasHeaders && r === cellTable.range.minRow,
+                  );
+                  const isTableTotalsCell = Boolean(
+                    cellTable && cellTable.showTotalsRow && r === cellTable.range.maxRow,
+                  );
+                  const isTableStripedRow = Boolean(
+                    cellTable &&
+                      !isTableHeaderCell &&
+                      !isTableTotalsCell &&
+                      cellTable.bandedRows !== false &&
+                      (r - (cellTable.hasHeaders ? cellTable.range.minRow + 1 : cellTable.range.minRow)) % 2 === 1,
+                  );
+                  const isTableTopEdge = Boolean(cellTable && r === cellTable.range.minRow);
+                  const isTableBottomEdge = Boolean(cellTable && mergeEndRow === cellTable.range.maxRow);
+                  const isTableLeftEdge = Boolean(cellTable && c === cellTable.range.minCol);
+                  const isTableRightEdge = Boolean(cellTable && mergeEndCol === cellTable.range.maxCol);
+                  const isTableBottomRightCorner = isTableBottomEdge && isTableRightEdge;
+
+                  const tableDefaultBg = cellTable && tableTheme
+                    ? isTableHeaderCell
+                      ? tableTheme.headerBg
+                      : isTableTotalsCell
+                        ? tableTheme.totalsBg
+                        : isTableStripedRow
+                          ? tableTheme.stripeBg
+                          : '#FFFFFF'
+                    : undefined;
+                  const tableDefaultText = cellTable && tableTheme
+                    ? isTableHeaderCell
+                      ? tableTheme.headerText
+                      : undefined
+                    : undefined;
+
+                  const effectiveBg = style?.bg || tableDefaultBg;
+                  const resolvedBg =
+                    (isActive && !isMulti) || isSingleMergedSelection
+                      ? effectiveBg || '#FFFFFF'
+                      : selected && !isEditing
+                        ? style?.bg
+                          ? style.bg
+                          : isTableHeaderCell && tableTheme
+                            ? tableTheme.headerBg
                             : '#ECFDF5'
-                          : style?.bg || '#FFFFFF',
+                        : effectiveBg || '#FFFFFF';
+
+                  const tdStyle: React.CSSProperties = {
+                    backgroundColor: resolvedBg,
                     color: isErr
-                      ? '#DC2626'
-                      : style?.color || (isSpillChild ? '#334155' : '#0F172A'),
+                      ? isTableHeaderCell
+                        ? '#FECACA'
+                        : '#DC2626'
+                      : style?.color ||
+                        tableDefaultText ||
+                        (isSpillChild ? '#334155' : '#0F172A'),
                     textAlign: align,
-                    fontWeight: style?.bold ? 600 : 400,
+                    fontWeight:
+                      style?.bold !== undefined
+                        ? style.bold
+                          ? 600
+                          : 400
+                        : isTableHeaderCell || isTableTotalsCell
+                          ? 600
+                          : 400,
                     fontStyle: style?.italic ? 'italic' : 'normal',
                     textDecoration: textDecoration || undefined,
-                    borderTopColor: style?.borders?.top,
-                    borderTopWidth: style?.borders?.top ? '1px' : undefined,
-                    borderRightColor: style?.borders?.right,
-                    borderRightWidth: style?.borders?.right ? '1px' : undefined,
+                    borderTopColor:
+                      style?.borders?.top ||
+                      (isTableTopEdge && tableTheme
+                        ? tableTheme.outerBorder
+                        : isTableTotalsCell && tableTheme
+                          ? tableTheme.totalsBorder
+                          : undefined),
+                    borderTopWidth:
+                      style?.borders?.top || isTableTopEdge || isTableTotalsCell ? '1px' : undefined,
+                    borderRightColor:
+                      style?.borders?.right ||
+                      (isTableRightEdge && tableTheme ? tableTheme.outerBorder : undefined),
+                    borderRightWidth:
+                      style?.borders?.right || isTableRightEdge ? '1px' : undefined,
                     borderBottomColor: isFrozenRow
                       ? '#94A3B8'
                       : style?.borders?.bottom ||
-                        (isFilterHeaderCell ? 'rgba(13, 110, 82, 0.55)' : undefined),
+                        (isTableBottomEdge && tableTheme
+                          ? tableTheme.outerBorder
+                          : isTableHeaderCell && tableTheme
+                            ? tableTheme.headerBorder
+                            : isFilterHeaderCell
+                              ? 'rgba(13, 110, 82, 0.55)'
+                              : undefined),
                     borderBottomWidth:
                       style?.borders?.bottom === '#0F172A'
                         ? '2px'
-                        : style?.borders?.bottom || isFrozenRow || isFilterHeaderCell
+                        : style?.borders?.bottom ||
+                            isFrozenRow ||
+                            isTableBottomEdge ||
+                            isTableHeaderCell ||
+                            isFilterHeaderCell
                           ? '1px'
                           : undefined,
-                    borderLeftColor: style?.borders?.left,
-                    borderLeftWidth: style?.borders?.left ? '1px' : undefined,
+                    borderLeftColor:
+                      style?.borders?.left ||
+                      (isTableLeftEdge && tableTheme ? tableTheme.outerBorder : undefined),
+                    borderLeftWidth:
+                      style?.borders?.left || isTableLeftEdge ? '1px' : undefined,
                     top: isFrozenRow ? stickyTop : undefined,
                   };
 
@@ -1168,6 +1378,18 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                             <span className="pointer-events-none absolute inset-y-0 right-0 w-[1.5px] bg-[#0284C7]/75 z-[9]" />
                           )}
                         </>
+                      )}
+
+                      {/* Subtle corner marker on the bottom-right cell of a structured table */}
+                      {isTableBottomRightCorner && tableTheme && !isEditing && !isRangeCorner && (
+                        <span
+                          className="pointer-events-none absolute right-[1px] bottom-[1px] h-0 w-0 z-[10]"
+                          style={{
+                            borderLeft: '6px solid transparent',
+                            borderBottom: `6px solid ${tableTheme.outerBorder}`,
+                          }}
+                          aria-hidden="true"
+                        />
                       )}
 
                       {/* Subtle anchor dot indicator on cells that spill a dynamic array */}

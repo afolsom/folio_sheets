@@ -82,6 +82,24 @@ export interface SheetChart {
   layout?: ChartLayout;
 }
 
+export type TableStyleId = 'emerald' | 'slate' | 'ocean' | 'amber' | 'rose' | 'indigo';
+
+export interface SheetTable {
+  id: string;
+  /** Unique workbook-wide identifier used in structured formula references (e.g. Sales[Amount]) */
+  name: string;
+  /** Full table range including header row (minRow) and optional totals row (maxRow) */
+  range: NormalizedRange;
+  /** Header row lives at range.minRow */
+  hasHeaders: boolean;
+  /** Optional summary/totals row at range.maxRow */
+  showTotalsRow?: boolean;
+  /** Alternating subtle row shading (default true) */
+  bandedRows?: boolean;
+  /** Color theme for header, borders, and banding (default 'emerald') */
+  style?: TableStyleId;
+}
+
 export interface SheetData {
   id: string;
   name: string;
@@ -95,6 +113,7 @@ export interface SheetData {
   autoFilter?: SheetAutoFilter;
   charts?: SheetChart[];
   merges?: NormalizedRange[];
+  tables?: SheetTable[];
 }
 
 export interface WorkbookData {

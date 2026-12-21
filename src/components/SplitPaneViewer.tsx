@@ -269,8 +269,8 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
           spillErrors: {},
         };
       }
-      return evaluateSheetWithSpills(activeSheet);
-    }, [activeSheet]);
+      return evaluateSheetWithSpills(activeSheet, doc?.workbook);
+    }, [activeSheet, doc?.workbook]);
     const evaluated = evalResult.values;
 
     const hiddenRows = useMemo(

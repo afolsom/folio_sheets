@@ -11,6 +11,7 @@ import type {
   WorkbookData,
 } from './types';
 import { evaluatePivotBy, isPivotByAggregator } from './pivotBy';
+import { findTableByName, resolveStructuredReference } from './tableUtils';
 import {
   addMonthsToDate,
   buildHolidayDaySet,
@@ -98,6 +99,7 @@ type TokenType =
   | 'string'
   | 'ref'
   | 'ident'
+  | 'structref'
   | 'bool'
   | 'op'
   | 'lparen'
@@ -228,10 +230,29 @@ function tokenize(input: string): Token[] {
       const upper = ident.toUpperCase();
       if (upper === 'TRUE' || upper === 'FALSE') {
         tokens.push({ type: 'bool', value: upper });
-      } else if (parseCellRef(ident) && (i >= len || input[i] !== '(')) {
+      } else if (parseCellRef(ident) && (i >= len || (input[i] !== '(' && input[i] !== '['))) {
         tokens.push({ type: 'ref', value: upper });
       } else {
         tokens.push({ type: 'ident', value: upper });
+        if (i < len && input[i] === '[') {
+          i++; // consume outer '['
+          const start = i;
+          let depth = 1;
+          while (i < len && depth > 0) {
+            const c = input[i];
+            if (c === "'" && i + 1 < len && "[]#'@".includes(input[i + 1])) {
+              i += 2;
+              continue;
+            }
+            if (c === '[') depth++;
+            else if (c === ']') depth--;
+            if (depth > 0) i++;
+          }
+          if (depth !== 0) throw new Error('#ERROR!');
+          const spec = input.slice(start, i);
+          i++; // consume matching outer ']'
+          tokens.push({ type: 'structref', value: spec });
+        }
       }
       continue;
     }
@@ -1829,6 +1850,9 @@ function parseStaticCell(raw: string, style?: CellStyle): EvalValue {
 function runEvaluationPass(
   sheet: SheetData,
   seededSpillOwners: Record<string, string>,
+  workbook?: WorkbookData,
+  crossSheetCache?: Map<string, SheetEvalResult>,
+  crossSheetVisiting?: Set<string>,
 ): {
   result: SheetEvalResult;
   readEmptyCells: Set<string>;
@@ -1905,6 +1929,89 @@ function runEvaluationPass(
           const row: EvalValue[] = [];
           for (let c = c1; c <= c2; c++) {
             row.push(evalCell(cellKey(r, c)));
+          }
+          mat.push(row);
+        }
+        return mat;
+      };
+
+      const evalHeaderRowForTable = (targetSheet: SheetData, table: { range: NormalizedRange; hasHeaders: boolean }) => {
+        if (!table.hasHeaders) return undefined;
+        const headerRow = table.range.minRow;
+        const out: Record<string, EvalValue> = {};
+        if (targetSheet.id === sheet.id) {
+          for (let c = table.range.minCol; c <= table.range.maxCol; c++) {
+            const hk = cellKey(headerRow, c);
+            const rawCell = targetSheet.cells[hk];
+            if (!rawCell || rawCell.raw === '') {
+              out[hk] = null;
+            } else if (rawCell.raw.startsWith('=')) {
+              out[hk] = key === hk ? null : evalCell(hk);
+            } else {
+              out[hk] = parseStaticCell(rawCell.raw, rawCell.style);
+            }
+          }
+          return out;
+        }
+        const extRes = getExternalSheetEval(targetSheet);
+        if (extRes) return extRes.values;
+        return undefined;
+      };
+
+      const getExternalSheetEval = (targetSheet: SheetData): SheetEvalResult | null => {
+        const cacheMap = crossSheetCache ?? new Map<string, SheetEvalResult>();
+        if (cacheMap.has(targetSheet.id)) return cacheMap.get(targetSheet.id)!;
+        const visitingSheets = crossSheetVisiting ?? new Set<string>();
+        if (visitingSheets.has(targetSheet.id)) {
+          throw new Error('#CYCLE!');
+        }
+        visitingSheets.add(targetSheet.id);
+        try {
+          const evaluatedExt = evaluateSheetWithSpillsInternal(
+            targetSheet,
+            workbook,
+            cacheMap,
+            visitingSheets,
+          );
+          cacheMap.set(targetSheet.id, evaluatedExt);
+          return evaluatedExt;
+        } finally {
+          visitingSheets.delete(targetSheet.id);
+        }
+      };
+
+      const evalStructuredRef = (tableName: string, spec: string): EvalMatrix => {
+        const selfAnchor = parseCellRef(key);
+        const curRow = selfAnchor?.row ?? -1;
+        const resolved = resolveStructuredReference(
+          tableName,
+          spec,
+          sheet,
+          workbook,
+          curRow,
+          sheet.id,
+          evalHeaderRowForTable,
+        );
+        if ('error' in resolved) throw new Error(resolved.error);
+        const { range, sheet: targetSheet } = resolved;
+        const mat: EvalMatrix = [];
+
+        if (targetSheet.id === sheet.id) {
+          for (let r = range.minRow; r <= range.maxRow; r++) {
+            const row: EvalValue[] = [];
+            for (let c = range.minCol; c <= range.maxCol; c++) {
+              row.push(evalCell(cellKey(r, c)));
+            }
+            mat.push(row);
+          }
+          return mat;
+        }
+
+        const extRes = getExternalSheetEval(targetSheet);
+        for (let r = range.minRow; r <= range.maxRow; r++) {
+          const row: EvalValue[] = [];
+          for (let c = range.minCol; c <= range.maxCol; c++) {
+            row.push(extRes?.values[cellKey(r, c)] ?? null);
           }
           mat.push(row);
         }
@@ -2095,7 +2202,16 @@ function runEvaluationPass(
         }
         if (tok.type === 'ident') {
           const name = consume().value;
-          if (peek().type !== 'lparen') throw new Error('#NAME?');
+          if (peek().type === 'structref') {
+            const spec = consume().value;
+            return evalStructuredRef(name, spec);
+          }
+          if (peek().type !== 'lparen') {
+            if (findTableByName(name, sheet, workbook)) {
+              return evalStructuredRef(name, '');
+            }
+            throw new Error('#NAME?');
+          }
           consume(); // (
 
           if (name === 'IF') {
@@ -2458,7 +2574,12 @@ function runEvaluationPass(
   };
 }
 
-export function evaluateSheetWithSpills(sheet: SheetData): SheetEvalResult {
+function evaluateSheetWithSpillsInternal(
+  sheet: SheetData,
+  workbook: WorkbookData | undefined,
+  crossSheetCache: Map<string, SheetEvalResult>,
+  crossSheetVisiting: Set<string>,
+): SheetEvalResult {
   let seeded: Record<string, string> = {};
   let latest: SheetEvalResult = {
     values: {},
@@ -2468,7 +2589,13 @@ export function evaluateSheetWithSpills(sheet: SheetData): SheetEvalResult {
   };
 
   for (let pass = 0; pass < 4; pass++) {
-    const { result, readEmptyCells } = runEvaluationPass(sheet, seeded);
+    const { result, readEmptyCells } = runEvaluationPass(
+      sheet,
+      seeded,
+      workbook,
+      crossSheetCache,
+      crossSheetVisiting,
+    );
     latest = result;
 
     let needsAnotherPass = false;
@@ -2485,8 +2612,20 @@ export function evaluateSheetWithSpills(sheet: SheetData): SheetEvalResult {
   return latest;
 }
 
-export function evaluateSheet(sheet: SheetData): Record<string, EvalValue> {
-  return evaluateSheetWithSpills(sheet).values;
+export function evaluateSheetWithSpills(
+  sheet: SheetData,
+  workbook?: WorkbookData,
+): SheetEvalResult {
+  const crossSheetCache = new Map<string, SheetEvalResult>();
+  const crossSheetVisiting = new Set<string>([sheet.id]);
+  return evaluateSheetWithSpillsInternal(sheet, workbook, crossSheetCache, crossSheetVisiting);
+}
+
+export function evaluateSheet(
+  sheet: SheetData,
+  workbook?: WorkbookData,
+): Record<string, EvalValue> {
+  return evaluateSheetWithSpills(sheet, workbook).values;
 }
 
 export function formatDisplayValue(val: EvalValue, style?: CellStyle): string {
@@ -2921,6 +3060,24 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                     m.maxRow >= m.minRow &&
                     m.maxCol >= m.minCol &&
                     (m.maxRow > m.minRow || m.maxCol > m.minCol),
+                ),
+              }
+            : {}),
+          ...(Array.isArray(s.tables) && s.tables.length > 0
+            ? {
+                tables: s.tables.filter(
+                  (t) =>
+                    t &&
+                    typeof t.id === 'string' &&
+                    typeof t.name === 'string' &&
+                    t.name.trim().length > 0 &&
+                    t.range &&
+                    typeof t.range.minRow === 'number' &&
+                    typeof t.range.maxRow === 'number' &&
+                    typeof t.range.minCol === 'number' &&
+                    typeof t.range.maxCol === 'number' &&
+                    t.range.maxRow >= t.range.minRow &&
+                    t.range.maxCol >= t.range.minCol,
                 ),
               }
             : {}),

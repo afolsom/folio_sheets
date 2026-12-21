@@ -1023,11 +1023,37 @@ export function getFormulaDoc(name: string): FormulaDoc | undefined {
   return DOC_MAP.get(name.toUpperCase());
 }
 
+export interface FormulaAutocompleteTableItem {
+  kind: 'table';
+  tableName: string;
+  sheetName: string;
+  fieldCount: number;
+  dataRowCount: number;
+  insertText: string;
+}
+
+export interface FormulaAutocompleteFieldItem {
+  kind: 'field';
+  tableName: string;
+  label: string;
+  desc: string;
+  insertText: string;
+  isSpecifier?: boolean;
+}
+
+export type FormulaAutocompleteItem =
+  | { kind: 'function'; fn: FormulaDoc }
+  | FormulaAutocompleteTableItem
+  | FormulaAutocompleteFieldItem;
+
 export interface FormulaAutocompleteState {
   prefix: string;
   replaceStart: number;
   replaceEnd: number;
   matches: FormulaDoc[];
+  items: FormulaAutocompleteItem[];
+  mode: 'default' | 'table-field';
+  tableContextName?: string;
 }
 
 export interface FormulaSignatureState {
@@ -1040,6 +1066,14 @@ export interface FormulaSignatureState {
 export interface FormulaHelperAnalysis {
   autocomplete: FormulaAutocompleteState | null;
   signature: FormulaSignatureState | null;
+}
+
+export interface TableHintInfo {
+  name: string;
+  sheetName: string;
+  dataRowCount: number;
+  fields: string[];
+  hasTotalsRow?: boolean;
 }
 
 function isInsideStringLiteral(text: string, limit: number): boolean {
@@ -1065,11 +1099,189 @@ export function resolveActiveParamIndex(fn: FormulaDoc, argIndex: number): numbe
   return groupStart + ((argIndex - groupStart) % g);
 }
 
+function escapeFieldForInsert(field: string): string {
+  return field.replace(/([\[\]#'@])/g, "'$1");
+}
+
+function detectTableFieldContext(
+  formula: string,
+  pos: number,
+  tables: TableHintInfo[],
+): FormulaAutocompleteState | null {
+  if (tables.length === 0) return null;
+
+  // Walk left from caret tracking bracket depth to find outermost unclosed '['
+  let depth = 0;
+  let openOuter = -1;
+  for (let i = pos - 1; i >= 1; i--) {
+    const ch = formula[i];
+    if (formula[i - 1] === "'" && "[]#'@".includes(ch)) {
+      i--;
+      continue;
+    }
+    if (ch === ']') {
+      depth++;
+    } else if (ch === '[') {
+      if (depth === 0) {
+        openOuter = i;
+        break;
+      }
+      depth--;
+    } else if (ch === '"') {
+      // Bail if we crossed a string quote
+      return null;
+    }
+  }
+  if (openOuter < 0) return null;
+
+  // Check if there is another enclosing '[' immediately before (e.g. `Sales[[#Headers],[Am`)
+  let outermostOpen = openOuter;
+  while (outermostOpen > 1) {
+    let d = 0;
+    let foundPrev = -1;
+    for (let i = outermostOpen - 1; i >= 1; i--) {
+      const ch = formula[i];
+      if (formula[i - 1] === "'" && "[]#'@".includes(ch)) {
+        i--;
+        continue;
+      }
+      if (ch === ']') d++;
+      else if (ch === '[') {
+        if (d === 0) {
+          foundPrev = i;
+          break;
+        }
+        d--;
+      } else if (ch === '(' || ch === ',' || ch === ';') {
+        break;
+      }
+    }
+    if (foundPrev < 0) break;
+    outermostOpen = foundPrev;
+  }
+
+  // Extract identifier right before outermostOpen
+  let nameEnd = outermostOpen;
+  let nameStart = nameEnd;
+  while (nameStart > 1 && /[A-Za-z0-9_.]/.test(formula[nameStart - 1])) {
+    nameStart--;
+  }
+  const tableIdent = formula.slice(nameStart, nameEnd);
+  if (!tableIdent) return null;
+
+  const table = tables.find((t) => t.name.toLowerCase() === tableIdent.toLowerCase());
+  if (!table) return null;
+
+  // Count how many unclosed '[' brackets exist between outermostOpen and pos
+  let unclosedBrackets = 0;
+  for (let i = outermostOpen; i < pos; i++) {
+    const ch = formula[i];
+    if (ch === "'" && i + 1 < pos && "[]#'@".includes(formula[i + 1])) {
+      i++;
+      continue;
+    }
+    if (ch === '[') unclosedBrackets++;
+    else if (ch === ']') unclosedBrackets = Math.max(0, unclosedBrackets - 1);
+  }
+
+  // Segment typed inside the current bracket slot (after last `[`, `,`, `:`, or `@`)
+  let segStart = pos;
+  while (segStart > outermostOpen + 1) {
+    const prev = formula[segStart - 1];
+    if (prev === '[' || prev === ',' || prev === ':' || prev === '@') break;
+    segStart--;
+  }
+  const isAfterAt = segStart > outermostOpen && formula[segStart - 1] === '@';
+  const isNestedBracket = unclosedBrackets >= 2;
+  const rawPrefix = formula.slice(segStart, pos);
+  const prefixLower = rawPrefix.toLowerCase();
+
+  // Compute end of partial token to replace (stop at `]`, `,`, `:`, `)`)
+  let segEnd = pos;
+  while (segEnd < formula.length && !'[],:)'.includes(formula[segEnd])) {
+    segEnd++;
+  }
+
+  const alreadyHasClosing = formula[segEnd] === ']';
+  const closingSuffix = alreadyHasClosing
+    ? ''
+    : isNestedBracket
+      ? ']]'
+      : ']';
+
+  const fieldItems: FormulaAutocompleteFieldItem[] = table.fields
+    .filter((f) => !prefixLower || f.toLowerCase().includes(prefixLower))
+    .sort((a, b) => {
+      const aStarts = a.toLowerCase().startsWith(prefixLower) ? 0 : 1;
+      const bStarts = b.toLowerCase().startsWith(prefixLower) ? 0 : 1;
+      return aStarts - bStarts || a.localeCompare(b);
+    })
+    .map((fieldName) => ({
+      kind: 'field',
+      tableName: table.name,
+      label: fieldName,
+      desc: isAfterAt ? `Current row · ${table.name}` : `Column in ${table.name}`,
+      insertText: `${escapeFieldForInsert(fieldName)}${closingSuffix}`,
+    }));
+
+  const specifierItems: FormulaAutocompleteFieldItem[] = [];
+  if (!isAfterAt && (!prefixLower || prefixLower.startsWith('#') || prefixLower.startsWith('@'))) {
+    const specs: Array<{ label: string; desc: string; insert: string }> = [
+      { label: '@', desc: 'Current row value (same row as formula)', insert: '@' },
+      { label: '#All', desc: 'Entire table (headers, data, and totals)', insert: `#All${closingSuffix}` },
+      { label: '#Data', desc: 'Data rows only (no headers or totals)', insert: `#Data${closingSuffix}` },
+      { label: '#Headers', desc: 'Header row only', insert: `#Headers${closingSuffix}` },
+    ];
+    if (table.hasTotalsRow) {
+      specs.push({
+        label: '#Totals',
+        desc: 'Totals row only',
+        insert: `#Totals${closingSuffix}`,
+      });
+    }
+    specs.push({
+      label: '#This Row',
+      desc: 'Entire current row within table',
+      insert: `#This Row${closingSuffix}`,
+    });
+    for (const s of specs) {
+      if (!prefixLower || s.label.toLowerCase().startsWith(prefixLower)) {
+        specifierItems.push({
+          kind: 'field',
+          tableName: table.name,
+          label: s.label,
+          desc: s.desc,
+          insertText: s.insert,
+          isSpecifier: true,
+        });
+      }
+    }
+  }
+
+  const items = [...fieldItems, ...specifierItems];
+  if (items.length === 0) return null;
+
+  return {
+    prefix: rawPrefix,
+    replaceStart: segStart,
+    replaceEnd: segEnd,
+    matches: [],
+    items,
+    mode: 'table-field',
+    tableContextName: table.name,
+  };
+}
+
 /**
  * Inspects the active formula string and caret position to decide whether to show
- * autocomplete suggestions, active function parameter guidance, or both.
+ * autocomplete suggestions (functions, workbook tables, and table field names),
+ * active function parameter guidance, or both.
  */
-export function analyzeFormulaAtCaret(formula: string, caret: number): FormulaHelperAnalysis {
+export function analyzeFormulaAtCaret(
+  formula: string,
+  caret: number,
+  tables: TableHintInfo[] = [],
+): FormulaHelperAnalysis {
   if (!formula.startsWith('=')) {
     return { autocomplete: null, signature: null };
   }
@@ -1080,7 +1292,7 @@ export function analyzeFormulaAtCaret(formula: string, caret: number): FormulaHe
   }
 
   // 1) Find enclosing function call and active argument index by scanning left-to-right up to caret
-  const stack: Array<{ name: string | null; openParenPos: number; commaCount: number; braceDepth: number }> = [];
+  const stack: Array<{ name: string | null; openParenPos: number; commaCount: number; braceDepth: number; bracketDepth: number }> = [];
   let inStr = false;
   for (let i = 1; i < pos; i++) {
     const ch = formula[i];
@@ -1093,6 +1305,25 @@ export function analyzeFormulaAtCaret(formula: string, caret: number): FormulaHe
       continue;
     }
     if (inStr) continue;
+
+    if (ch === "'" && i + 1 < pos && "[]#'@".includes(formula[i + 1])) {
+      i++;
+      continue;
+    }
+
+    if (ch === '[') {
+      if (stack.length > 0) stack[stack.length - 1].bracketDepth++;
+      continue;
+    }
+    if (ch === ']') {
+      if (stack.length > 0 && stack[stack.length - 1].bracketDepth > 0) {
+        stack[stack.length - 1].bracketDepth--;
+      }
+      continue;
+    }
+    if (stack.length > 0 && stack[stack.length - 1].bracketDepth > 0) {
+      continue;
+    }
 
     if (ch === '{') {
       if (stack.length > 0) stack[stack.length - 1].braceDepth++;
@@ -1108,7 +1339,7 @@ export function analyzeFormulaAtCaret(formula: string, caret: number): FormulaHe
       // Look immediately left for an identifier
       let j = i - 1;
       while (j >= 1 && /\s/.test(formula[j])) j--;
-      let end = j + 1;
+      const end = j + 1;
       while (j >= 1 && /[A-Za-z0-9_.]/.test(formula[j])) j--;
       const ident = formula.slice(j + 1, end).toUpperCase();
       stack.push({
@@ -1116,6 +1347,7 @@ export function analyzeFormulaAtCaret(formula: string, caret: number): FormulaHe
         openParenPos: i,
         commaCount: 0,
         braceDepth: 0,
+        bracketDepth: 0,
       });
     } else if (ch === ')') {
       stack.pop();
@@ -1141,16 +1373,23 @@ export function analyzeFormulaAtCaret(formula: string, caret: number): FormulaHe
     }
   }
 
-  // 2) Detect function-name prefix at caret for autocomplete
+  // 2) Prioritize Table Field autocomplete when inside `TableName[...`
+  const fieldAutocomplete = detectTableFieldContext(formula, pos, tables);
+  if (fieldAutocomplete) {
+    return { autocomplete: fieldAutocomplete, signature };
+  }
+
+  // 3) Detect function-name or table-name prefix at caret for autocomplete
   let start = pos;
-  while (start > 1 && /[A-Za-z]/.test(formula[start - 1])) {
+  while (start > 1 && /[A-Za-z0-9_.]/.test(formula[start - 1])) {
     start--;
   }
   const before = start > 0 ? formula[start - 1] : '';
-  const prefix = formula.slice(start, pos).toUpperCase();
+  const prefixRaw = formula.slice(start, pos);
+  const prefix = prefixRaw.toUpperCase();
 
   let end = pos;
-  while (end < formula.length && /[A-Za-z0-9]/.test(formula[end])) {
+  while (end < formula.length && /[A-Za-z0-9_.]/.test(formula[end])) {
     end++;
   }
   // If already immediately followed by '(', user is editing an existing function call name
@@ -1164,20 +1403,57 @@ export function analyzeFormulaAtCaret(formula: string, caret: number): FormulaHe
     /[\s+\-*/^&<>]/.test(before);
 
   let autocomplete: FormulaAutocompleteState | null = null;
-  if (validBoundary && charAfter !== '(') {
+  if (validBoundary && charAfter !== '(' && charAfter !== '[') {
     if (prefix.length > 0) {
-      const starts = FORMULA_DOCS.filter((d) => d.name.startsWith(prefix));
-      const contains = FORMULA_DOCS.filter(
+      const tableStarts = tables.filter((t) => t.name.toUpperCase().startsWith(prefix));
+      const tableContains = tables.filter(
+        (t) =>
+          !t.name.toUpperCase().startsWith(prefix) && t.name.toUpperCase().includes(prefix),
+      );
+      const tableItems: FormulaAutocompleteTableItem[] = [...tableStarts, ...tableContains]
+        .slice(0, 6)
+        .map((t) => ({
+          kind: 'table',
+          tableName: t.name,
+          sheetName: t.sheetName,
+          fieldCount: t.fields.length,
+          dataRowCount: t.dataRowCount,
+          insertText: t.name,
+        }));
+
+      const fnStarts = FORMULA_DOCS.filter((d) => d.name.startsWith(prefix));
+      const fnContains = FORMULA_DOCS.filter(
         (d) => !d.name.startsWith(prefix) && d.name.includes(prefix),
       );
-      const matches = [...starts, ...contains].slice(0, 12);
-      // Avoid distracting popup when prefix looks like a cell reference like A1 (handled because we stop at digits)
-      const isBeforeDigit = /\d/.test(charAfter);
-      if (matches.length > 0 && !isBeforeDigit) {
-        autocomplete = { prefix, replaceStart: start, replaceEnd: end, matches };
+      const matches = [...fnStarts, ...fnContains].slice(0, 12);
+
+      const items: FormulaAutocompleteItem[] = [
+        ...tableItems,
+        ...matches.map((fn): FormulaAutocompleteItem => ({ kind: 'function', fn })),
+      ];
+
+      // Avoid distracting popup when typing a plain cell ref like A1 (no table matched)
+      const looksLikePureCellRef = /^[A-Z]{1,3}\d+$/.test(prefix);
+      if (items.length > 0 && (!looksLikePureCellRef || tableItems.length > 0)) {
+        autocomplete = {
+          prefix: prefixRaw,
+          replaceStart: start,
+          replaceEnd: end,
+          matches,
+          items,
+          mode: 'default',
+        };
       }
     } else if (before === '=' && !signature) {
-      // Just typed "=" — show popular starter formulas so user can pick right away
+      // Just typed "=" — show workbook tables (if any) + popular starter formulas
+      const tableItems: FormulaAutocompleteTableItem[] = tables.slice(0, 5).map((t) => ({
+        kind: 'table',
+        tableName: t.name,
+        sheetName: t.sheetName,
+        fieldCount: t.fields.length,
+        dataRowCount: t.dataRowCount,
+        insertText: t.name,
+      }));
       const popularNames = [
         'SUM',
         'SUMIFS',
@@ -1195,7 +1471,36 @@ export function analyzeFormulaAtCaret(formula: string, caret: number): FormulaHe
       const popular = popularNames
         .map((n) => getFormulaDoc(n))
         .filter((d): d is FormulaDoc => Boolean(d));
-      autocomplete = { prefix: '', replaceStart: start, replaceEnd: end, matches: popular };
+      const items: FormulaAutocompleteItem[] = [
+        ...tableItems,
+        ...popular.map((fn): FormulaAutocompleteItem => ({ kind: 'function', fn })),
+      ];
+      autocomplete = {
+        prefix: '',
+        replaceStart: start,
+        replaceEnd: end,
+        matches: popular,
+        items,
+        mode: 'default',
+      };
+    } else if (signature && tables.length > 0 && (before === '(' || before === ',')) {
+      // Right inside a function argument slot — surface workbook tables for instant insertion
+      const tableItems: FormulaAutocompleteTableItem[] = tables.slice(0, 8).map((t) => ({
+        kind: 'table',
+        tableName: t.name,
+        sheetName: t.sheetName,
+        fieldCount: t.fields.length,
+        dataRowCount: t.dataRowCount,
+        insertText: t.name,
+      }));
+      autocomplete = {
+        prefix: '',
+        replaceStart: start,
+        replaceEnd: end,
+        matches: [],
+        items: tableItems,
+        mode: 'default',
+      };
     }
   }
 
