@@ -12,8 +12,10 @@ import {
   HelpCircle,
   Keyboard,
   Menu,
+  PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRight,
   Plus,
   RefreshCw,
   Save,
@@ -30,6 +32,7 @@ import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
+import { type SplitPaneHandle, SplitPaneViewer } from './components/SplitPaneViewer';
 import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
 import { type FormulaDoc, analyzeFormulaAtCaret } from './spreadsheet/formulaDocs';
 
@@ -239,6 +242,24 @@ export default function App() {
   const formulaBarRef = useRef<HTMLInputElement>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
   const deletedPathsRef = useRef<Set<string>>(new Set());
+
+  // Split-screen secondary file state
+  const [splitFilePath, setSplitFilePath] = useState<string | null>(null);
+  const [splitSide, setSplitSide] = useState<'left' | 'right'>('right');
+  const [splitRatio, setSplitRatio] = useState(0.5);
+  const [splitResizing, setSplitResizing] = useState(false);
+  const [draggingSidebarFile, setDraggingSidebarFile] = useState<WorkspaceEntry | null>(null);
+  const [dropHoverSide, setDropHoverSide] = useState<'left' | 'right' | null>(null);
+  const [splitRenameSignal, setSplitRenameSignal] = useState<{
+    from: string;
+    to: string;
+    seq: number;
+  } | null>(null);
+  const splitPaneRef = useRef<SplitPaneHandle | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const splitRenameSeqRef = useRef(0);
+  const splitFilePathRef = useRef<string | null>(null);
+  splitFilePathRef.current = splitFilePath;
 
   // Formula point-and-click reference tracking
   const activeEditorRef = useRef<'cell' | 'bar'>('cell');
@@ -529,6 +550,10 @@ export default function App() {
           isDirty: false,
           lastSavedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         });
+        // Avoid two independent editors targeting the exact same file path
+        if (splitFilePathRef.current === entryPath) {
+          setSplitFilePath(null);
+        }
         setHistory([]);
         setFuture([]);
         setEditingCell(null);
@@ -543,6 +568,91 @@ export default function App() {
     },
     [backend, localRoot, showToast, openSqliteFromBytes],
   );
+
+  const openSplitFile = useCallback(
+    async (entryPath: string, side: 'left' | 'right') => {
+      const name = baseNameOf(entryPath);
+      const kind = classifyFileKind(name);
+      if (kind !== 'workbook' && kind !== 'csv' && kind !== 'tsv') {
+        showToast('Only .lgrid.json, .csv, and .tsv files can open in split screen', 'err');
+        return;
+      }
+      if (doc && !doc.isPreview && doc.path === entryPath) {
+        showToast('That file is already open in the main pane');
+        return;
+      }
+      if (splitFilePathRef.current === entryPath) {
+        setSplitSide(side);
+        return;
+      }
+      if (splitFilePathRef.current) {
+        await splitPaneRef.current?.flushSave();
+      }
+      setSplitSide(side);
+      setSplitFilePath(entryPath);
+      setSidebarOpen((prev) => (window.innerWidth < 768 ? false : prev));
+    },
+    [doc, showToast],
+  );
+
+  const handleSwapSplitSides = useCallback(() => {
+    setSplitSide((prev) => (prev === 'left' ? 'right' : 'left'));
+    setSplitRatio((prev) => Math.max(0.25, Math.min(0.75, 1 - prev)));
+  }, []);
+
+  const handleCloseSplit = useCallback(() => {
+    setSplitFilePath(null);
+  }, []);
+
+  const handlePromoteSplitToMain = useCallback(
+    async (entryPath: string, chartId?: string) => {
+      setSplitFilePath(null);
+      await openFile(entryPath);
+      if (chartId) {
+        setSelectedChartId(chartId);
+        setEditingChartId(chartId);
+        setChartsOpen(true);
+      }
+    },
+    [openFile],
+  );
+
+  // Clear sidebar drag state cleanly if drag ends or is canceled anywhere
+  useEffect(() => {
+    if (!draggingSidebarFile) return;
+    const clearDrag = () => {
+      setDraggingSidebarFile(null);
+      setDropHoverSide(null);
+    };
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('drop', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('drop', clearDrag);
+    };
+  }, [draggingSidebarFile]);
+
+  // Smooth desktop split divider resize
+  useEffect(() => {
+    if (!splitResizing) return;
+    const onPointerMove = (e: PointerEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = (e.clientX - rect.left) / rect.width;
+      setSplitRatio(Math.max(0.25, Math.min(0.75, ratio)));
+    };
+    const onPointerUp = () => setSplitResizing(false);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [splitResizing]);
 
   const openSnapshotPreview = useCallback(
     (target: Extract<ParsedShareTarget, { kind: 'snapshot' }>, useBackend: StorageBackend) => {
@@ -2330,6 +2440,7 @@ export default function App() {
   {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-split-pane="true"]')) return;
       const inInput =
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
@@ -2715,6 +2826,7 @@ export default function App() {
 
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-split-pane="true"]')) return;
       if (
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
@@ -2821,6 +2933,23 @@ export default function App() {
           await saveLastOpenedPath(backend, updated);
         }
       }
+      if (
+        splitFilePathRef.current &&
+        (splitFilePathRef.current === entry.path ||
+          splitFilePathRef.current.startsWith(`${entry.path}/`))
+      ) {
+        const updatedSplit =
+          splitFilePathRef.current === entry.path
+            ? nextPath
+            : `${nextPath}${splitFilePathRef.current.slice(entry.path.length)}`;
+        splitRenameSeqRef.current += 1;
+        setSplitRenameSignal({
+          from: entry.path,
+          to: nextPath,
+          seq: splitRenameSeqRef.current,
+        });
+        setSplitFilePath(updatedSplit);
+      }
       showToast(`Moved “${entry.name}”`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Move failed', 'err');
@@ -2840,6 +2969,23 @@ export default function App() {
         setDoc({ ...doc, path: updated });
         await saveLastOpenedPath(backend, updated);
       }
+      if (
+        splitFilePathRef.current &&
+        (splitFilePathRef.current === srcPath ||
+          splitFilePathRef.current.startsWith(`${srcPath}/`))
+      ) {
+        const updatedSplit =
+          splitFilePathRef.current === srcPath
+            ? nextPath
+            : `${nextPath}${splitFilePathRef.current.slice(srcPath.length)}`;
+        splitRenameSeqRef.current += 1;
+        setSplitRenameSignal({
+          from: srcPath,
+          to: nextPath,
+          seq: splitRenameSeqRef.current,
+        });
+        setSplitFilePath(updatedSplit);
+      }
       showToast(`Moved to ${destDir || 'root folder'}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not move item', 'err');
@@ -2858,6 +3004,23 @@ export default function App() {
         setDoc({ ...doc, path: updated });
         await saveLastOpenedPath(backend, updated);
       }
+      if (
+        splitFilePathRef.current &&
+        (splitFilePathRef.current === entry.path ||
+          splitFilePathRef.current.startsWith(`${entry.path}/`))
+      ) {
+        const updatedSplit =
+          splitFilePathRef.current === entry.path
+            ? nextPath
+            : `${nextPath}${splitFilePathRef.current.slice(entry.path.length)}`;
+        splitRenameSeqRef.current += 1;
+        setSplitRenameSignal({
+          from: entry.path,
+          to: nextPath,
+          seq: splitRenameSeqRef.current,
+        });
+        setSplitFilePath(updatedSplit);
+      }
       showToast(`Renamed to “${newName}”`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Rename failed', 'err');
@@ -2868,6 +3031,10 @@ export default function App() {
     const isCurrentDocAffected =
       doc !== null &&
       (doc.path === entry.path || doc.path.startsWith(`${entry.path}/`));
+    const isSplitDocAffected =
+      splitFilePathRef.current !== null &&
+      (splitFilePathRef.current === entry.path ||
+        splitFilePathRef.current.startsWith(`${entry.path}/`));
 
     // Block any queued or in-flight auto-save from recreating this file/folder
     deletedPathsRef.current.add(entry.path);
@@ -2878,6 +3045,9 @@ export default function App() {
 
     try {
       await deleteWorkspaceEntry(backend, localRoot, entry.path, entry.type);
+      if (isSplitDocAffected) {
+        setSplitFilePath(null);
+      }
       if (isCurrentDocAffected) {
         setDoc(null);
         setEditingCell(null);
@@ -3183,12 +3353,23 @@ export default function App() {
           rootName={localRoot?.name || 'Local Folder'}
           entries={entries}
           activeFilePath={doc?.isPreview ? null : doc?.path ?? null}
+          secondaryFilePath={splitFilePath}
+          secondarySide={splitFilePath ? splitSide : undefined}
           pendingReconnectName={pendingHandle?.name ?? null}
           onReconnect={() => void handleReconnectFolder()}
           onConnectLocalFolder={() => void handleConnectLocalFolder()}
           onSwitchToBrowserWorkspace={() => void handleSwitchToBrowserWorkspace()}
           onRefresh={() => void refreshTree()}
           onOpenFile={(entry) => void openFile(entry.path)}
+          onOpenSplit={(entry, side) => void openSplitFile(entry.path, side)}
+          onDragFileStart={(entry) => {
+            setDraggingSidebarFile(entry);
+            setDropHoverSide(null);
+          }}
+          onDragFileEnd={() => {
+            setDraggingSidebarFile(null);
+            setDropHoverSide(null);
+          }}
           onRequestNewFile={(parentDir) => setModal({ type: 'new-file', parentDir })}
           onRequestNewFolder={(parentDir) => setModal({ type: 'new-folder', parentDir })}
           onRequestMove={(entry) => setModal({ type: 'move', entry })}
@@ -3198,8 +3379,59 @@ export default function App() {
           onDragMove={(src, dest) => void handleDragMove(src, dest)}
         />
 
-        {/* Spreadsheet Viewport */}
-        <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-white">
+        {/* Spreadsheet Viewport (with optional side-by-side Split Screen & drag drop zones) */}
+        <div
+          ref={splitContainerRef}
+          className={`relative flex flex-1 flex-col md:flex-row min-w-0 min-h-0 overflow-hidden bg-white ${
+            splitResizing ? 'select-none cursor-col-resize' : ''
+          }`}
+        >
+          {/* Split Pane (Left position) */}
+          {splitFilePath && splitSide === 'left' && (
+            <>
+              <div
+                className="flex flex-col min-w-0 min-h-0 flex-1 md:flex-none md:basis-[var(--split-w)] h-1/2 md:h-full"
+                style={{ '--split-w': `${splitRatio * 100}%` } as React.CSSProperties}
+              >
+                <SplitPaneViewer
+                  ref={splitPaneRef}
+                  filePath={splitFilePath}
+                  side="left"
+                  backend={backend}
+                  localRoot={localRoot}
+                  renameSignal={splitRenameSignal}
+                  deletedPathsRef={deletedPathsRef}
+                  onSwapSides={handleSwapSplitSides}
+                  onPromoteToMain={(p, chartId) => void handlePromoteSplitToMain(p, chartId)}
+                  onClose={handleCloseSplit}
+                  onNotify={showToast}
+                />
+              </div>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize split screen panes"
+                title="Drag to resize · Double-click to reset"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setSplitResizing(true);
+                }}
+                onDoubleClick={() => setSplitRatio(0.5)}
+                className={`hidden md:flex w-1.5 shrink-0 cursor-col-resize items-center justify-center transition-colors ${
+                  splitResizing ? 'bg-[#0D6E52]/25' : 'hover:bg-[#0D6E52]/15'
+                }`}
+              >
+                <span className="h-8 w-px rounded-full bg-slate-300" />
+              </div>
+            </>
+          )}
+
+          {/* Primary Spreadsheet Editor */}
+          <main
+            className={`flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-white ${
+              splitFilePath ? 'h-1/2 md:h-full' : 'h-full'
+            }`}
+          >
           {pendingHandle && pendingReconnectLink && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46] shrink-0">
               <div className="min-w-0 flex-1">
@@ -4014,6 +4246,114 @@ export default function App() {
             </>
           )}
         </main>
+
+          {/* Split Pane (Right position) */}
+          {splitFilePath && splitSide === 'right' && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize split screen panes"
+                title="Drag to resize · Double-click to reset"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setSplitResizing(true);
+                }}
+                onDoubleClick={() => setSplitRatio(0.5)}
+                className={`hidden md:flex w-1.5 shrink-0 cursor-col-resize items-center justify-center transition-colors ${
+                  splitResizing ? 'bg-[#0D6E52]/25' : 'hover:bg-[#0D6E52]/15'
+                }`}
+              >
+                <span className="h-8 w-px rounded-full bg-slate-300" />
+              </div>
+              <div
+                className="flex flex-col min-w-0 min-h-0 flex-1 md:flex-none md:basis-[var(--split-w)] h-1/2 md:h-full"
+                style={{ '--split-w': `${(1 - splitRatio) * 100}%` } as React.CSSProperties}
+              >
+                <SplitPaneViewer
+                  ref={splitPaneRef}
+                  filePath={splitFilePath}
+                  side="right"
+                  backend={backend}
+                  localRoot={localRoot}
+                  renameSignal={splitRenameSignal}
+                  deletedPathsRef={deletedPathsRef}
+                  onSwapSides={handleSwapSplitSides}
+                  onPromoteToMain={(p, chartId) => void handlePromoteSplitToMain(p, chartId)}
+                  onClose={handleCloseSplit}
+                  onNotify={showToast}
+                />
+              </div>
+            </>
+          )}
+
+          {/* Drag-from-sidebar Split Screen Drop Overlay */}
+          {draggingSidebarFile && (
+            <div className="pointer-events-auto absolute inset-0 z-40 grid grid-cols-2 gap-3 bg-white/60 p-3 backdrop-blur-[1px]">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                  if (dropHoverSide !== 'left') setDropHoverSide('left');
+                }}
+                onDragLeave={() => {
+                  setDropHoverSide((prev) => (prev === 'left' ? null : prev));
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const droppedPath =
+                    e.dataTransfer.getData('text/ledgergrid-path') || draggingSidebarFile.path;
+                  setDraggingSidebarFile(null);
+                  setDropHoverSide(null);
+                  if (droppedPath) void openSplitFile(droppedPath, 'left');
+                }}
+                className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed transition-colors ${
+                  dropHoverSide === 'left'
+                    ? 'border-[#0D6E52] bg-[#ECFDF5]/90 text-[#065F46]'
+                    : 'border-slate-300 bg-white/80 text-slate-600'
+                }`}
+              >
+                <PanelLeft className="h-7 w-7" />
+                <span className="text-sm font-semibold">Split left</span>
+                <span className="max-w-[80%] truncate text-xs opacity-75">
+                  {draggingSidebarFile.name}
+                </span>
+              </div>
+
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                  if (dropHoverSide !== 'right') setDropHoverSide('right');
+                }}
+                onDragLeave={() => {
+                  setDropHoverSide((prev) => (prev === 'right' ? null : prev));
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const droppedPath =
+                    e.dataTransfer.getData('text/ledgergrid-path') || draggingSidebarFile.path;
+                  setDraggingSidebarFile(null);
+                  setDropHoverSide(null);
+                  if (droppedPath) void openSplitFile(droppedPath, 'right');
+                }}
+                className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed transition-colors ${
+                  dropHoverSide === 'right'
+                    ? 'border-[#0D6E52] bg-[#ECFDF5]/90 text-[#065F46]'
+                    : 'border-slate-300 bg-white/80 text-slate-600'
+                }`}
+              >
+                <PanelRight className="h-7 w-7" />
+                <span className="text-sm font-semibold">Split right</span>
+                <span className="max-w-[80%] truncate text-xs opacity-75">
+                  {draggingSidebarFile.name}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Hidden CSV/TSV Import File Picker */}

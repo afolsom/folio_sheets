@@ -12,6 +12,8 @@ import {
   HardDrive,
   Link2,
   MoreHorizontal,
+  PanelLeft,
+  PanelRight,
   Pencil,
   RefreshCw,
   Trash2,
@@ -28,12 +30,17 @@ interface FileSidebarProps {
   rootName: string;
   entries: WorkspaceEntry[];
   activeFilePath: string | null;
+  secondaryFilePath?: string | null;
+  secondarySide?: 'left' | 'right';
   pendingReconnectName: string | null;
   onReconnect: () => void;
   onConnectLocalFolder: () => void;
   onSwitchToBrowserWorkspace: () => void;
   onRefresh: () => void;
   onOpenFile: (entry: WorkspaceEntry) => void;
+  onOpenSplit?: (entry: WorkspaceEntry, side: 'left' | 'right') => void;
+  onDragFileStart?: (entry: WorkspaceEntry) => void;
+  onDragFileEnd?: () => void;
   onRequestNewFile: (parentDir: string) => void;
   onRequestNewFolder: (parentDir: string) => void;
   onRequestMove: (entry: WorkspaceEntry) => void;
@@ -50,12 +57,17 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   rootName,
   entries,
   activeFilePath,
+  secondaryFilePath,
+  secondarySide,
   pendingReconnectName,
   onReconnect,
   onConnectLocalFolder,
   onSwitchToBrowserWorkspace,
   onRefresh,
   onOpenFile,
+  onOpenSplit,
+  onDragFileStart,
+  onDragFileEnd,
   onRequestNewFile,
   onRequestNewFolder,
   onRequestMove,
@@ -91,9 +103,17 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
     });
   };
 
-  const handleDragStart = (e: React.DragEvent, path: string) => {
-    e.dataTransfer.setData('text/ledgergrid-path', path);
+  const handleDragStart = (e: React.DragEvent, entry: WorkspaceEntry) => {
+    e.dataTransfer.setData('text/ledgergrid-path', entry.path);
     e.dataTransfer.effectAllowed = 'move';
+    if (entry.type !== 'directory' && isSpreadsheetFile(entry.name)) {
+      onDragFileStart?.(entry);
+    }
+  };
+
+  const handleDragEnd = () => {
+    setDropTarget(null);
+    onDragFileEnd?.();
   };
 
   const handleDropOnFolder = (e: React.DragEvent, destDir: string) => {
@@ -130,6 +150,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
       const isDir = entry.type === 'directory';
       const isOpen = expanded.has(entry.path);
       const isActive = activeFilePath === entry.path;
+      const isSecondary = !isActive && Boolean(secondaryFilePath) && secondaryFilePath === entry.path;
       const isDb = !isDir && isSqliteFile(entry.name);
       const isSupported = isDir || isSpreadsheetFile(entry.name) || isDb;
       const isMenuOpen = menuPath === entry.path;
@@ -139,7 +160,8 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
         <div key={entry.path}>
           <div
             draggable={!isMenuOpen}
-            onDragStart={(e) => handleDragStart(e, entry.path)}
+            onDragStart={(e) => handleDragStart(e, entry)}
+            onDragEnd={handleDragEnd}
             onDragOver={(e) => {
               if (!isDir) return;
               e.preventDefault();
@@ -157,9 +179,11 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                 ? 'bg-[#D1FAE5] text-[#065F46] ring-1 ring-[#0D6E52]'
                 : isActive
                   ? 'bg-[#ECFDF5] text-[#065F46] font-semibold'
-                  : isSupported
-                    ? 'text-slate-700 hover:bg-slate-200/60'
-                    : 'text-slate-400 hover:bg-slate-100'
+                  : isSecondary
+                    ? 'bg-slate-200/75 text-slate-900 font-medium'
+                    : isSupported
+                      ? 'text-slate-700 hover:bg-slate-200/60'
+                      : 'text-slate-400 hover:bg-slate-100'
             }`}
             style={{ paddingLeft: `${8 + depth * 14}px` }}
           >
@@ -204,6 +228,14 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                 </>
               )}
               <span className="truncate">{entry.name}</span>
+              {isSecondary && secondarySide && (
+                <span
+                  className="ml-auto shrink-0 text-[10px] font-semibold uppercase tracking-wide text-slate-400"
+                  aria-label={`Open in ${secondarySide} pane`}
+                >
+                  {secondarySide === 'left' ? 'L' : 'R'}
+                </span>
+              )}
             </button>
 
             <button
@@ -259,17 +291,48 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                   </>
                 )}
                 {!isDir && isSpreadsheetFile(entry.name) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuPath(null);
-                      onCopyLink(entry);
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
-                  >
-                    <Link2 className="h-3.5 w-3.5 text-slate-500" />
-                    Copy link
-                  </button>
+                  <>
+                    {onOpenSplit && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuPath(null);
+                            onOpenSplit(entry, 'left');
+                            onCloseMobile();
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <PanelLeft className="h-3.5 w-3.5 text-slate-500" />
+                          Split left
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuPath(null);
+                            onOpenSplit(entry, 'right');
+                            onCloseMobile();
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <PanelRight className="h-3.5 w-3.5 text-slate-500" />
+                          Split right
+                        </button>
+                        <div className="my-1 border-t border-slate-100" />
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuPath(null);
+                        onCopyLink(entry);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <Link2 className="h-3.5 w-3.5 text-slate-500" />
+                      Copy link
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -425,7 +488,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
       >
         {renderTree(entries)}
         <p className="mt-4 px-4 text-[11px] text-slate-400">
-          Drag files onto folders to organize, or use the ⋯ menu.
+          Drag a file onto the left or right side to split screen, or onto a folder to organize.
         </p>
       </div>
 
