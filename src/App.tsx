@@ -5,6 +5,7 @@ import {
   ClipboardPaste,
   Copy,
   Database,
+  Filter,
   FolderOpen,
   FunctionSquare,
   HelpCircle,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileSidebar } from './components/FileSidebar';
+import { FilterPopover } from './components/FilterPopover';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
@@ -44,6 +46,7 @@ import {
   FORMULA_CATALOG,
   buildCellData,
   cellKey,
+  colIndexToLetter,
   createEmptySheet,
   createEmptyWorkbook,
   evaluateSheetWithSpills,
@@ -112,6 +115,13 @@ import {
   getPopulatedBounds,
   isCellPopulated,
 } from './spreadsheet/navigation';
+import {
+  computeHiddenRows,
+  getActiveFilterColumnCount,
+  getCellFilterValue,
+  getFilterOptionsForColumn,
+  sortAutoFilterRange,
+} from './spreadsheet/filterUtils';
 
 const MAX_HISTORY = 60;
 
@@ -207,6 +217,7 @@ export default function App() {
   const [formulaHelperOpen, setFormulaHelperOpen] = useState(true);
   const [formulaCaretPos, setFormulaCaretPos] = useState(0);
   const [helperActiveIndex, setHelperActiveIndex] = useState(0);
+  const [openFilterMenu, setOpenFilterMenu] = useState<{ col: number; rect: DOMRect } | null>(null);
 
   const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
     setToast({ text, tone });
@@ -242,6 +253,24 @@ export default function App() {
     if (!activeSheet) return null;
     return getSelectionStats(activeSheet, evaluated, selection);
   }, [activeSheet, evaluated, selection]);
+
+  const activeAutoFilter = activeSheet?.autoFilter;
+  const filterColCount = getActiveFilterColumnCount(activeAutoFilter);
+  const hiddenRows = useMemo(
+    () =>
+      activeSheet && activeAutoFilter
+        ? computeHiddenRows(activeSheet, evaluated, activeAutoFilter)
+        : new Set<number>(),
+    [activeSheet, evaluated, activeAutoFilter],
+  );
+  const filterMenuOptions = useMemo(() => {
+    if (!openFilterMenu || !activeSheet || !activeAutoFilter) return [];
+    return getFilterOptionsForColumn(activeSheet, evaluated, activeAutoFilter, openFilterMenu.col);
+  }, [openFilterMenu, activeSheet, evaluated, activeAutoFilter]);
+
+  useEffect(() => {
+    setOpenFilterMenu(null);
+  }, [doc?.path, doc?.workbook.activeSheetId]);
 
   useEffect(() => {
     setAddressDraft(formatRangeLabel(selection));
@@ -934,6 +963,76 @@ export default function App() {
       );
     },
     [updateWorkbook],
+  );
+
+  // --- Range Filtering ---
+  const handleToggleFilter = useCallback(() => {
+    if (!activeSheet) return;
+    if (activeSheet.autoFilter) {
+      updateActiveSheet((s) => ({ ...s, autoFilter: undefined }));
+      setOpenFilterMenu(null);
+      showToast('Filter turned off');
+      return;
+    }
+    const selNorm = normalizeRange(selection);
+    const target =
+      selNorm.maxRow > selNorm.minRow
+        ? selNorm
+        : findCurrentRegion(activeSheet, evaluated, selNorm.minRow, selNorm.minCol);
+    if (target.maxRow <= target.minRow) {
+      showToast('Select a range with a header row and data to filter', 'err');
+      return;
+    }
+    updateActiveSheet((s) => ({
+      ...s,
+      autoFilter: { range: target, columns: {} },
+    }));
+    const rangeLabel = formatRangeLabel({
+      start: { row: target.minRow, col: target.minCol },
+      end: { row: target.maxRow, col: target.maxCol },
+    });
+    showToast(`Filter enabled on ${rangeLabel}`);
+  }, [activeSheet, evaluated, selection, showToast, updateActiveSheet]);
+
+  const handleApplyColumnFilter = useCallback(
+    (col: number, values: string[] | null) => {
+      updateActiveSheet((s) => {
+        if (!s.autoFilter) return s;
+        const nextCols = { ...s.autoFilter.columns };
+        if (values === null) {
+          delete nextCols[col];
+        } else {
+          nextCols[col] = values;
+        }
+        return {
+          ...s,
+          autoFilter: { ...s.autoFilter, columns: nextCols },
+        };
+      });
+    },
+    [updateActiveSheet],
+  );
+
+  const handleClearAllFilters = useCallback(() => {
+    updateActiveSheet((s) => {
+      if (!s.autoFilter) return s;
+      return {
+        ...s,
+        autoFilter: { ...s.autoFilter, columns: {} },
+      };
+    });
+    setOpenFilterMenu(null);
+    showToast('Filters cleared');
+  }, [showToast, updateActiveSheet]);
+
+  const handleSortFilteredRange = useCallback(
+    (col: number, asc: boolean) => {
+      if (!activeSheet?.autoFilter) return;
+      const af = activeSheet.autoFilter;
+      updateActiveSheet((s) => sortAutoFilterRange(s, evaluated, af, col, asc));
+      showToast(`Sorted ${colIndexToLetter(col)} ${asc ? 'A–Z' : 'Z–A'}`);
+    },
+    [activeSheet, evaluated, showToast, updateActiveSheet],
   );
 
   const applySqlRefreshFromSession = useCallback(
@@ -1743,7 +1842,7 @@ export default function App() {
         return;
       }
 
-      if (inInput || modal.type !== 'none' || shortcutsOpen || editingCell) return;
+      if (inInput || modal.type !== 'none' || shortcutsOpen || openFilterMenu || editingCell) return;
       if (!activeSheet) return;
 
       const mod = e.metaKey || e.ctrlKey;
@@ -1990,7 +2089,17 @@ export default function App() {
           const target = findDataEdge(activeSheet, evaluated, origin.row, origin.col, dRow, dCol);
           moveSelection(target.row, target.col, e.shiftKey);
         } else {
-          moveSelection(origin.row + dRow, origin.col + dCol, e.shiftKey);
+          let nextR = origin.row + dRow;
+          const nextC = origin.col + dCol;
+          if (dRow !== 0 && hiddenRows.size > 0) {
+            while (nextR >= 0 && nextR < activeSheet.rowCount && hiddenRows.has(nextR)) {
+              nextR += dRow;
+            }
+            if (nextR < 0 || nextR >= activeSheet.rowCount) {
+              nextR = origin.row;
+            }
+          }
+          moveSelection(nextR, nextC, e.shiftKey);
         }
       } else if (e.key === 'Tab') {
         e.preventDefault();
@@ -2606,6 +2715,9 @@ export default function App() {
                 onToggleFreeze={() =>
                   updateActiveSheet((s) => ({ ...s, frozenRows: s.frozenRows > 0 ? 0 : 1 }))
                 }
+                filterActive={Boolean(activeAutoFilter)}
+                filterCount={filterColCount}
+                onToggleFilter={handleToggleFilter}
                 onOpenFind={() => setModal({ type: 'find-replace' })}
                 onOpenSqlite={() => setSqliteOpen(true)}
                 onImportCsv={() => csvInputRef.current?.click()}
@@ -2896,6 +3008,56 @@ export default function App() {
                 )}
               </div>
 
+              {/* Slim Active Filter Status Bar */}
+              {activeAutoFilter && (() => {
+                const afRange = activeAutoFilter.range;
+                const afLabel = formatRangeLabel({
+                  start: { row: afRange.minRow, col: afRange.minCol },
+                  end: { row: afRange.maxRow, col: afRange.maxCol },
+                });
+                const totalDataRows = Math.max(
+                  0,
+                  Math.min(afRange.maxRow, activeSheet.rowCount - 1) - afRange.minRow,
+                );
+                const visibleDataRows = Math.max(0, totalDataRows - hiddenRows.size);
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/80 bg-[#ECFDF5]/80 px-3 py-1 text-[11px] text-[#065F46] shrink-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Filter className="h-3 w-3 shrink-0 text-[#0D6E52]" />
+                      <span className="font-medium">
+                        Filtering <span className="font-mono">{afLabel}</span>
+                      </span>
+                      {filterColCount > 0 && (
+                        <>
+                          <span aria-hidden="true" className="text-emerald-400">·</span>
+                          <span className="tabular-nums">
+                            Showing {visibleDataRows} of {totalDataRows} rows
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {filterColCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearAllFilters}
+                          className="rounded px-2 py-0.5 font-medium text-[#0D6E52] hover:bg-[#D1FAE5] transition-colors cursor-pointer"
+                        >
+                          Clear filters
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleToggleFilter}
+                        className="rounded px-2 py-0.5 font-medium text-slate-600 hover:bg-white/80 hover:text-slate-900 transition-colors cursor-pointer"
+                      >
+                        Turn off
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Active Grid */}
               <SpreadsheetGrid
                 sheet={activeSheet}
@@ -2907,6 +3069,11 @@ export default function App() {
                 editingCell={editingCell}
                 editValue={editValue}
                 pendingCaret={pendingCaret}
+                autoFilter={activeAutoFilter}
+                hiddenRows={hiddenRows}
+                onOpenFilterMenu={(col, rect) =>
+                  setOpenFilterMenu((prev) => (prev?.col === col ? null : { col, rect }))
+                }
                 onSelect={setSelection}
                 onStartEdit={startEdit}
                 onEditChange={(val) => {
@@ -3337,6 +3504,26 @@ export default function App() {
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
       />
+
+      {/* Range Filter Column Popover */}
+      {openFilterMenu && activeSheet && activeAutoFilter && (
+        <FilterPopover
+          key={openFilterMenu.col}
+          colLabel={colIndexToLetter(openFilterMenu.col)}
+          headerText={getCellFilterValue(
+            activeSheet,
+            evaluated,
+            activeAutoFilter.range.minRow,
+            openFilterMenu.col,
+          )}
+          anchorRect={openFilterMenu.rect}
+          options={filterMenuOptions}
+          selectedValues={activeAutoFilter.columns[openFilterMenu.col]}
+          onApply={(values) => handleApplyColumnFilter(openFilterMenu.col, values)}
+          onSort={(asc) => handleSortFilteredRange(openFilterMenu.col, asc)}
+          onClose={() => setOpenFilterMenu(null)}
+        />
+      )}
 
       {/* Offline Banner */}
       <OfflineIndicator />

@@ -2525,6 +2525,16 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           ...(s.sqlSource && typeof s.sqlSource.query === 'string' && typeof s.sqlSource.fileName === 'string'
             ? { sqlSource: s.sqlSource }
             : {}),
+          ...(s.autoFilter &&
+          s.autoFilter.range &&
+          typeof s.autoFilter.range.minRow === 'number' &&
+          typeof s.autoFilter.range.maxRow === 'number' &&
+          typeof s.autoFilter.range.minCol === 'number' &&
+          typeof s.autoFilter.range.maxCol === 'number' &&
+          s.autoFilter.columns &&
+          typeof s.autoFilter.columns === 'object'
+            ? { autoFilter: s.autoFilter }
+            : {}),
         })),
         activeSheetId: parsed.activeSheetId || parsed.sheets[0].id,
         updatedAt: parsed.updatedAt || new Date().toISOString(),

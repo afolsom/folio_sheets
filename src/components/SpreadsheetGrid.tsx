@@ -1,3 +1,4 @@
+import { ChevronDown, Filter } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_COL_WIDTH,
@@ -14,6 +15,7 @@ import type {
   EvalValue,
   NormalizedRange,
   SelectionRange,
+  SheetAutoFilter,
   SheetData,
   SpillRangeInfo,
 } from '../spreadsheet/types';
@@ -103,6 +105,9 @@ interface SpreadsheetGridProps {
   onFillRange: (source: NormalizedRange, target: NormalizedRange) => void;
   onRequestExpandRows: () => void;
   onRequestExpandCols: () => void;
+  autoFilter?: SheetAutoFilter;
+  hiddenRows?: Set<number>;
+  onOpenFilterMenu?: (col: number, anchorRect: DOMRect) => void;
 }
 
 interface TouchDragState {
@@ -161,6 +166,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
   onFillRange,
   onRequestExpandRows,
   onRequestExpandCols,
+  autoFilter,
+  hiddenRows,
+  onOpenFilterMenu,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -702,6 +710,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
 
         <tbody>
           {rows.map((r) => {
+            if (hiddenRows?.has(r)) return null;
             const rowSelected = r >= norm.minRow && r <= norm.maxRow;
             const rowH = getRowHeight(r);
             const isFrozenRow = r < sheet.frozenRows;
@@ -765,6 +774,14 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                     c >= activeSpillRange.minCol &&
                     c <= activeSpillRange.maxCol;
 
+                  const isFilterHeaderCell =
+                    autoFilter !== undefined &&
+                    r === autoFilter.range.minRow &&
+                    c >= autoFilter.range.minCol &&
+                    c <= autoFilter.range.maxCol;
+                  const isColumnFiltered =
+                    isFilterHeaderCell && autoFilter !== undefined && c in autoFilter.columns;
+
                   const tdStyle: React.CSSProperties = {
                     backgroundColor:
                       isActive && !isMulti
@@ -787,11 +804,12 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                     borderRightWidth: style?.borders?.right ? '1px' : undefined,
                     borderBottomColor: isFrozenRow
                       ? '#94A3B8'
-                      : style?.borders?.bottom,
+                      : style?.borders?.bottom ||
+                        (isFilterHeaderCell ? 'rgba(13, 110, 82, 0.55)' : undefined),
                     borderBottomWidth:
                       style?.borders?.bottom === '#0F172A'
                         ? '2px'
-                        : style?.borders?.bottom || isFrozenRow
+                        : style?.borders?.bottom || isFrozenRow || isFilterHeaderCell
                           ? '1px'
                           : undefined,
                     borderLeftColor: style?.borders?.left,
@@ -882,9 +900,52 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = ({
                           className="absolute inset-0 z-30 h-full w-full bg-white px-2 text-[16px] sm:text-[13px] text-slate-900 font-mono outline-2 outline-[#0D6E52] -outline-offset-2 select-text"
                         />
                       ) : (
-                        <span className="block w-full overflow-hidden text-ellipsis min-h-[1em]">
-                          {display}
-                        </span>
+                        <>
+                          <span
+                            className={`block w-full overflow-hidden text-ellipsis min-h-[1em] ${
+                              isFilterHeaderCell ? 'pr-6' : ''
+                            }`}
+                          >
+                            {display}
+                          </span>
+                          {isFilterHeaderCell && onOpenFilterMenu && (
+                            <button
+                              type="button"
+                              data-filter-btn={c}
+                              aria-label={`Filter column ${colIndexToLetter(c)}`}
+                              title={
+                                isColumnFiltered
+                                  ? `Filtered (${autoFilter.columns[c].length} selected) — click to adjust`
+                                  : `Filter ${display || colIndexToLetter(c)}`
+                              }
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                e.preventDefault();
+                              }}
+                              onTouchStart={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenFilterMenu(c, e.currentTarget.getBoundingClientRect());
+                              }}
+                              className={`absolute right-1 top-1/2 -translate-y-1/2 z-[14] flex h-[18px] w-[18px] items-center justify-center rounded border transition-colors cursor-pointer ${
+                                isColumnFiltered
+                                  ? 'border-[#0D6E52]/40 bg-[#ECFDF5] text-[#0D6E52] hover:bg-[#D1FAE5]'
+                                  : 'border-slate-300/80 bg-white/90 text-slate-500 hover:border-[#0D6E52]/40 hover:bg-[#ECFDF5] hover:text-[#0D6E52]'
+                              }`}
+                            >
+                              {isColumnFiltered ? (
+                                <Filter className="h-2.5 w-2.5" strokeWidth={2.5} />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" strokeWidth={2.2} />
+                              )}
+                            </button>
+                          )}
+                        </>
                       )}
 
                       {/* Dynamic array spill range outline when active cell is inside it */}

@@ -45,6 +45,12 @@ export interface SheetSqlSource {
   lastRefreshedAt: string;
 }
 
+export interface SheetAutoFilter {
+  range: NormalizedRange;
+  /** Map of 0-based column index to allowed display values ('' = blanks). Omitted key = unfiltered column. */
+  columns: Record<number, string[]>;
+}
+
 export interface SheetData {
   id: string;
   name: string;
@@ -55,6 +61,7 @@ export interface SheetData {
   rowHeights: Record<number, number>;
   frozenRows: number;
   sqlSource?: SheetSqlSource;
+  autoFilter?: SheetAutoFilter;
 }
 
 export interface WorkbookData {

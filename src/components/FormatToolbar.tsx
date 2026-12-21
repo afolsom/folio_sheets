@@ -8,6 +8,7 @@ import {
   Database,
   Download,
   Eraser,
+  Filter,
   Grid,
   Italic,
   PaintBucket,
@@ -48,6 +49,9 @@ interface FormatToolbarProps {
   onInsertCol: () => void;
   onDeleteCol: () => void;
   onToggleFreeze: () => void;
+  filterActive: boolean;
+  filterCount: number;
+  onToggleFilter: () => void;
   onOpenFind: () => void;
   onOpenSqlite: () => void;
   onImportCsv: () => void;
@@ -104,6 +108,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onInsertCol,
   onDeleteCol,
   onToggleFreeze,
+  filterActive,
+  filterCount,
+  onToggleFilter,
   onOpenFind,
   onOpenSqlite,
   onImportCsv,
@@ -345,6 +352,23 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         aria-label="Freeze top row"
       >
         <Pin className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={onToggleFilter}
+        className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1 rounded-md px-2.5 sm:px-2 text-xs font-medium transition-colors cursor-pointer ${
+          filterActive
+            ? 'bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
+            : 'text-slate-700 hover:bg-slate-200/80 active:bg-slate-200'
+        }`}
+        title={filterActive ? 'Turn off range filter' : 'Filter selected range'}
+        aria-label="Filter range"
+        aria-pressed={filterActive}
+      >
+        <Filter className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">
+          {filterCount > 0 ? `Filter (${filterCount})` : 'Filter'}
+        </span>
       </button>
       <button
         type="button"
