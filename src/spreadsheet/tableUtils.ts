@@ -212,6 +212,13 @@ export function parseA1RangeInput(input: string): NormalizedRange | null {
   return null;
 }
 
+export function parseA1CellInput(input: string): { row: number; col: number } | null {
+  const cleaned = input.trim().replace(/\$/g, '');
+  const p = parseSimpleKey(cleaned);
+  if (!p || p.row < 0 || p.col < 0) return null;
+  return p;
+}
+
 export function tablesOverlap(a: NormalizedRange, b: NormalizedRange): boolean {
   return a.minRow <= b.maxRow && a.maxRow >= b.minRow && a.minCol <= b.maxCol && a.maxCol >= b.minCol;
 }
@@ -426,6 +433,48 @@ export function getTableColumnFields(
   }
 
   return fields;
+}
+
+/**
+ * Returns sorted, case-insensitively deduplicated non-empty display values
+ * from the data rows of a table column (excluding header and totals rows).
+ */
+export function getDistinctFieldValues(
+  table: SheetTable,
+  sheet: SheetData,
+  col: number,
+  evaluated?: Record<string, EvalValue>,
+): string[] {
+  const bounds = getTableDataBounds(table);
+  if (!bounds.hasDataRows) return [];
+
+  const seen = new Map<string, string>();
+  for (let r = bounds.minRow; r <= bounds.maxRow; r++) {
+    const k = makeKey(r, col);
+    let val = '';
+    const ev = evaluated?.[k];
+    if (ev !== undefined && ev !== null && ev !== '' && typeof ev !== 'object') {
+      const s = String(ev).trim();
+      // Skip spreadsheet error tokens in dropdown suggestions
+      if (!/^#(REF!|DIV\/0!|VALUE!|NAME\?|N\/A|NUM!|NULL!|SPILL!|CALC!)$/i.test(s)) {
+        val = s;
+      }
+    } else {
+      const raw = sheet.cells[k]?.raw?.trim() ?? '';
+      if (raw && !raw.startsWith('=')) {
+        val = raw;
+      }
+    }
+    if (!val) continue;
+    const key = val.toLowerCase();
+    if (!seen.has(key)) {
+      seen.set(key, val);
+    }
+  }
+
+  return Array.from(seen.values()).sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }),
+  );
 }
 
 export function buildWorkbookTableAutocompleteList(

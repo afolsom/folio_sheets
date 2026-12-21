@@ -244,7 +244,7 @@ export default function App() {
   const [chartsOpen, setChartsOpen] = useState(false);
   const [tableModalState, setTableModalState] = useState<{
     open: boolean;
-    mode: 'create' | 'manage';
+    mode: 'create' | 'add-row' | 'add-field' | 'manage';
     tableId?: string | null;
   }>({ open: false, mode: 'create', tableId: null });
   const [selectedChartId, setSelectedChartId] = useState<string | null>(null);
@@ -1486,12 +1486,24 @@ export default function App() {
       showTotalsRow: boolean;
       style: TableStyleId;
       seedBlankHeaders: boolean;
+      customFields?: string[];
+      initialDataRows?: number;
+      openAddRowAfter?: boolean;
     }) => {
       if (!activeSheet) return;
-      const shouldAppendTotalsRow = opts.showTotalsRow && !opts.seedBlankHeaders;
-      const tableRange: NormalizedRange = shouldAppendTotalsRow
-        ? { ...opts.range, maxRow: opts.range.maxRow + 1 }
-        : { ...opts.range };
+      const isFormBuild = Boolean(opts.customFields && opts.customFields.length > 0);
+      const dataRowCount = isFormBuild ? Math.max(1, Math.min(50, opts.initialDataRows ?? 1)) : 0;
+      const tableRange: NormalizedRange = isFormBuild
+        ? {
+            minRow: opts.range.minRow,
+            minCol: opts.range.minCol,
+            maxCol: opts.range.minCol + opts.customFields!.length - 1,
+            maxRow: opts.range.minRow + dataRowCount + (opts.showTotalsRow ? 1 : 0),
+          }
+        : opts.showTotalsRow && !opts.seedBlankHeaders
+          ? { ...opts.range, maxRow: opts.range.maxRow + 1 }
+          : { ...opts.range };
+
       const newTable: SheetTable = {
         id: createTableId(),
         name: opts.name,
@@ -1504,10 +1516,21 @@ export default function App() {
 
       updateActiveSheet((sheet) => {
         const nextCells = { ...sheet.cells };
+        const nextColWidths = { ...sheet.colWidths };
         const nextRowCount = Math.max(sheet.rowCount, tableRange.maxRow + 1);
         const nextColCount = Math.max(sheet.colCount, tableRange.maxCol + 1);
 
-        if (opts.seedBlankHeaders) {
+        if (isFormBuild && opts.customFields) {
+          opts.customFields.forEach((fieldName, idx) => {
+            const col = tableRange.minCol + idx;
+            const hk = cellKey(tableRange.minRow, col);
+            nextCells[hk] = { raw: fieldName.trim() };
+            const neededWidth = Math.min(220, Math.max(110, fieldName.trim().length * 9 + 32));
+            if ((nextColWidths[col] ?? 0) < neededWidth) {
+              nextColWidths[col] = neededWidth;
+            }
+          });
+        } else if (opts.seedBlankHeaders) {
           let idx = 1;
           for (let c = tableRange.minCol; c <= tableRange.maxCol; c++) {
             const hk = cellKey(tableRange.minRow, c);
@@ -1519,8 +1542,14 @@ export default function App() {
         }
 
         if (opts.showTotalsRow) {
-          const tempSheet: SheetData = { ...sheet, cells: nextCells, rowCount: nextRowCount, colCount: nextColCount };
-          const fields = getTableColumnFields(newTable, tempSheet, evaluated);
+          const tempSheet: SheetData = {
+            ...sheet,
+            cells: nextCells,
+            colWidths: nextColWidths,
+            rowCount: nextRowCount,
+            colCount: nextColCount,
+          };
+          const fields = getTableColumnFields(newTable, tempSheet, isFormBuild ? {} : evaluated);
           fields.forEach((field, offset) => {
             const tk = cellKey(tableRange.maxRow, field.col);
             const val = buildDefaultTotalFormula(
@@ -1529,7 +1558,7 @@ export default function App() {
               field.col,
               offset,
               field.name,
-              evaluated,
+              isFormBuild ? {} : evaluated,
             );
             if (val) nextCells[tk] = { raw: val };
           });
@@ -1540,6 +1569,7 @@ export default function App() {
           rowCount: nextRowCount,
           colCount: nextColCount,
           cells: nextCells,
+          colWidths: nextColWidths,
           tables: [...(sheet.tables ?? []), newTable],
         };
       });
@@ -1548,6 +1578,10 @@ export default function App() {
         start: { row: tableRange.minRow, col: tableRange.minCol },
         end: { row: tableRange.maxRow, col: tableRange.maxCol },
       });
+
+      if (opts.openAddRowAfter) {
+        setTableModalState({ open: true, mode: 'add-row', tableId: newTable.id });
+      }
       showToast(`Table "${opts.name}" created (${formatRangeA1(tableRange)})`);
     },
     [activeSheet, evaluated, showToast, updateActiveSheet],
@@ -1769,6 +1803,290 @@ export default function App() {
       showToast(`Added row to "${target.name}"`);
     },
     [activeSheet, showToast, updateActiveSheet],
+  );
+
+  const handleAddTableRowWithValues = useCallback(
+    (
+      sheetId: string,
+      tableId: string,
+      values: Record<number, string>,
+      keepModalOpen?: boolean,
+    ) => {
+      if (!doc) return;
+      const targetSheet = doc.workbook.sheets.find((s) => s.id === sheetId);
+      const target = targetSheet?.tables?.find((t) => t.id === tableId);
+      if (!targetSheet || !target) return;
+
+      const bounds = getTableDataBounds(target);
+      const isSingleEmptyPlaceholderRow =
+        bounds.hasDataRows &&
+        bounds.minRow === bounds.maxRow &&
+        Array.from({ length: bounds.maxCol - bounds.minCol + 1 }, (_, i) => bounds.minCol + i).every(
+          (col) => (targetSheet.cells[cellKey(bounds.minRow, col)]?.raw?.trim() ?? '') === '',
+        );
+
+      const targetRow = isSingleEmptyPlaceholderRow
+        ? bounds.minRow
+        : target.showTotalsRow
+          ? target.range.maxRow
+          : bounds.maxRow + 1;
+
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId) return s;
+          const liveTable = s.tables?.find((t) => t.id === tableId);
+          if (!liveTable) return s;
+
+          const liveBounds = getTableDataBounds(liveTable);
+          const reuseRow =
+            liveBounds.hasDataRows &&
+            liveBounds.minRow === liveBounds.maxRow &&
+            Array.from(
+              { length: liveBounds.maxCol - liveBounds.minCol + 1 },
+              (_, i) => liveBounds.minCol + i,
+            ).every((col) => (s.cells[cellKey(liveBounds.minRow, col)]?.raw?.trim() ?? '') === '');
+
+          const insertAt = reuseRow
+            ? liveBounds.minRow
+            : liveTable.showTotalsRow
+              ? liveTable.range.maxRow
+              : liveBounds.maxRow + 1;
+
+          const cells: Record<string, CellData> = {};
+          if (!reuseRow && liveTable.showTotalsRow) {
+            for (const [k, v] of Object.entries(s.cells)) {
+              const ref = parseCellRef(k);
+              if (!ref) continue;
+              if (
+                ref.row >= insertAt &&
+                ref.col >= liveTable.range.minCol &&
+                ref.col <= liveTable.range.maxCol
+              ) {
+                cells[cellKey(ref.row + 1, ref.col)] = v;
+              } else {
+                cells[k] = v;
+              }
+            }
+          } else {
+            Object.assign(cells, s.cells);
+          }
+
+          for (let col = liveTable.range.minCol; col <= liveTable.range.maxCol; col++) {
+            const rawVal = values[col];
+            if (rawVal !== undefined && rawVal !== '') {
+              const k = cellKey(insertAt, col);
+              cells[k] = { ...(cells[k] ?? {}), raw: rawVal };
+            }
+          }
+
+          const nextMaxRow = reuseRow ? liveTable.range.maxRow : liveTable.range.maxRow + 1;
+          const nextRowCount = Math.max(s.rowCount, nextMaxRow + 1);
+          const autoFilterMatches =
+            !reuseRow &&
+            s.autoFilter &&
+            s.autoFilter.range.minRow === liveTable.range.minRow &&
+            s.autoFilter.range.maxRow === liveTable.range.maxRow &&
+            s.autoFilter.range.minCol === liveTable.range.minCol &&
+            s.autoFilter.range.maxCol === liveTable.range.maxCol;
+
+          return {
+            ...s,
+            rowCount: nextRowCount,
+            cells,
+            ...(autoFilterMatches && s.autoFilter
+              ? {
+                  autoFilter: {
+                    ...s.autoFilter,
+                    range: { ...s.autoFilter.range, maxRow: nextMaxRow },
+                  },
+                }
+              : {}),
+            tables: (s.tables ?? []).map((t) =>
+              t.id === tableId ? { ...t, range: { ...t.range, maxRow: nextMaxRow } } : t,
+            ),
+          };
+        }),
+      }));
+
+      if (sheetId === activeSheet?.id && !keepModalOpen) {
+        setSelection({
+          start: { row: targetRow, col: target.range.minCol },
+          end: { row: targetRow, col: target.range.maxCol },
+        });
+      }
+      showToast(`Added row to "${target.name}"`);
+    },
+    [activeSheet?.id, doc, showToast, updateWorkbook],
+  );
+
+  const handleAddTableField = useCallback(
+    (sheetId: string, tableId: string, fieldName: string, defaultValue?: string) => {
+      if (!doc) return;
+      const cleanName = fieldName.trim();
+      if (!cleanName) return;
+      const targetSheet = doc.workbook.sheets.find((s) => s.id === sheetId);
+      const target = targetSheet?.tables?.find((t) => t.id === tableId);
+      if (!targetSheet || !target) return;
+
+      const defaultTrim = defaultValue?.trim() ?? '';
+
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId) return s;
+          const liveTable = s.tables?.find((t) => t.id === tableId);
+          if (!liveTable) return s;
+
+          const newCol = liveTable.range.maxCol + 1;
+          const columnOccupied = Object.entries(s.cells).some(([k, cell]) => {
+            if (!cell || cell.raw.trim() === '') return false;
+            const ref = parseCellRef(k);
+            return ref !== null && ref.col === newCol;
+          });
+          const tableOccupied = (s.tables ?? []).some(
+            (t) => t.id !== tableId && t.range.minCol <= newCol && t.range.maxCol >= newCol,
+          );
+          const mergeOccupied = (s.merges ?? []).some(
+            (m) => m.minCol <= newCol && m.maxCol >= newCol,
+          );
+          const mustShiftRight = columnOccupied || tableOccupied || mergeOccupied;
+
+          let cells: Record<string, CellData>;
+          let colWidths: Record<number, number>;
+          let merges = s.merges;
+          let autoFilter = s.autoFilter;
+          let tables = s.tables ?? [];
+          let nextColCount = Math.max(s.colCount, newCol + 1);
+
+          if (mustShiftRight) {
+            cells = {};
+            for (const [k, v] of Object.entries(s.cells)) {
+              const ref = parseCellRef(k);
+              if (!ref) continue;
+              const nc = ref.col >= newCol ? ref.col + 1 : ref.col;
+              cells[cellKey(ref.row, nc)] = v;
+            }
+            colWidths = {};
+            for (const [cStr, w] of Object.entries(s.colWidths)) {
+              const c = Number(cStr);
+              colWidths[c >= newCol ? c + 1 : c] = w;
+            }
+            merges = shiftMergesOnInsertCol(s.merges, newCol);
+            if (autoFilter) {
+              const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
+              const matchesTable =
+                minRow === liveTable.range.minRow &&
+                maxRow === liveTable.range.maxRow &&
+                minCol === liveTable.range.minCol &&
+                maxCol === liveTable.range.maxCol;
+              const nextColumns: Record<number, string[]> = {};
+              for (const [cStr, vals] of Object.entries(autoFilter.columns)) {
+                const c = Number(cStr);
+                nextColumns[c >= newCol ? c + 1 : c] = vals;
+              }
+              autoFilter = {
+                range: {
+                  minRow,
+                  maxRow,
+                  minCol: newCol <= minCol ? minCol + 1 : minCol,
+                  maxCol: matchesTable || newCol <= maxCol ? maxCol + 1 : maxCol,
+                },
+                columns: nextColumns,
+              };
+            }
+            tables = tables.map((t) => {
+              if (t.id === tableId) {
+                return { ...t, range: { ...t.range, maxCol: newCol } };
+              }
+              return {
+                ...t,
+                range: {
+                  ...t.range,
+                  minCol: newCol <= t.range.minCol ? t.range.minCol + 1 : t.range.minCol,
+                  maxCol: newCol <= t.range.maxCol ? t.range.maxCol + 1 : t.range.maxCol,
+                },
+              };
+            });
+            nextColCount = Math.max(s.colCount + 1, newCol + 1);
+          } else {
+            cells = { ...s.cells };
+            colWidths = { ...s.colWidths };
+            if (
+              autoFilter &&
+              autoFilter.range.minRow === liveTable.range.minRow &&
+              autoFilter.range.maxRow === liveTable.range.maxRow &&
+              autoFilter.range.minCol === liveTable.range.minCol &&
+              autoFilter.range.maxCol === liveTable.range.maxCol
+            ) {
+              autoFilter = {
+                ...autoFilter,
+                range: { ...autoFilter.range, maxCol: newCol },
+              };
+            }
+            tables = tables.map((t) =>
+              t.id === tableId ? { ...t, range: { ...t.range, maxCol: newCol } } : t,
+            );
+          }
+
+          // Write new header cell
+          cells[cellKey(liveTable.range.minRow, newCol)] = { raw: cleanName };
+
+          // Optionally populate default value in existing data rows
+          const bounds = getTableDataBounds(liveTable);
+          if (defaultTrim && bounds.hasDataRows) {
+            for (let r = bounds.minRow; r <= bounds.maxRow; r++) {
+              cells[cellKey(r, newCol)] = { raw: defaultTrim };
+            }
+          }
+
+          // If totals row is active and default value looks numeric, seed a SUM formula
+          if (liveTable.showTotalsRow && defaultTrim) {
+            const cleanedNum = defaultTrim.replace(/[$,€£%\s]/g, '');
+            if (cleanedNum !== '' && Number.isFinite(Number(cleanedNum))) {
+              const updatedTable = tables.find((t) => t.id === tableId)!;
+              const tempSheet: SheetData = { ...s, cells, colCount: nextColCount };
+              const fields = getTableColumnFields(updatedTable, tempSheet);
+              const newFieldInfo = fields.find((f) => f.col === newCol);
+              if (newFieldInfo) {
+                const totalFormula = buildDefaultTotalFormula(
+                  updatedTable,
+                  tempSheet,
+                  newCol,
+                  newFieldInfo.index,
+                  newFieldInfo.name,
+                  {},
+                );
+                if (totalFormula) {
+                  cells[cellKey(liveTable.range.maxRow, newCol)] = { raw: totalFormula };
+                }
+              }
+            }
+          }
+
+          const neededWidth = Math.min(
+            220,
+            Math.max(110, Math.max(cleanName.length, defaultTrim.length) * 9 + 32),
+          );
+          if ((colWidths[newCol] ?? 0) < neededWidth) {
+            colWidths[newCol] = neededWidth;
+          }
+
+          return {
+            ...s,
+            colCount: nextColCount,
+            cells,
+            colWidths,
+            autoFilter,
+            ...(merges ? { merges } : { merges: undefined }),
+            tables,
+          };
+        }),
+      }));
+
+      showToast(`Added field "${cleanName}" to "${target.name}"`);
+    },
+    [doc, showToast, updateWorkbook],
   );
 
   const handleJumpToTable = useCallback(
@@ -4410,7 +4728,7 @@ export default function App() {
                 onOpenTables={() =>
                   setTableModalState({
                     open: true,
-                    mode: activeTable ? 'manage' : 'create',
+                    mode: activeTable ? 'add-row' : 'create',
                     tableId: activeTable?.id ?? null,
                   })
                 }
@@ -5559,6 +5877,8 @@ export default function App() {
             selection={normalizeRange(selection)}
             onClose={() => setTableModalState((prev) => ({ ...prev, open: false }))}
             onCreateTable={handleCreateTable}
+            onAddTableRow={handleAddTableRowWithValues}
+            onAddTableField={handleAddTableField}
             onUpdateTable={handleUpdateTable}
             onConvertToRange={handleConvertTableToRange}
             onJumpToTable={handleJumpToTable}

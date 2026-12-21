@@ -734,10 +734,10 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         }`}
         title={
           activeTableName
-            ? `Manage table ${activeTableName}`
+            ? `Tables & data entry — ${activeTableName}`
             : tableCount && tableCount > 0
-              ? `Create or manage tables (${tableCount})`
-              : 'Create a table or convert selection to a table'
+              ? `Create, manage, or enter data into tables (${tableCount})`
+              : 'Create a table, enter data via form, or convert selection'
         }
         aria-label="Tables"
         aria-pressed={Boolean(activeTableName)}
