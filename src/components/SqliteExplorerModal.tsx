@@ -1,21 +1,33 @@
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Database,
+  Download,
   FilePlus,
   Play,
+  Plus,
   Table2,
+  Trash2,
   Unplug,
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  type NewColumnDef,
+  SQLITE_COLUMN_TYPES,
+  type SqliteColumnInfo,
+  type SqliteColumnType,
   type SqliteQueryResult,
   type SqliteSession,
   type SqliteTableInfo,
+  buildCreateTableSql,
+  escapeIdent,
   inferSheetNameFromSql,
 } from '../spreadsheet/sqliteClient';
 import type { WorkspaceEntry } from '../spreadsheet/types';
+
+type RightPaneMode = 'query' | 'create-table' | 'add-row';
 
 interface SqliteExplorerModalProps {
   open: boolean;
@@ -25,9 +37,14 @@ interface SqliteExplorerModalProps {
   hasActiveSheet: boolean;
   loading: boolean;
   errorMessage: string | null;
+  isDirty: boolean;
+  workspaceLabel: string;
   onClose: () => void;
   onPickLocalDbFile: (file: File) => void;
   onOpenWorkspaceDb: (entry: WorkspaceEntry) => void;
+  onCreateNewDb: (fileName: string) => Promise<void> | void;
+  onDownloadDb: () => void;
+  onDatabaseChanged: () => Promise<void> | void;
   onDisconnect: () => void;
   onInsertResult: (
     result: SqliteQueryResult,
@@ -37,10 +54,61 @@ interface SqliteExplorerModalProps {
   ) => void;
 }
 
+interface BuilderColumn extends NewColumnDef {
+  id: string;
+}
+
+function makeColumnId(): string {
+  return `col-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function createStarterColumns(): BuilderColumn[] {
+  return [
+    {
+      id: makeColumnId(),
+      name: 'id',
+      type: 'INTEGER',
+      primaryKey: true,
+      autoIncrement: true,
+      notNull: false,
+      defaultValue: '',
+    },
+    {
+      id: makeColumnId(),
+      name: 'name',
+      type: 'TEXT',
+      primaryKey: false,
+      autoIncrement: false,
+      notNull: true,
+      defaultValue: '',
+    },
+  ];
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isNumericSqliteType(type: string): boolean {
+  const upper = type.toUpperCase();
+  return (
+    upper.includes('INT') ||
+    upper.includes('REAL') ||
+    upper.includes('FLOA') ||
+    upper.includes('DOUB') ||
+    upper.includes('NUM') ||
+    upper.includes('DEC')
+  );
+}
+
+function isIntegerSqliteType(type: string): boolean {
+  return type.toUpperCase().includes('INT');
+}
+
+function isBlobSqliteType(type: string): boolean {
+  return type.toUpperCase().includes('BLOB');
 }
 
 export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
@@ -51,14 +119,31 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   hasActiveSheet,
   loading,
   errorMessage,
+  isDirty,
+  workspaceLabel,
   onClose,
   onPickLocalDbFile,
   onOpenWorkspaceDb,
+  onCreateNewDb,
+  onDownloadDb,
+  onDatabaseChanged,
   onDisconnect,
   onInsertResult,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const newDbInputRef = useRef<HTMLInputElement>(null);
+  const tableNameInputRef = useRef<HTMLInputElement>(null);
+
   const [expandedTable, setExpandedTable] = useState<string | null>(null);
+  const [rightMode, setRightMode] = useState<RightPaneMode>('query');
+
+  // Create new DB inline form
+  const [showNewDbForm, setShowNewDbForm] = useState(false);
+  const [newDbName, setNewDbName] = useState('');
+  const [newDbError, setNewDbError] = useState<string | null>(null);
+  const [creatingDb, setCreatingDb] = useState(false);
+
+  // Query editor state
   const [sql, setSql] = useState('');
   const [result, setResult] = useState<SqliteQueryResult | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
@@ -66,31 +151,142 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const [insertMode, setInsertMode] = useState<'new-sheet' | 'replace-sheet'>('new-sheet');
   const [lastExecutedSql, setLastExecutedSql] = useState('');
 
-  // Reset editor state when a different database is opened
+  // GUI table builder state
+  const [newTableName, setNewTableName] = useState('');
+  const [builderCols, setBuilderCols] = useState<BuilderColumn[]>(() => createStarterColumns());
+  const [builderError, setBuilderError] = useState<string | null>(null);
+  const [builderSuccess, setBuilderSuccess] = useState<{ tableName: string; sql: string } | null>(
+    null,
+  );
+
+  // Add row form state
+  const [rowTableName, setRowTableName] = useState('');
+  const [rowValues, setRowValues] = useState<Record<string, string>>({});
+  const [rowNulls, setRowNulls] = useState<Record<string, boolean>>({});
+  const [rowError, setRowError] = useState<string | null>(null);
+  const [rowSuccess, setRowSuccess] = useState<{ tableName: string; count: number } | null>(null);
+
+  const editableTables = useMemo(() => tables.filter((t) => t.type === 'table'), [tables]);
+  const selectedRowTable = useMemo(
+    () => editableTables.find((t) => t.name === rowTableName) ?? editableTables[0] ?? null,
+    [editableTables, rowTableName],
+  );
+
+  // Reset editor state ONLY when a different database session is opened
   useEffect(() => {
     setResult(null);
     setQueryError(null);
     setLastExecutedSql('');
-    if (session && tables.length > 0) {
-      const first = tables[0];
-      const initialSql = session.buildSelectPreview(first.name, 500);
-      setSql(initialSql);
-      setExpandedTable(first.name);
-      setTabName(first.name.slice(0, 32));
+    setBuilderError(null);
+    setBuilderSuccess(null);
+    setRowError(null);
+    setRowSuccess(null);
+    setRowValues({});
+    setRowNulls({});
+    setShowNewDbForm(false);
+    setNewDbError(null);
+
+    if (session) {
+      const initialTables = session.listTables();
+      if (initialTables.length > 0) {
+        const first = initialTables[0];
+        setSql(session.buildSelectPreview(first.name, 500));
+        setExpandedTable(first.name);
+        setTabName(first.name.slice(0, 32));
+        const firstTable = initialTables.find((t) => t.type === 'table');
+        setRowTableName(firstTable ? firstTable.name : '');
+        setRightMode('query');
+      } else {
+        setSql('');
+        setExpandedTable(null);
+        setTabName('SQL Query');
+        setRowTableName('');
+        setRightMode('create-table');
+      }
     } else {
       setSql('');
       setExpandedTable(null);
       setTabName('SQL Query');
+      setRowTableName('');
+      setRightMode('query');
     }
-  }, [session, tables]);
+  }, [session]);
+
+  // Keep selectedRowTable valid if tables are dropped or added via SQL
+  useEffect(() => {
+    if (editableTables.length === 0) {
+      setRowTableName('');
+      return;
+    }
+    if (!editableTables.some((t) => t.name === rowTableName)) {
+      setRowTableName(editableTables[0].name);
+    }
+  }, [editableTables, rowTableName]);
 
   useEffect(() => {
     if (!hasActiveSheet) setInsertMode('new-sheet');
   }, [hasActiveSheet]);
 
+  useEffect(() => {
+    if (showNewDbForm) {
+      requestAnimationFrame(() => newDbInputRef.current?.focus());
+    }
+  }, [showNewDbForm]);
+
   const previewRows = useMemo(() => (result ? result.rows.slice(0, 100) : []), [result]);
 
+  const createTablePreview = useMemo(() => {
+    try {
+      return {
+        sql: buildCreateTableSql(newTableName, builderCols),
+        error: null as string | null,
+      };
+    } catch (err) {
+      return {
+        sql: '',
+        error: err instanceof Error ? err.message : 'Invalid table definition.',
+      };
+    }
+  }, [newTableName, builderCols]);
+
+  const pkColumnCount = useMemo(
+    () => builderCols.filter((c) => c.primaryKey).length,
+    [builderCols],
+  );
+
   if (!open) return null;
+
+  const resetRowInputs = () => {
+    setRowValues({});
+    setRowNulls({});
+    setRowError(null);
+  };
+
+  const handleOpenCreateDb = () => {
+    setNewDbName('');
+    setNewDbError(null);
+    setShowNewDbForm(true);
+  };
+
+  const handleSubmitNewDb = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newDbName.trim();
+    if (!trimmed) {
+      setNewDbError('Enter a name for the new database file.');
+      return;
+    }
+    setNewDbError(null);
+    setCreatingDb(true);
+    try {
+      await onCreateNewDb(trimmed);
+      setShowNewDbForm(false);
+      setNewDbName('');
+    } catch (err) {
+      setNewDbError(err instanceof Error ? err.message : 'Could not create database file.');
+    } finally {
+      setCreatingDb(false);
+    }
+  };
 
   const runSql = (overrideSql?: string) => {
     if (!session) return;
@@ -102,6 +298,9 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
       setLastExecutedSql(text.trim());
       if (res.columns.length > 0) {
         setTabName(inferSheetNameFromSql(text, tabName || 'SQL Query'));
+      }
+      if (res.didMutate) {
+        void onDatabaseChanged();
       }
     } catch (err) {
       setResult(null);
@@ -115,7 +314,187 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     const nextSql = session.buildSelectPreview(tableName, 500);
     setSql(nextSql);
     setExpandedTable(tableName);
+    setRightMode('query');
     runSql(nextSql);
+  };
+
+  const handleOpenAddRowForTable = (tableName: string) => {
+    setRowTableName(tableName);
+    setExpandedTable(tableName);
+    resetRowInputs();
+    setRowSuccess(null);
+    setRightMode('add-row');
+  };
+
+  const handleOpenCreateTableMode = () => {
+    setBuilderError(null);
+    setBuilderSuccess(null);
+    setRightMode('create-table');
+    requestAnimationFrame(() => tableNameInputRef.current?.focus());
+  };
+
+  const handleInsertCreateTableTemplate = () => {
+    setSql(
+      `CREATE TABLE "items" (\n  "id" INTEGER PRIMARY KEY AUTOINCREMENT,\n  "name" TEXT NOT NULL,\n  "quantity" INTEGER DEFAULT 0,\n  "price" REAL,\n  "created_at" TEXT DEFAULT CURRENT_TIMESTAMP\n);`,
+    );
+    setQueryError(null);
+    setRightMode('query');
+  };
+
+  const handleInsertInsertTemplate = () => {
+    const target =
+      editableTables.find((t) => t.name === expandedTable) ?? editableTables[0] ?? null;
+    if (!target) {
+      setSql(`INSERT INTO "table_name" ("col1", "col2") VALUES ('value1', 123);`);
+      return;
+    }
+    const nonAutoCols = target.columns.filter((c) => !c.autoIncrement);
+    const colsToUse = nonAutoCols.length > 0 ? nonAutoCols : target.columns;
+    const colList = colsToUse.map((c) => escapeIdent(c.name)).join(', ');
+    const valList = colsToUse
+      .map((c) => (isNumericSqliteType(c.type) ? '0' : `'${c.name}'`))
+      .join(', ');
+    setSql(`INSERT INTO ${escapeIdent(target.name)} (${colList})\nVALUES (${valList});`);
+    setQueryError(null);
+  };
+
+  const handleAddBuilderColumn = () => {
+    setBuilderCols((prev) => [
+      ...prev,
+      {
+        id: makeColumnId(),
+        name: '',
+        type: 'TEXT',
+        primaryKey: false,
+        autoIncrement: false,
+        notNull: false,
+        defaultValue: '',
+      },
+    ]);
+    setBuilderError(null);
+    setBuilderSuccess(null);
+  };
+
+  const handleUpdateBuilderColumn = (
+    id: string,
+    patch: Partial<Omit<BuilderColumn, 'id'>>,
+  ) => {
+    setBuilderCols((prev) =>
+      prev.map((c) => {
+        if (c.id !== id) return c;
+        const next = { ...c, ...patch };
+        if (!next.primaryKey || next.type !== 'INTEGER') {
+          next.autoIncrement = false;
+        }
+        return next;
+      }),
+    );
+    setBuilderError(null);
+    setBuilderSuccess(null);
+  };
+
+  const handleRemoveBuilderColumn = (id: string) => {
+    setBuilderCols((prev) => (prev.length > 1 ? prev.filter((c) => c.id !== id) : prev));
+    setBuilderError(null);
+    setBuilderSuccess(null);
+  };
+
+  const handleCreateTableSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session) return;
+    setBuilderError(null);
+    setBuilderSuccess(null);
+    try {
+      const createdName = newTableName.trim();
+      const createdSql = session.createTable(createdName, builderCols);
+      setBuilderSuccess({ tableName: createdName, sql: createdSql });
+      setExpandedTable(createdName);
+      setRowTableName(createdName);
+      setNewTableName('');
+      setBuilderCols(createStarterColumns());
+      void onDatabaseChanged();
+    } catch (err) {
+      setBuilderError(err instanceof Error ? err.message : 'Could not create table.');
+    }
+  };
+
+  const handleCustomizeTableSql = () => {
+    if (!createTablePreview.sql) {
+      setBuilderError(createTablePreview.error || 'Fix the table definition first.');
+      return;
+    }
+    setSql(createTablePreview.sql);
+    setQueryError(null);
+    setRightMode('query');
+  };
+
+  const handleAddRowSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session || !selectedRowTable) return;
+    setRowError(null);
+
+    const payload: Record<string, string | number | Uint8Array | null> = {};
+
+    try {
+      for (const col of selectedRowTable.columns) {
+        const isNull = !!rowNulls[col.name];
+        const raw = rowValues[col.name] ?? '';
+        const trimmed = raw.trim();
+
+        if (isNull) {
+          if (col.notnull && !col.autoIncrement && col.defaultValue === null) {
+            throw new Error(`Column "${col.name}" cannot be NULL.`);
+          }
+          payload[col.name] = null;
+          continue;
+        }
+
+        if (raw === '' || (isNumericSqliteType(col.type) && trimmed === '')) {
+          if (col.autoIncrement || col.defaultValue !== null) {
+            // Omit so SQLite auto-generates ID or applies column DEFAULT
+            continue;
+          }
+          if (col.notnull) {
+            if (isNumericSqliteType(col.type) || isBlobSqliteType(col.type)) {
+              throw new Error(`Column "${col.name}" is required.`);
+            }
+            // Allow empty string for NOT NULL TEXT columns
+            payload[col.name] = '';
+            continue;
+          }
+          payload[col.name] = null;
+          continue;
+        }
+
+        if (isIntegerSqliteType(col.type)) {
+          if (!/^-?\d+$/.test(trimmed)) {
+            throw new Error(`Column "${col.name}" must be a whole number.`);
+          }
+          payload[col.name] = Number(trimmed);
+        } else if (isNumericSqliteType(col.type)) {
+          const parsed = Number(trimmed);
+          if (!Number.isFinite(parsed)) {
+            throw new Error(`Column "${col.name}" must be a valid number.`);
+          }
+          payload[col.name] = parsed;
+        } else if (isBlobSqliteType(col.type)) {
+          payload[col.name] = new TextEncoder().encode(raw);
+        } else {
+          payload[col.name] = raw;
+        }
+      }
+
+      session.insertRow(selectedRowTable.name, payload);
+      setRowValues({});
+      setRowNulls({});
+      setRowSuccess((prev) => ({
+        tableName: selectedRowTable.name,
+        count: prev && prev.tableName === selectedRowTable.name ? prev.count + 1 : 1,
+      }));
+      void onDatabaseChanged();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : 'Could not insert row.');
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -125,17 +504,36 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     onPickLocalDbFile(file);
   };
 
+  const renderColumnMeta = (col: SqliteColumnInfo): string => {
+    const parts: string[] = [col.type || 'ANY'];
+    if (col.pk) parts.push('PK');
+    if (col.autoIncrement) parts.push('Auto');
+    else if (col.notnull) parts.push('Required');
+    if (col.defaultValue !== null) parts.push(`Default: ${col.defaultValue}`);
+    return parts.join(' · ');
+  };
+
+  const saveStatusText = session
+    ? session.sourcePath
+      ? isDirty
+        ? 'Saving…'
+        : `Saved in ${workspaceLabel}`
+      : isDirty
+        ? 'Unsaved edits — download to keep'
+        : 'Opened locally'
+    : '';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-1.5 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="flex h-[90vh] sm:h-[82vh] max-h-[760px] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+        className="flex h-[94vh] sm:h-[85vh] max-h-[800px] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 bg-slate-50/70 shrink-0">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 sm:px-4 py-2.5 sm:py-3 bg-slate-50/70 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#ECFDF5] text-[#0D6E52]">
               <Database className="h-4 w-4" />
@@ -146,8 +544,8 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
               </h2>
               <p className="text-[11px] text-slate-500 truncate">
                 {session
-                  ? `${formatBytes(session.byteSize)} · ${tables.length} ${tables.length === 1 ? 'table' : 'tables'} · Runs offline in browser`
-                  : 'Connect a local .db or .sqlite file to inspect tables and run SQL queries'}
+                  ? `${formatBytes(session.byteSize)} · ${tables.length} ${tables.length === 1 ? 'table' : 'tables'} · ${saveStatusText}`
+                  : 'Open an existing .db file or create a brand new database locally'}
               </p>
             </div>
           </div>
@@ -155,12 +553,37 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={handleOpenCreateDb}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap cursor-pointer"
+              title="Create a new SQLite database file"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">New .db</span>
+            </button>
+            <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] whitespace-nowrap cursor-pointer"
+              title={session ? 'Open another .db file' : 'Open .db file'}
             >
               <FilePlus className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{session ? 'Change file' : 'Open .db file'}</span>
+              <span className="hidden sm:inline">{session ? 'Change' : 'Open .db'}</span>
             </button>
+            {session && (
+              <button
+                type="button"
+                onClick={onDownloadDb}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  !session.sourcePath && isDirty
+                    ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+                    : 'border-slate-300 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52]'
+                }`}
+                title="Download .db file"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Download .db</span>
+              </button>
+            )}
             {session && (
               <button
                 type="button"
@@ -182,6 +605,61 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Inline New Database Form */}
+        {showNewDbForm && (
+          <form
+            onSubmit={(e) => void handleSubmitNewDb(e)}
+            className="border-b border-emerald-200 bg-[#ECFDF5]/60 px-4 py-3 shrink-0"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-end gap-2.5">
+              <div className="flex-1 min-w-0">
+                <label
+                  htmlFor="new-sqlite-db-name"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  New SQLite database name
+                </label>
+                <input
+                  ref={newDbInputRef}
+                  id="new-sqlite-db-name"
+                  type="text"
+                  value={newDbName}
+                  onChange={(e) => {
+                    setNewDbName(e.target.value);
+                    setNewDbError(null);
+                  }}
+                  placeholder="inventory.db"
+                  className="w-full h-9 rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                />
+                <p className="mt-1 text-[11px] text-slate-600">
+                  Saves automatically to {workspaceLabel}. Adds <span className="font-mono">.db</span> if no SQLite extension is provided.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 sm:pb-5">
+                <button
+                  type="submit"
+                  disabled={creatingDb}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0D6E52] px-3.5 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <Database className="h-3.5 w-3.5" />
+                  {creatingDb ? 'Creating…' : 'Create database'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNewDbForm(false);
+                    setNewDbError(null);
+                  }}
+                  className="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+            {newDbError && <p className="mt-1.5 text-xs text-red-600">{newDbError}</p>}
+          </form>
+        )}
 
         {/* Hidden DB File Picker */}
         <input
@@ -209,26 +687,37 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
               <Database className="h-6 w-6" />
             </div>
             <h3 className="text-base font-semibold text-slate-900">
-              Connect a SQLite database
+              Open or create a SQLite database
             </h3>
             <p className="mt-1.5 max-w-md text-sm text-slate-500">
-              Choose a local <span className="font-mono text-xs text-slate-700">.db</span>,{' '}
-              <span className="font-mono text-xs text-slate-700">.sqlite</span>, or{' '}
-              <span className="font-mono text-xs text-slate-700">.sqlite3</span> file. Everything runs locally on your device with no upload or sign-in.
+              Create a new <span className="font-mono text-xs text-slate-700">.db</span> file in{' '}
+              {workspaceLabel}, or open an existing{' '}
+              <span className="font-mono text-xs text-slate-700">.db</span> /{' '}
+              <span className="font-mono text-xs text-slate-700">.sqlite</span> file. Everything runs locally on your device.
             </p>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-[#0D6E52] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0A5842] transition-colors cursor-pointer"
-            >
-              <Database className="h-3.5 w-3.5" />
-              Choose SQLite file
-            </button>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleOpenCreateDb}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#0D6E52] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0A5842] transition-colors cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Create new database
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] transition-colors cursor-pointer"
+              >
+                <Database className="h-3.5 w-3.5" />
+                Open existing file
+              </button>
+            </div>
 
             {workspaceDbFiles.length > 0 && (
               <div className="mt-8 w-full max-w-md text-left">
                 <div className="mb-2 text-xs font-medium text-slate-500">
-                  Found in your connected folder
+                  Found in {workspaceLabel}
                 </div>
                 <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
                   {workspaceDbFiles.map((entry) => (
@@ -254,24 +743,43 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
         ) : (
           <div className="flex flex-1 flex-col md:flex-row min-h-0 overflow-hidden">
             {/* Left Pane: Tables & Schema */}
-            <aside className="flex max-h-48 md:max-h-none md:w-64 shrink-0 flex-col border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/60 overflow-hidden">
-              <div className="flex items-center justify-between px-3 py-2 border-b border-slate-200/80">
-                <span className="text-xs font-semibold text-slate-700">Tables & Views</span>
-                <span className="text-[11px] text-slate-400 tabular-nums">{tables.length}</span>
+            <aside className="flex max-h-44 md:max-h-none md:w-64 shrink-0 flex-col border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/60 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200/80">
+                <span className="text-xs font-semibold text-slate-700 truncate">
+                  Tables & Views{' '}
+                  <span className="font-normal text-slate-400 tabular-nums">{tables.length}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleOpenCreateTableMode}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#0D6E52] hover:bg-[#D1FAE5] shrink-0 cursor-pointer"
+                  title="Create a new table"
+                >
+                  <Plus className="h-3 w-3" />
+                  New table
+                </button>
               </div>
 
               <div className="flex-1 overflow-y-auto p-1.5 grid-scroll">
                 {tables.length === 0 ? (
-                  <p className="px-3 py-4 text-xs text-slate-500">
-                    No user tables found in this database.
-                  </p>
+                  <div className="px-3 py-4 text-xs text-slate-500 space-y-2">
+                    <p>No tables yet in this database.</p>
+                    <button
+                      type="button"
+                      onClick={handleOpenCreateTableMode}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#0D6E52] hover:underline cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Create your first table
+                    </button>
+                  </div>
                 ) : (
                   tables.map((t) => {
                     const isOpen = expandedTable === t.name;
                     return (
                       <div key={t.name} className="mb-1">
                         <div
-                          className={`group flex items-center gap-1 rounded-md px-1.5 py-1.5 text-xs transition-colors ${
+                          className={`group flex items-center gap-0.5 rounded-md px-1.5 py-1.5 text-xs transition-colors ${
                             isOpen
                               ? 'bg-[#ECFDF5] text-[#065F46]'
                               : 'text-slate-700 hover:bg-slate-200/60'
@@ -294,6 +802,17 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                             />
                             <span className="truncate font-medium">{t.name}</span>
                           </button>
+
+                          {t.type === 'table' && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAddRowForTable(t.name)}
+                              className="rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-white hover:text-[#0D6E52] shrink-0 cursor-pointer"
+                              title={`Add a row to ${t.name}`}
+                            >
+                              + Row
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -334,163 +853,651 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
               </div>
             </aside>
 
-            {/* Right Pane: SQL Editor & Result Preview */}
+            {/* Right Pane: Mode Switch + Content */}
             <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-white">
-              {/* Query Editor */}
-              <div className="border-b border-slate-200 p-3 shrink-0">
-                <div className="flex items-center justify-between mb-1.5">
-                  <label htmlFor="sqlite-query-input" className="text-xs font-semibold text-slate-700">
+              {/* Right-pane mode bar */}
+              <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 bg-slate-50/40 shrink-0">
+                <div className="inline-flex items-center rounded-lg bg-slate-200/70 p-0.5 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setRightMode('query')}
+                    className={`rounded-md px-2.5 py-1 transition-colors cursor-pointer ${
+                      rightMode === 'query'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
                     SQL Query
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <span className="hidden sm:inline text-[11px] text-slate-400">
-                      Ctrl/Cmd + Enter to run
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenCreateTableMode}
+                    className={`rounded-md px-2.5 py-1 transition-colors cursor-pointer ${
+                      rightMode === 'create-table'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    New Table
+                  </button>
+                  <button
+                    type="button"
+                    disabled={editableTables.length === 0}
+                    onClick={() => {
+                      if (editableTables.length === 0) return;
+                      if (!editableTables.some((t) => t.name === rowTableName)) {
+                        setRowTableName(editableTables[0].name);
+                      }
+                      setRowError(null);
+                      setRightMode('add-row');
+                    }}
+                    className={`rounded-md px-2.5 py-1 transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${
+                      rightMode === 'add-row'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Add Row
+                  </button>
+                </div>
+
+                {!session.sourcePath && isDirty && (
+                  <span className="hidden sm:inline text-[11px] font-medium text-[#0D6E52]">
+                    Remember to download .db to save changes
+                  </span>
+                )}
+              </div>
+
+              {/* MODE 1: SQL QUERY */}
+              {rightMode === 'query' && (
+                <>
+                  <div className="border-b border-slate-200 p-3 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label
+                          htmlFor="sqlite-query-input"
+                          className="text-xs font-semibold text-slate-700"
+                        >
+                          SQL Query
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleInsertCreateTableTemplate}
+                          className="text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer"
+                        >
+                          CREATE TABLE template
+                        </button>
+                        {editableTables.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleInsertInsertTemplate}
+                            className="text-[11px] font-medium text-slate-500 hover:text-[#0D6E52] hover:underline cursor-pointer"
+                          >
+                            INSERT template
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="hidden sm:inline text-[11px] text-slate-400">
+                          Ctrl/Cmd + Enter to run
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => runSql()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          <Play className="h-3 w-3 fill-current" />
+                          Run query
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      id="sqlite-query-input"
+                      value={sql}
+                      onChange={(e) => setSql(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                          e.preventDefault();
+                          runSql();
+                        }
+                      }}
+                      rows={4}
+                      placeholder={'SELECT * FROM "table_name" LIMIT 500;'}
+                      className="w-full resize-y rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 font-mono text-base sm:text-xs text-slate-900 leading-relaxed focus:border-[#0D6E52] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                      spellCheck={false}
+                    />
+                    {queryError && <p className="mt-2 text-xs text-red-600">{queryError}</p>}
+                  </div>
+
+                  {/* Result Preview Table */}
+                  <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+                    {!result ? (
+                      <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-slate-400">
+                        Run a <span className="font-mono text-slate-600 mx-1">SELECT</span>,{' '}
+                        <span className="font-mono text-slate-600 mx-1">CREATE TABLE</span>, or{' '}
+                        <span className="font-mono text-slate-600 mx-1">INSERT</span> query above,
+                        or use the tabs for guided forms.
+                      </div>
+                    ) : result.columns.length === 0 ? (
+                      <div className="flex flex-1 flex-col items-center justify-center p-6 text-center gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-[#065F46]">
+                          <Check className="h-4 w-4 text-[#0D6E52]" />
+                          {result.statementNote || 'Statement executed successfully.'}
+                        </div>
+                        <span className="text-[11px] text-slate-400 tabular-nums">
+                          {result.elapsedMs} ms
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-100 bg-slate-50/50 text-[11px] text-slate-500 shrink-0 tabular-nums">
+                          <span>
+                            {result.rowCount.toLocaleString()}{' '}
+                            {result.rowCount === 1 ? 'row' : 'rows'} · {result.columns.length}{' '}
+                            {result.columns.length === 1 ? 'column' : 'columns'} ·{' '}
+                            {result.elapsedMs} ms
+                          </span>
+                          {result.rowCount > 100 && (
+                            <span>Showing first 100 in preview (all rows will insert)</span>
+                          )}
+                        </div>
+                        <div className="flex-1 overflow-auto grid-scroll">
+                          <table className="w-full border-separate border-spacing-0 text-xs">
+                            <thead className="sticky top-0 z-10 bg-slate-100">
+                              <tr>
+                                {result.columns.map((col, idx) => (
+                                  <th
+                                    key={`${col}-${idx}`}
+                                    className="border-b border-r border-slate-200 px-2.5 py-1.5 text-left font-mono text-[11px] font-semibold text-slate-700 whitespace-nowrap"
+                                  >
+                                    {col}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {previewRows.map((row, ri) => (
+                                <tr key={ri} className="hover:bg-slate-50">
+                                  {row.map((val, ci) => (
+                                    <td
+                                      key={ci}
+                                      className="border-b border-r border-slate-100 px-2.5 py-1.5 text-slate-800 whitespace-nowrap max-w-[240px] truncate tabular-nums"
+                                    >
+                                      {val === '' ? (
+                                        <span className="text-slate-300">—</span>
+                                      ) : (
+                                        val
+                                      )}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Insert Action Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200 bg-slate-50 px-3 py-2.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <input
+                        value={tabName}
+                        onChange={(e) => setTabName(e.target.value)}
+                        placeholder="Tab name"
+                        className="h-8 w-40 rounded-lg border border-slate-300 bg-white px-2.5 text-base sm:text-xs font-medium text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                        aria-label="Destination tab name"
+                      />
+                      <div className="flex items-center rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-medium">
+                        <button
+                          type="button"
+                          onClick={() => setInsertMode('new-sheet')}
+                          className={`rounded-md px-2.5 py-1 transition-colors cursor-pointer ${
+                            insertMode === 'new-sheet'
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          New tab
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!hasActiveSheet}
+                          onClick={() => setInsertMode('replace-sheet')}
+                          className={`rounded-md px-2.5 py-1 transition-colors disabled:opacity-40 cursor-pointer ${
+                            insertMode === 'replace-sheet'
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Replace active
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!result || result.columns.length === 0}
+                      onClick={() => {
+                        if (!result || result.columns.length === 0) return;
+                        onInsertResult(
+                          result,
+                          tabName.trim() || 'SQL Query',
+                          insertMode,
+                          lastExecutedSql || sql.trim(),
+                        );
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
+                    >
+                      Insert into spreadsheet
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {/* MODE 2: GUI TABLE BUILDER */}
+              {rightMode === 'create-table' && (
+                <form
+                  onSubmit={handleCreateTableSubmit}
+                  className="flex flex-1 flex-col min-h-0 overflow-hidden"
+                >
+                  <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-4 grid-scroll">
+                    {builderSuccess && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
+                        <span className="flex items-center gap-1.5 font-medium">
+                          <Check className="h-4 w-4 text-[#0D6E52]" />
+                          Created table “{builderSuccess.tableName}”
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAddRowForTable(builderSuccess.tableName)}
+                            className="font-semibold text-[#0D6E52] hover:underline cursor-pointer"
+                          >
+                            Add first row
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectTable(builderSuccess.tableName)}
+                            className="font-medium text-slate-700 hover:underline cursor-pointer"
+                          >
+                            Query table
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <label
+                        htmlFor="sqlite-new-table-name"
+                        className="block text-xs font-semibold text-slate-700 mb-1"
+                      >
+                        Table name
+                      </label>
+                      <input
+                        ref={tableNameInputRef}
+                        id="sqlite-new-table-name"
+                        type="text"
+                        value={newTableName}
+                        onChange={(e) => {
+                          setNewTableName(e.target.value);
+                          setBuilderError(null);
+                          setBuilderSuccess(null);
+                        }}
+                        placeholder="e.g. expenses, customers, products"
+                        className="w-full sm:max-w-sm h-9 rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-xs font-mono text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-semibold text-slate-700">Columns</span>
+                        <button
+                          type="button"
+                          onClick={handleAddBuilderColumn}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Add column
+                        </button>
+                      </div>
+
+                      <div className="space-y-2">
+                        {builderCols.map((col, idx) => {
+                          const canAutoInc =
+                            col.primaryKey && col.type === 'INTEGER' && pkColumnCount === 1;
+                          return (
+                            <div
+                              key={col.id}
+                              className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 space-y-2"
+                            >
+                              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                                <span className="w-4 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                                  {idx + 1}
+                                </span>
+                                <input
+                                  type="text"
+                                  value={col.name}
+                                  onChange={(e) =>
+                                    handleUpdateBuilderColumn(col.id, { name: e.target.value })
+                                  }
+                                  placeholder="column_name"
+                                  aria-label={`Column ${idx + 1} name`}
+                                  className="flex-1 min-w-[130px] h-8 rounded-md border border-slate-300 bg-white px-2.5 text-base sm:text-xs font-mono text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                                />
+                                <select
+                                  value={col.type}
+                                  onChange={(e) =>
+                                    handleUpdateBuilderColumn(col.id, {
+                                      type: e.target.value as SqliteColumnType,
+                                    })
+                                  }
+                                  aria-label={`Column ${idx + 1} type`}
+                                  className="h-8 rounded-md border border-slate-300 bg-white px-2 text-base sm:text-xs font-mono text-slate-800 focus:border-[#0D6E52] focus:outline-none"
+                                >
+                                  {SQLITE_COLUMN_TYPES.map((t) => (
+                                    <option key={t} value={t}>
+                                      {t}
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="text"
+                                  value={col.defaultValue}
+                                  onChange={(e) =>
+                                    handleUpdateBuilderColumn(col.id, {
+                                      defaultValue: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Default (optional)"
+                                  aria-label={`Column ${idx + 1} default value`}
+                                  className="w-full sm:w-36 h-8 rounded-md border border-slate-300 bg-white px-2.5 text-base sm:text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#0D6E52] focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={builderCols.length === 1}
+                                  onClick={() => handleRemoveBuilderColumn(col.id)}
+                                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                                  title="Remove column"
+                                  aria-label={`Remove column ${idx + 1}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-6 text-xs text-slate-600">
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={col.primaryKey}
+                                    onChange={(e) =>
+                                      handleUpdateBuilderColumn(col.id, {
+                                        primaryKey: e.target.checked,
+                                        autoIncrement:
+                                          e.target.checked && col.type === 'INTEGER'
+                                            ? col.autoIncrement
+                                            : false,
+                                      })
+                                    }
+                                    className="rounded border-slate-300 text-[#0D6E52] focus:ring-[#0D6E52]"
+                                  />
+                                  Primary key
+                                </label>
+                                <label
+                                  className={`inline-flex items-center gap-1.5 select-none ${
+                                    canAutoInc ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={col.autoIncrement && canAutoInc}
+                                    disabled={!canAutoInc}
+                                    onChange={(e) =>
+                                      handleUpdateBuilderColumn(col.id, {
+                                        autoIncrement: e.target.checked,
+                                      })
+                                    }
+                                    className="rounded border-slate-300 text-[#0D6E52] focus:ring-[#0D6E52]"
+                                  />
+                                  Autoincrement
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={col.notNull}
+                                    onChange={(e) =>
+                                      handleUpdateBuilderColumn(col.id, {
+                                        notNull: e.target.checked,
+                                      })
+                                    }
+                                    className="rounded border-slate-300 text-[#0D6E52] focus:ring-[#0D6E52]"
+                                  />
+                                  Not null
+                                </label>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Live SQL Preview */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          Generated SQL preview
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleCustomizeTableSql}
+                          className="text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer"
+                        >
+                          Open in SQL editor
+                        </button>
+                      </div>
+                      <pre className="rounded-lg border border-slate-200 bg-slate-900 px-3 py-2.5 text-[11px] font-mono text-emerald-100 overflow-x-auto leading-relaxed">
+                        {createTablePreview.sql ||
+                          `-- ${createTablePreview.error || 'Complete the table name and columns to preview SQL.'}`}
+                      </pre>
+                    </div>
+
+                    {builderError && <p className="text-xs text-red-600">{builderError}</p>}
+                  </div>
+
+                  {/* Table Builder Footer */}
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 sm:px-4 py-2.5 shrink-0">
+                    <span className="text-[11px] text-slate-500 truncate">
+                      {session.sourcePath
+                        ? `Saves straight to ${session.fileName}`
+                        : 'Use Download .db after creating tables'}
                     </span>
                     <button
-                      type="button"
-                      onClick={() => runSql()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] whitespace-nowrap cursor-pointer"
                     >
-                      <Play className="h-3 w-3 fill-current" />
-                      Run query
+                      <Table2 className="h-3.5 w-3.5" />
+                      Create table
                     </button>
                   </div>
-                </div>
-                <textarea
-                  id="sqlite-query-input"
-                  value={sql}
-                  onChange={(e) => setSql(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                      e.preventDefault();
-                      runSql();
-                    }
-                  }}
-                  rows={4}
-                  placeholder={'SELECT * FROM "table_name" LIMIT 500;'}
-                  className="w-full resize-y rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 font-mono text-xs text-slate-900 leading-relaxed focus:border-[#0D6E52] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
-                  spellCheck={false}
-                />
-                {queryError && (
-                  <p className="mt-2 text-xs text-red-600">{queryError}</p>
-                )}
-              </div>
+                </form>
+              )}
 
-              {/* Result Preview Table */}
-              <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
-                {!result ? (
-                  <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-slate-400">
-                    Click <span className="font-semibold text-slate-600 mx-1">Query</span> on a table or run SQL above to preview results.
-                  </div>
-                ) : result.columns.length === 0 ? (
-                  <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-slate-500">
-                    {result.statementNote || 'No columns returned.'}
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-100 bg-slate-50/50 text-[11px] text-slate-500 shrink-0 tabular-nums">
-                      <span>
-                        {result.rowCount.toLocaleString()} {result.rowCount === 1 ? 'row' : 'rows'} ·{' '}
-                        {result.columns.length} {result.columns.length === 1 ? 'column' : 'columns'} ·{' '}
-                        {result.elapsedMs} ms
-                      </span>
-                      {result.rowCount > 100 && (
-                        <span>Showing first 100 in preview (all rows will insert)</span>
-                      )}
-                    </div>
-                    <div className="flex-1 overflow-auto grid-scroll">
-                      <table className="w-full border-separate border-spacing-0 text-xs">
-                        <thead className="sticky top-0 z-10 bg-slate-100">
-                          <tr>
-                            {result.columns.map((col, idx) => (
-                              <th
-                                key={`${col}-${idx}`}
-                                className="border-b border-r border-slate-200 px-2.5 py-1.5 text-left font-mono text-[11px] font-semibold text-slate-700 whitespace-nowrap"
-                              >
-                                {col}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {previewRows.map((row, ri) => (
-                            <tr key={ri} className="hover:bg-slate-50">
-                              {row.map((val, ci) => (
-                                <td
-                                  key={ci}
-                                  className="border-b border-r border-slate-100 px-2.5 py-1.5 text-slate-800 whitespace-nowrap max-w-[240px] truncate tabular-nums"
-                                >
-                                  {val === '' ? (
-                                    <span className="text-slate-300">—</span>
-                                  ) : (
-                                    val
-                                  )}
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {/* Insert Action Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200 bg-slate-50 px-3 py-2.5 shrink-0">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <input
-                    value={tabName}
-                    onChange={(e) => setTabName(e.target.value)}
-                    placeholder="Tab name"
-                    className="h-8 w-40 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 focus:border-[#0D6E52] focus:outline-none"
-                    aria-label="Destination tab name"
-                  />
-                  <div className="flex items-center rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-medium">
-                    <button
-                      type="button"
-                      onClick={() => setInsertMode('new-sheet')}
-                      className={`rounded-md px-2.5 py-1 transition-colors cursor-pointer ${
-                        insertMode === 'new-sheet'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      New tab
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!hasActiveSheet}
-                      onClick={() => setInsertMode('replace-sheet')}
-                      className={`rounded-md px-2.5 py-1 transition-colors disabled:opacity-40 cursor-pointer ${
-                        insertMode === 'replace-sheet'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Replace active
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={!result || result.columns.length === 0}
-                  onClick={() => {
-                    if (!result || result.columns.length === 0) return;
-                    onInsertResult(
-                      result,
-                      tabName.trim() || 'SQL Query',
-                      insertMode,
-                      lastExecutedSql || sql.trim(),
-                    );
-                    onClose();
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
+              {/* MODE 3: ADD ROW FORM */}
+              {rightMode === 'add-row' && (
+                <form
+                  onSubmit={handleAddRowSubmit}
+                  className="flex flex-1 flex-col min-h-0 overflow-hidden"
                 >
-                  Insert into spreadsheet
-                </button>
-              </div>
+                  <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-4 grid-scroll">
+                    {!selectedRowTable ? (
+                      <div className="py-10 text-center text-xs text-slate-500">
+                        Create a table first before adding rows.
+                      </div>
+                    ) : (
+                      <>
+                        {rowSuccess && rowSuccess.tableName === selectedRowTable.name && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
+                            <span className="flex items-center gap-1.5 font-medium tabular-nums">
+                              <Check className="h-4 w-4 text-[#0D6E52]" />
+                              Added {rowSuccess.count}{' '}
+                              {rowSuccess.count === 1 ? 'row' : 'rows'} to “{rowSuccess.tableName}”
+                              {selectedRowTable.rowCount !== null
+                                ? ` · ${selectedRowTable.rowCount.toLocaleString()} total`
+                                : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectTable(selectedRowTable.name)}
+                              className="font-semibold text-[#0D6E52] hover:underline cursor-pointer"
+                            >
+                              Preview table
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-end justify-between gap-3">
+                          <div className="min-w-[200px] flex-1 max-w-xs">
+                            <label
+                              htmlFor="sqlite-add-row-table"
+                              className="block text-xs font-semibold text-slate-700 mb-1"
+                            >
+                              Destination table
+                            </label>
+                            <select
+                              id="sqlite-add-row-table"
+                              value={selectedRowTable.name}
+                              onChange={(e) => {
+                                setRowTableName(e.target.value);
+                                setExpandedTable(e.target.value);
+                                resetRowInputs();
+                                setRowSuccess(null);
+                              }}
+                              className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-base sm:text-xs font-medium text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                            >
+                              {editableTables.map((t) => (
+                                <option key={t.name} value={t.name}>
+                                  {t.name}
+                                  {t.rowCount !== null
+                                    ? ` (${t.rowCount.toLocaleString()} rows)`
+                                    : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <span className="text-[11px] text-slate-500 pb-2">
+                            {selectedRowTable.columns.length}{' '}
+                            {selectedRowTable.columns.length === 1 ? 'column' : 'columns'} · Values
+                            inserted safely with bound parameters
+                          </span>
+                        </div>
+
+                        <div className="space-y-3 border-t border-slate-100 pt-3">
+                          {selectedRowTable.columns.map((col) => {
+                            const isNullChecked = !!rowNulls[col.name];
+                            const canToggleNull =
+                              !col.notnull || col.autoIncrement || col.defaultValue !== null;
+                            const isInt = isIntegerSqliteType(col.type);
+                            const isNum = isNumericSqliteType(col.type);
+                            const isBlob = isBlobSqliteType(col.type);
+
+                            let placeholder = 'Leave blank for NULL';
+                            if (col.autoIncrement) {
+                              placeholder = 'Auto-generated if left blank';
+                            } else if (col.defaultValue !== null) {
+                              placeholder = `Default: ${col.defaultValue}`;
+                            } else if (col.notnull && !isNum && !isBlob) {
+                              placeholder = 'Required text value';
+                            } else if (col.notnull) {
+                              placeholder = 'Required value';
+                            } else if (isBlob) {
+                              placeholder = 'UTF-8 text stored as BLOB (or blank for NULL)';
+                            }
+
+                            return (
+                              <div key={col.name} className="space-y-1">
+                                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                  <label
+                                    htmlFor={`sqlite-col-${col.name}`}
+                                    className="text-xs font-mono font-semibold text-slate-800"
+                                  >
+                                    {col.name}
+                                    <span className="ml-2 font-sans font-normal text-[11px] text-slate-400">
+                                      {renderColumnMeta(col)}
+                                    </span>
+                                  </label>
+
+                                  {canToggleNull && (
+                                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none">
+                                      <input
+                                        type="checkbox"
+                                        checked={isNullChecked}
+                                        onChange={(e) => {
+                                          const checked = e.target.checked;
+                                          setRowNulls((prev) => ({
+                                            ...prev,
+                                            [col.name]: checked,
+                                          }));
+                                          if (checked) {
+                                            setRowValues((prev) => ({ ...prev, [col.name]: '' }));
+                                          }
+                                          setRowError(null);
+                                        }}
+                                        className="rounded border-slate-300 text-[#0D6E52] focus:ring-[#0D6E52]"
+                                      />
+                                      Set NULL
+                                    </label>
+                                  )}
+                                </div>
+
+                                <input
+                                  id={`sqlite-col-${col.name}`}
+                                  type="text"
+                                  inputMode={isInt ? 'numeric' : isNum ? 'decimal' : 'text'}
+                                  disabled={isNullChecked}
+                                  value={rowValues[col.name] ?? ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setRowValues((prev) => ({ ...prev, [col.name]: val }));
+                                    setRowError(null);
+                                  }}
+                                  placeholder={isNullChecked ? 'NULL' : placeholder}
+                                  className="w-full h-9 rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-400 disabled:italic focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {rowError && <p className="text-xs text-red-600">{rowError}</p>}
+                      </>
+                    )}
+                  </div>
+
+                  {/* Add Row Footer */}
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 sm:px-4 py-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetRowInputs();
+                        setRowSuccess(null);
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      Clear form
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!selectedRowTable}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add row
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           </div>
         )}

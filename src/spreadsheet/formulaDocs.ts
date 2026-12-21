@@ -737,6 +737,16 @@ export const FORMULA_DOCS: FormulaDoc[] = [
       { name: 'num_chars', desc: 'Number of characters to extract' },
     ],
   },
+  {
+    name: 'TEXT',
+    category: 'Text',
+    summary: 'Formats a number or date as text using a pattern like "mmm d, yyyy", "$#,##0.00", or "0.0%".',
+    example: '=TEXT(A1, "mmm d, yyyy")',
+    params: [
+      { name: 'value', desc: 'Number, date, cell, or range to format' },
+      { name: 'format_text', desc: 'Format pattern (e.g. "yyyy-mm-dd", "h:mm AM/PM", "$#,##0.00", "0.0%", "00000")' },
+    ],
+  },
 
   // --- Date ---
   {
@@ -752,6 +762,196 @@ export const FORMULA_DOCS: FormulaDoc[] = [
     summary: 'Returns the current local date and time.',
     example: '=NOW()',
     params: [],
+  },
+  {
+    name: 'DATE',
+    category: 'Date',
+    summary: 'Creates a date (YYYY-MM-DD) from separate year, month, and day numbers.',
+    example: '=DATE(2026, 12, 21)',
+    params: [
+      { name: 'year', desc: '4-digit year (0–1899 adds 1900)' },
+      { name: 'month', desc: 'Month number (1–12, rolls over automatically)' },
+      { name: 'day', desc: 'Day of month (rolls over automatically)' },
+    ],
+  },
+  {
+    name: 'YEAR',
+    category: 'Date',
+    summary: 'Returns the 4-digit year from a date.',
+    example: '=YEAR(A1)',
+    params: [{ name: 'date', desc: 'Date string, serial number, or cell reference' }],
+  },
+  {
+    name: 'MONTH',
+    category: 'Date',
+    summary: 'Returns the month number (1–12) from a date.',
+    example: '=MONTH(A1)',
+    params: [{ name: 'date', desc: 'Date string, serial number, or cell reference' }],
+  },
+  {
+    name: 'DAY',
+    category: 'Date',
+    summary: 'Returns the day of the month (1–31) from a date.',
+    example: '=DAY(A1)',
+    params: [{ name: 'date', desc: 'Date string, serial number, or cell reference' }],
+  },
+  {
+    name: 'HOUR',
+    category: 'Date',
+    summary: 'Returns the hour (0–23) from a time or datetime.',
+    example: '=HOUR(A1)',
+    params: [{ name: 'time', desc: 'Time, datetime string, serial number, or cell reference' }],
+  },
+  {
+    name: 'MINUTE',
+    category: 'Date',
+    summary: 'Returns the minute (0–59) from a time or datetime.',
+    example: '=MINUTE(A1)',
+    params: [{ name: 'time', desc: 'Time, datetime string, serial number, or cell reference' }],
+  },
+  {
+    name: 'SECOND',
+    category: 'Date',
+    summary: 'Returns the second (0–59) from a time or datetime.',
+    example: '=SECOND(A1)',
+    params: [{ name: 'time', desc: 'Time, datetime string, serial number, or cell reference' }],
+  },
+  {
+    name: 'TIME',
+    category: 'Date',
+    summary: 'Creates a time string (HH:MM:SS) from hour, minute, and second numbers.',
+    example: '=TIME(14, 30, 0)',
+    params: [
+      { name: 'hour', desc: 'Hour number (rolls over every 24 hours)' },
+      { name: 'minute', desc: 'Minute number' },
+      { name: 'second', desc: 'Second number' },
+    ],
+  },
+  {
+    name: 'WEEKDAY',
+    category: 'Date',
+    summary: 'Returns a number representing the day of the week.',
+    example: '=WEEKDAY(A1, 2)',
+    params: [
+      { name: 'date', desc: 'Date string, serial number, or cell reference' },
+      { name: 'return_type', desc: '1: Sun=1..Sat=7 (default), 2: Mon=1..Sun=7, 3: Mon=0..Sun=6', optional: true },
+    ],
+  },
+  {
+    name: 'WEEKNUM',
+    category: 'Date',
+    summary: 'Returns the week number of the year for a date.',
+    example: '=WEEKNUM(A1, 1)',
+    params: [
+      { name: 'date', desc: 'Date string, serial number, or cell reference' },
+      { name: 'return_type', desc: '1: Sun-start (default), 2: Mon-start, 21: ISO week', optional: true },
+    ],
+  },
+  {
+    name: 'ISOWEEKNUM',
+    category: 'Date',
+    summary: 'Returns the ISO 8601 week number (1–53) of the year.',
+    example: '=ISOWEEKNUM(A1)',
+    params: [{ name: 'date', desc: 'Date string, serial number, or cell reference' }],
+  },
+  {
+    name: 'DAYS',
+    category: 'Date',
+    summary: 'Returns the number of days between two dates (end minus start).',
+    example: '=DAYS(B1, A1)',
+    params: [
+      { name: 'end_date', desc: 'Later date' },
+      { name: 'start_date', desc: 'Earlier date' },
+    ],
+  },
+  {
+    name: 'DAYS360',
+    category: 'Date',
+    summary: 'Returns the days between two dates using a 360-day year (12 months of 30 days).',
+    example: '=DAYS360(A1, B1)',
+    params: [
+      { name: 'start_date', desc: 'Start date' },
+      { name: 'end_date', desc: 'End date' },
+      { name: 'method', desc: 'FALSE for US/NASD (default), TRUE for European', optional: true },
+    ],
+  },
+  {
+    name: 'DATEDIF',
+    category: 'Date',
+    summary: 'Calculates complete years, months, or days between two dates.',
+    example: '=DATEDIF(A1, B1, "Y")',
+    params: [
+      { name: 'start_date', desc: 'Start date (must be on or before end_date)' },
+      { name: 'end_date', desc: 'End date' },
+      { name: 'unit', desc: '"Y", "M", "D", "YM", "YD", or "MD"' },
+    ],
+  },
+  {
+    name: 'EDATE',
+    category: 'Date',
+    summary: 'Shifts a date forward or backward by a number of months.',
+    example: '=EDATE(A1, 3)',
+    params: [
+      { name: 'start_date', desc: 'Starting date' },
+      { name: 'months', desc: 'Months to add (negative to subtract)' },
+    ],
+  },
+  {
+    name: 'EOMONTH',
+    category: 'Date',
+    summary: 'Returns the last day of the month shifted by a number of months.',
+    example: '=EOMONTH(A1, 0)',
+    params: [
+      { name: 'start_date', desc: 'Starting date' },
+      { name: 'months', desc: 'Months before or after start_date (0 for current month)' },
+    ],
+  },
+  {
+    name: 'WORKDAY',
+    category: 'Date',
+    summary: 'Returns a date a given number of business days (Mon–Fri) away.',
+    example: '=WORKDAY(A1, 10)',
+    params: [
+      { name: 'start_date', desc: 'Starting date' },
+      { name: 'days', desc: 'Business days to add (negative to go backward)' },
+      { name: 'holidays', desc: 'Optional range or date(s) to exclude', optional: true },
+    ],
+  },
+  {
+    name: 'NETWORKDAYS',
+    category: 'Date',
+    summary: 'Counts inclusive business days (Mon–Fri) between two dates.',
+    example: '=NETWORKDAYS(A1, B1)',
+    params: [
+      { name: 'start_date', desc: 'Start date' },
+      { name: 'end_date', desc: 'End date' },
+      { name: 'holidays', desc: 'Optional range or date(s) to exclude', optional: true },
+    ],
+  },
+  {
+    name: 'YEARFRAC',
+    category: 'Date',
+    summary: 'Calculates the fraction of a year between two dates.',
+    example: '=YEARFRAC(A1, B1, 1)',
+    params: [
+      { name: 'start_date', desc: 'Start date' },
+      { name: 'end_date', desc: 'End date' },
+      { name: 'basis', desc: '0: US 30/360 (default), 1: actual/actual, 2: actual/360, 3: actual/365, 4: Euro 30/360', optional: true },
+    ],
+  },
+  {
+    name: 'DATEVALUE',
+    category: 'Date',
+    summary: 'Converts a date text string into a standard spreadsheet serial number.',
+    example: '=DATEVALUE("2026-12-21")',
+    params: [{ name: 'date_text', desc: 'Date formatted as text (e.g. "2026-12-21" or "12/21/2026")' }],
+  },
+  {
+    name: 'TIMEVALUE',
+    category: 'Date',
+    summary: 'Converts a time text string into a decimal fraction of a day (0 to 1).',
+    example: '=TIMEVALUE("14:30")',
+    params: [{ name: 'time_text', desc: 'Time formatted as text (e.g. "14:30" or "2:30 PM")' }],
   },
 ];
 

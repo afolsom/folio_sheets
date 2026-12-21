@@ -10,6 +10,26 @@ import type {
   SpillRangeInfo,
   WorkbookData,
 } from './types';
+import {
+  addMonthsToDate,
+  buildHolidayDaySet,
+  computeDateDif,
+  computeDays360,
+  computeIsoWeekNum,
+  computeNetworkdays,
+  computeWeekNum,
+  computeWeekday,
+  computeWorkday,
+  computeYearFrac,
+  endOfMonthDate,
+  formatIsoDate,
+  formatValueWithTextPattern,
+  makeDateIsoFromParts,
+  makeTimeIsoFromParts,
+  parsedDateToSerial,
+  parsedDateToUtcDay,
+  requireDate,
+} from './dateFunctions';
 
 export const DEFAULT_ROW_COUNT = 50;
 export const DEFAULT_COL_COUNT = 26;
@@ -1402,6 +1422,127 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
         `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
       );
     }
+    case 'TEXT': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastBinary(rawArgs[0], rawArgs[1], (v, fmt) => {
+        if (isErrorValue(v)) return v;
+        if (isErrorValue(fmt)) return fmt;
+        return formatValueWithTextPattern(v, toString(fmt));
+      });
+    }
+    case 'YEAR':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => requireDate(v).year);
+    case 'MONTH':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => requireDate(v).month);
+    case 'DAY':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => requireDate(v).day);
+    case 'HOUR':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => requireDate(v).hour);
+    case 'MINUTE':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => requireDate(v).minute);
+    case 'SECOND':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => requireDate(v).second);
+    case 'DATE':
+      if (rawArgs.length < 3) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastArgs([rawArgs[0], rawArgs[1], rawArgs[2]], ([yv, mv, dv]) =>
+        makeDateIsoFromParts(toNumber(yv), toNumber(mv), toNumber(dv)),
+      );
+    case 'TIME':
+      if (rawArgs.length < 3) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastArgs([rawArgs[0], rawArgs[1], rawArgs[2]], ([hv, mv, sv]) =>
+        makeTimeIsoFromParts(toNumber(hv), toNumber(mv), toNumber(sv)),
+      );
+    case 'DATEVALUE':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => {
+        if (isErrorValue(v)) return v;
+        if (typeof v !== 'string') return { error: '#VALUE!' };
+        const pd = requireDate(v);
+        return Math.floor(parsedDateToSerial(pd));
+      });
+    case 'TIMEVALUE':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (v) => {
+        if (isErrorValue(v)) return v;
+        if (typeof v !== 'string') return { error: '#VALUE!' };
+        const pd = requireDate(v);
+        const serial = parsedDateToSerial(pd);
+        return Math.round((serial - Math.floor(serial)) * 1e10) / 1e10;
+      });
+    case 'WEEKDAY':
+      if (rawArgs.length < 1) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastBinary(rawArgs[0], rawArgs[1] ?? scalarMatrix(1), (dv, rt) =>
+        computeWeekday(requireDate(dv), toNumber(rt)),
+      );
+    case 'WEEKNUM':
+      if (rawArgs.length < 1) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastBinary(rawArgs[0], rawArgs[1] ?? scalarMatrix(1), (dv, rt) =>
+        computeWeekNum(requireDate(dv), toNumber(rt)),
+      );
+    case 'ISOWEEKNUM':
+      return broadcastUnary(rawArgs[0] ?? scalarMatrix(null), (dv) =>
+        computeIsoWeekNum(requireDate(dv)),
+      );
+    case 'DAYS':
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastBinary(rawArgs[0], rawArgs[1], (endV, startV) =>
+        parsedDateToUtcDay(requireDate(endV)) - parsedDateToUtcDay(requireDate(startV)),
+      );
+    case 'DAYS360':
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastArgs(
+        [rawArgs[0], rawArgs[1], rawArgs[2] ?? scalarMatrix(false)],
+        ([startV, endV, methodV]) =>
+          computeDays360(requireDate(startV), requireDate(endV), toBool(methodV)),
+      );
+    case 'DATEDIF':
+      if (rawArgs.length < 3) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastArgs([rawArgs[0], rawArgs[1], rawArgs[2]], ([startV, endV, unitV]) =>
+        computeDateDif(requireDate(startV), requireDate(endV), toString(unitV)),
+      );
+    case 'EDATE':
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastBinary(rawArgs[0], rawArgs[1], (startV, monthsV) => {
+        const res = addMonthsToDate(requireDate(startV), toNumber(monthsV));
+        return formatIsoDate(res.year, res.month, res.day);
+      });
+    case 'EOMONTH':
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastBinary(rawArgs[0], rawArgs[1], (startV, monthsV) => {
+        const res = endOfMonthDate(requireDate(startV), toNumber(monthsV));
+        return formatIsoDate(res.year, res.month, res.day);
+      });
+    case 'WORKDAY': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      let holidays: Set<number>;
+      try {
+        holidays = rawArgs.length >= 3 ? buildHolidayDaySet(matrixFlatten(rawArgs[2])) : new Set();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '#VALUE!';
+        return scalarMatrix({ error: msg.startsWith('#') ? msg : '#VALUE!' });
+      }
+      return broadcastBinary(rawArgs[0], rawArgs[1], (startV, daysV) =>
+        computeWorkday(requireDate(startV), toNumber(daysV), holidays),
+      );
+    }
+    case 'NETWORKDAYS': {
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      let holidays: Set<number>;
+      try {
+        holidays = rawArgs.length >= 3 ? buildHolidayDaySet(matrixFlatten(rawArgs[2])) : new Set();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '#VALUE!';
+        return scalarMatrix({ error: msg.startsWith('#') ? msg : '#VALUE!' });
+      }
+      return broadcastBinary(rawArgs[0], rawArgs[1], (startV, endV) =>
+        computeNetworkdays(requireDate(startV), requireDate(endV), holidays),
+      );
+    }
+    case 'YEARFRAC':
+      if (rawArgs.length < 2) return scalarMatrix({ error: '#VALUE!' });
+      return broadcastArgs(
+        [rawArgs[0], rawArgs[1], rawArgs[2] ?? scalarMatrix(0)],
+        ([startV, endV, basisV]) =>
+          computeYearFrac(requireDate(startV), requireDate(endV), toNumber(basisV)),
+      );
     default:
       return scalarMatrix({ error: '#NAME?' });
   }
@@ -2338,7 +2479,31 @@ export const FORMULA_CATALOG = [
   { name: 'ROUND', signature: 'ROUND(A1, 2)', desc: 'Rounds number to decimal places' },
   { name: 'ABS', signature: 'ABS(A1)', desc: 'Absolute value' },
   { name: 'CONCAT', signature: 'CONCAT(A1, " ", B1)', desc: 'Joins text values together' },
+  { name: 'TEXT', signature: 'TEXT(A1, "mmm d, yyyy")', desc: 'Formats numbers and dates as text' },
+  // Date & Time Functions
   { name: 'TODAY', signature: 'TODAY()', desc: 'Current date (YYYY-MM-DD)' },
+  { name: 'NOW', signature: 'NOW()', desc: 'Current date and time' },
+  { name: 'DATE', signature: 'DATE(2026, 12, 21)', desc: 'Builds a date from year, month, day' },
+  { name: 'YEAR', signature: 'YEAR(A1)', desc: 'Extracts 4-digit year from a date' },
+  { name: 'MONTH', signature: 'MONTH(A1)', desc: 'Extracts month (1–12) from a date' },
+  { name: 'DAY', signature: 'DAY(A1)', desc: 'Extracts day of month (1–31)' },
+  { name: 'HOUR', signature: 'HOUR(A1)', desc: 'Extracts hour (0–23) from time' },
+  { name: 'MINUTE', signature: 'MINUTE(A1)', desc: 'Extracts minute (0–59) from time' },
+  { name: 'SECOND', signature: 'SECOND(A1)', desc: 'Extracts second (0–59) from time' },
+  { name: 'TIME', signature: 'TIME(14, 30, 0)', desc: 'Builds a time from hour, min, sec' },
+  { name: 'WEEKDAY', signature: 'WEEKDAY(A1, 1)', desc: 'Day of week as a number' },
+  { name: 'WEEKNUM', signature: 'WEEKNUM(A1, 1)', desc: 'Week number of the year' },
+  { name: 'ISOWEEKNUM', signature: 'ISOWEEKNUM(A1)', desc: 'ISO 8601 week number (1–53)' },
+  { name: 'DAYS', signature: 'DAYS(B1, A1)', desc: 'Number of days between two dates' },
+  { name: 'DAYS360', signature: 'DAYS360(A1, B1)', desc: 'Days using a 360-day year' },
+  { name: 'DATEDIF', signature: 'DATEDIF(A1, B1, "Y")', desc: 'Years, months, or days between dates' },
+  { name: 'EDATE', signature: 'EDATE(A1, 3)', desc: 'Date shifted by N months' },
+  { name: 'EOMONTH', signature: 'EOMONTH(A1, 0)', desc: 'Last day of month shifted by N months' },
+  { name: 'WORKDAY', signature: 'WORKDAY(A1, 10)', desc: 'Date after N business days' },
+  { name: 'NETWORKDAYS', signature: 'NETWORKDAYS(A1, B1)', desc: 'Business days between two dates' },
+  { name: 'YEARFRAC', signature: 'YEARFRAC(A1, B1)', desc: 'Fraction of a year between dates' },
+  { name: 'DATEVALUE', signature: 'DATEVALUE("2026-12-21")', desc: 'Converts date text to serial number' },
+  { name: 'TIMEVALUE', signature: 'TIMEVALUE("14:30")', desc: 'Converts time text to day fraction' },
 ] as const;
 
 export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 'tsv', sheetName: string): WorkbookData {

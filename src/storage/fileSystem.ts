@@ -35,6 +35,7 @@ interface VfsRecord {
   path: string;
   type: 'file' | 'directory';
   content?: string;
+  binary?: ArrayBuffer;
   size?: number;
   lastModified: number;
 }
@@ -407,7 +408,7 @@ function buildTreeFromVfs(records: VfsRecord[]): WorkspaceEntry[] {
         name: baseNameOf(r.path),
         path: r.path,
         type: 'file',
-        size: r.size ?? (r.content?.length || 0),
+        size: r.size ?? r.binary?.byteLength ?? (r.content?.length || 0),
         lastModified: r.lastModified,
         kind: classifyFileKind(baseNameOf(r.path)),
       };
@@ -470,8 +471,60 @@ export async function readWorkspaceFileBinary(
   }
   const rec = await idbGet<VfsRecord>(STORE_VFS, clean);
   if (!rec || rec.type !== 'file') throw new Error(`File not found: ${clean}`);
+  if (rec.binary instanceof ArrayBuffer) {
+    return rec.binary.slice(0);
+  }
+  if (ArrayBuffer.isView(rec.binary)) {
+    const view = rec.binary as ArrayBufferView;
+    const copy = new Uint8Array(view.byteLength);
+    copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+    return copy.buffer;
+  }
   const encoded = new TextEncoder().encode(rec.content ?? '');
   return encoded.buffer;
+}
+
+export async function writeWorkspaceFileBinary(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  filePath: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  const clean = normalizePath(filePath);
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+
+  if (backend === 'local' && localRoot) {
+    const handle = await resolveFileHandle(localRoot, clean, true);
+    const writable = await handle.createWritable();
+    await writable.write(buffer);
+    await writable.close();
+    return;
+  }
+
+  const parent = parentDirOf(clean);
+  if (parent) {
+    const parts = parent.split('/');
+    let acc = '';
+    for (const part of parts) {
+      acc = joinPath(acc, part);
+      const existing = await idbGet<VfsRecord>(STORE_VFS, acc);
+      if (!existing) {
+        await idbPut<VfsRecord>(STORE_VFS, {
+          path: acc,
+          type: 'directory',
+          lastModified: Date.now(),
+        });
+      }
+    }
+  }
+  await idbPut<VfsRecord>(STORE_VFS, {
+    path: clean,
+    type: 'file',
+    binary: buffer,
+    size: buffer.byteLength,
+    lastModified: Date.now(),
+  });
 }
 
 export async function writeWorkspaceFile(
@@ -552,6 +605,27 @@ export async function createWorkspaceSpreadsheet(
       ? JSON.stringify(createEmptyWorkbook('Sheet 1'), null, 2)
       : 'Item,Quantity,Unit Price,Total\r\n';
   await writeWorkspaceFile(backend, localRoot, fullPath, content);
+  return fullPath;
+}
+
+export async function createWorkspaceSqliteFile(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  parentDir: string,
+  rawName: string,
+  initialBytes: Uint8Array,
+): Promise<string> {
+  const trimmed = rawName.trim().replace(/[\\/:*?"<>|]/g, '-');
+  if (!trimmed) throw new Error('Database file name cannot be empty.');
+  const lower = trimmed.toLowerCase();
+  const hasSqliteExt =
+    lower.endsWith('.db') ||
+    lower.endsWith('.sqlite') ||
+    lower.endsWith('.sqlite3') ||
+    lower.endsWith('.s3db');
+  const name = hasSqliteExt ? trimmed : `${trimmed}.db`;
+  const fullPath = joinPath(parentDir, name);
+  await writeWorkspaceFileBinary(backend, localRoot, fullPath, initialBytes);
   return fullPath;
 }
 

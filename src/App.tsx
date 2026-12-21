@@ -86,6 +86,7 @@ import {
   clearSavedRootHandle,
   createWorkspaceFolder,
   createWorkspaceSpreadsheet,
+  createWorkspaceSqliteFile,
   deleteWorkspaceEntry,
   getLastOpenedPath,
   getSavedRootHandle,
@@ -101,6 +102,7 @@ import {
   saveLastOpenedPath,
   supportsLocalFolderAccess,
   writeWorkspaceFile,
+  writeWorkspaceFileBinary,
 } from './storage/fileSystem';
 
 const MAX_HISTORY = 60;
@@ -160,6 +162,7 @@ export default function App() {
   const [sqliteTables, setSqliteTables] = useState<SqliteTableInfo[]>([]);
   const [sqliteLoading, setSqliteLoading] = useState(false);
   const [sqliteError, setSqliteError] = useState<string | null>(null);
+  const [sqliteDirty, setSqliteDirty] = useState(false);
   const [sqlRefreshing, setSqlRefreshing] = useState(false);
   const sqliteSessionRef = useRef<SqliteSession | null>(null);
   sqliteSessionRef.current = sqliteSession;
@@ -286,6 +289,7 @@ export default function App() {
         sqliteSessionRef.current?.close();
         setSqliteSession(nextSession);
         setSqliteTables(tables);
+        setSqliteDirty(false);
       } catch (err) {
         setSqliteError(
           err instanceof Error ? err.message : 'Could not open SQLite database file.',
@@ -305,11 +309,85 @@ export default function App() {
     [openSqliteFromBytes],
   );
 
+  const handleCreateSqliteDb = useCallback(
+    async (rawName: string) => {
+      setSqliteError(null);
+      let tempSession: SqliteSession | null = null;
+      try {
+        tempSession = await SqliteSession.createEmpty(rawName, null);
+        const initialBytes = tempSession.exportBytes();
+        const createdPath = await createWorkspaceSqliteFile(
+          backend,
+          localRoot,
+          '',
+          rawName,
+          initialBytes,
+        );
+        const fileName = baseNameOf(createdPath);
+        const nextSession = await SqliteSession.open(initialBytes, fileName, createdPath);
+        const tables = nextSession.listTables();
+        sqliteSessionRef.current?.close();
+        setSqliteSession(nextSession);
+        setSqliteTables(tables);
+        setSqliteDirty(false);
+        setSqliteOpen(true);
+        await refreshTree();
+        showToast(`Created ${fileName}`);
+      } finally {
+        tempSession?.close();
+      }
+    },
+    [backend, localRoot, refreshTree, showToast],
+  );
+
+  const handlePersistSqliteChanges = useCallback(async () => {
+    const active = sqliteSessionRef.current;
+    if (!active) return;
+    setSqliteTables(active.listTables());
+    const bytes = active.exportBytes();
+    if (!active.sourcePath) {
+      setSqliteDirty(true);
+      return;
+    }
+    setSqliteDirty(true);
+    try {
+      await writeWorkspaceFileBinary(backend, localRoot, active.sourcePath, bytes);
+      setSqliteDirty(false);
+      await refreshTree();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save SQLite database changes.';
+      setSqliteError(msg);
+      showToast(msg, 'err');
+    }
+  }, [backend, localRoot, refreshTree, showToast]);
+
+  const handleDownloadSqliteDb = useCallback(() => {
+    const active = sqliteSessionRef.current;
+    if (!active) return;
+    const bytes = active.exportBytes();
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy.buffer], { type: 'application/x-sqlite3' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = active.fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (!active.sourcePath) {
+      setSqliteDirty(false);
+    }
+    showToast(`Downloaded ${active.fileName}`);
+  }, [showToast]);
+
   const handleDisconnectSqlite = useCallback(() => {
     sqliteSessionRef.current?.close();
     setSqliteSession(null);
     setSqliteTables([]);
     setSqliteError(null);
+    setSqliteDirty(false);
   }, []);
 
   const openFile = useCallback(
@@ -2929,9 +3007,14 @@ export default function App() {
         hasActiveSheet={!!activeSheet}
         loading={sqliteLoading}
         errorMessage={sqliteError}
+        isDirty={sqliteDirty}
+        workspaceLabel={backend === 'local' && localRoot ? localRoot.name : 'Browser Workspace'}
         onClose={() => setSqliteOpen(false)}
         onPickLocalDbFile={(file) => void handlePickLocalDbFile(file)}
         onOpenWorkspaceDb={(entry) => void openFile(entry.path)}
+        onCreateNewDb={handleCreateSqliteDb}
+        onDownloadDb={handleDownloadSqliteDb}
+        onDatabaseChanged={handlePersistSqliteChanges}
         onDisconnect={handleDisconnectSqlite}
         onInsertResult={(result, tabName, mode, query) => {
           const sqlSource: SheetSqlSource | undefined = sqliteSession
