@@ -804,10 +804,29 @@ export function renameTableInFormula(formula: string, oldName: string, newName: 
 export function shiftTablesOnInsertRow(
   tables: SheetTable[] | undefined,
   insertAt: number,
+  shiftFn?: (formula: string, dRow: number, dCol: number) => string,
 ): SheetTable[] | undefined {
   if (!tables || tables.length === 0) return undefined;
   return tables.map((t) => {
     const { minRow, maxRow, minCol, maxCol } = t.range;
+    let nextCalculated = t.calculatedFields;
+    if (t.calculatedFields) {
+      const nextMap: Record<number, TableCalculatedField> = {};
+      for (const [k, v] of Object.entries(t.calculatedFields)) {
+        const off = Number(k);
+        if (v.baseRow !== undefined && insertAt <= v.baseRow) {
+          const nextFormula =
+            v.formula && shiftFn ? shiftFn(v.formula, 1, 0) : v.formula;
+          nextMap[off] = {
+            ...(nextFormula ? { formula: nextFormula } : {}),
+            baseRow: v.baseRow + 1,
+          };
+        } else {
+          nextMap[off] = v;
+        }
+      }
+      nextCalculated = nextMap;
+    }
     return {
       ...t,
       range: {
@@ -816,6 +835,7 @@ export function shiftTablesOnInsertRow(
         minCol,
         maxCol,
       },
+      ...(nextCalculated !== undefined ? { calculatedFields: nextCalculated } : {}),
     };
   });
 }
@@ -823,6 +843,7 @@ export function shiftTablesOnInsertRow(
 export function shiftTablesOnDeleteRow(
   tables: SheetTable[] | undefined,
   delAt: number,
+  shiftFn?: (formula: string, dRow: number, dCol: number) => string,
 ): SheetTable[] | undefined {
   if (!tables || tables.length === 0) return undefined;
   const next: SheetTable[] = [];
@@ -835,9 +856,31 @@ export function shiftTablesOnDeleteRow(
     const nextMin = delAt < minRow ? minRow - 1 : minRow;
     const nextMax = delAt <= maxRow ? maxRow - 1 : maxRow;
     if (nextMax < nextMin) continue;
+    let nextCalculated = t.calculatedFields;
+    if (t.calculatedFields) {
+      const nextMap: Record<number, TableCalculatedField> = {};
+      for (const [k, v] of Object.entries(t.calculatedFields)) {
+        const off = Number(k);
+        if (v.baseRow !== undefined && delAt < v.baseRow) {
+          const nextFormula =
+            v.formula && shiftFn ? shiftFn(v.formula, -1, 0) : v.formula;
+          nextMap[off] = {
+            ...(nextFormula ? { formula: nextFormula } : {}),
+            baseRow: v.baseRow - 1,
+          };
+        } else if (v.baseRow !== undefined && delAt === v.baseRow) {
+          // Template row itself was deleted — clear stored formula so live bottom-up scan takes over
+          nextMap[off] = {};
+        } else {
+          nextMap[off] = v;
+        }
+      }
+      nextCalculated = nextMap;
+    }
     next.push({
       ...t,
       range: { minRow: nextMin, maxRow: nextMax, minCol, maxCol },
+      ...(nextCalculated !== undefined ? { calculatedFields: nextCalculated } : {}),
     });
   }
   return next.length > 0 ? next : undefined;

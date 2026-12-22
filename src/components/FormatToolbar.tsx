@@ -382,7 +382,7 @@ const NUM_FORMATS: { value: NumberFormatType; label: string }[] = [
   { value: 'text', label: 'Plain text' },
 ];
 
-export const FormatToolbar: React.FC<FormatToolbarProps> = ({
+export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   activeStyle,
   canUndo,
   canRedo,
@@ -953,4 +953,4 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       )}
     </div>
   );
-};
+});

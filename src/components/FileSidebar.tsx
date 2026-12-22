@@ -64,7 +64,7 @@ interface FileSidebarProps {
   onOpenDataEntry?: () => void;
 }
 
-export const FileSidebar: React.FC<FileSidebarProps> = ({
+export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
   open,
   onCloseMobile,
   backend,
@@ -997,4 +997,4 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
       {contextMenuEl}
     </>
   ) : null;
-};
+});

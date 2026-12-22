@@ -342,8 +342,8 @@ export const TableModal: React.FC<TableModalProps> = ({
 
   const distinctOptionsByCol = useMemo(() => {
     const map: Record<number, string[]> = {};
-    if (!selectedEntry) return map;
-    for (const field of selectedFields) {
+    if (!selectedEntry || tab !== 'add-row') return map;
+    for (const field of inputFields) {
       map[field.col] = getDistinctFieldValues(
         selectedEntry.table,
         selectedEntry.sheet,
@@ -352,7 +352,7 @@ export const TableModal: React.FC<TableModalProps> = ({
       );
     }
     return map;
-  }, [selectedEntry, selectedFields, selectedEvaluated]);
+  }, [selectedEntry, tab, inputFields, selectedEvaluated]);
 
   if (!open) return null;
 

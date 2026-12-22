@@ -508,6 +508,22 @@ export default function App() {
 
   const activeAutoFilter = activeSheet?.autoFilter;
   const filterColCount = getActiveFilterColumnCount(activeAutoFilter);
+  const activeFilterRangeLabel = useMemo(
+    () =>
+      activeAutoFilter
+        ? formatRangeLabel({
+            start: {
+              row: activeAutoFilter.range.minRow,
+              col: activeAutoFilter.range.minCol,
+            },
+            end: {
+              row: activeAutoFilter.range.maxRow,
+              col: activeAutoFilter.range.maxCol,
+            },
+          })
+        : null,
+    [activeAutoFilter],
+  );
   const hiddenRows = useMemo(
     () =>
       activeSheet && activeAutoFilter
@@ -1806,10 +1822,27 @@ export default function App() {
             }
           }
 
-          const nextCalculatedFields =
-            updates.calculatedFields !== undefined
-              ? cleanCalculatedFieldsMap(updates.calculatedFields)
-              : existing.calculatedFields;
+          let nextCalculatedFields: Record<number, TableCalculatedField> | undefined;
+          if (updates.calculatedFields !== undefined) {
+            nextCalculatedFields = cleanCalculatedFieldsMap(updates.calculatedFields);
+          } else {
+            nextCalculatedFields = existing.calculatedFields;
+          }
+          // Rebase calculated field offsets if table range shifted minCol or shrank maxCol
+          if (nextCalculatedFields && updates.range) {
+            const colDelta = existing.range.minCol - nextRange.minCol;
+            const maxOffset = nextRange.maxCol - nextRange.minCol;
+            if (colDelta !== 0 || nextRange.maxCol < existing.range.maxCol) {
+              const rebased: Record<number, TableCalculatedField> = {};
+              for (const [k, v] of Object.entries(nextCalculatedFields)) {
+                const nextOff = Number(k) + colDelta;
+                if (nextOff >= 0 && nextOff <= maxOffset) {
+                  rebased[nextOff] = v;
+                }
+              }
+              nextCalculatedFields = cleanCalculatedFieldsMap(rebased);
+            }
+          }
           const { calculatedFields: _oldCalc, ...existingBase } = existing;
 
           const updatedTable: SheetTable = {
@@ -3277,7 +3310,24 @@ export default function App() {
       const k = cellKey(editingCell.row, editingCell.col);
       const existing = activeSheet.cells[k];
       if ((existing?.raw ?? '') !== editValue) {
-        let extendedNames: string[] = [];
+        // Compute table extensions synchronously so toast never drops under React 19 batching
+        const previewCells = { ...activeSheet.cells };
+        const previewUpdated = buildCellData(editValue, existing?.style);
+        if (previewUpdated) previewCells[k] = previewUpdated;
+        else delete previewCells[k];
+        const previewExt = extendTablesForBottomRange(
+          activeSheet.tables,
+          activeSheet.autoFilter,
+          {
+            minRow: editingCell.row,
+            maxRow: editingCell.row,
+            minCol: editingCell.col,
+            maxCol: editingCell.col,
+          },
+          previewCells,
+        );
+        const extendedNames = previewExt.extendedTableNames;
+
         updateActiveSheet((sheet) => {
           const cells = { ...sheet.cells };
           const updated = buildCellData(editValue, existing?.style);
@@ -3294,7 +3344,6 @@ export default function App() {
             },
             cells,
           );
-          extendedNames = ext.extendedTableNames;
           for (const item of ext.extendedTables) {
             fillCalculatedFieldsForRows(
               item.table,
@@ -3442,95 +3491,196 @@ export default function App() {
     [activeSheet, getTargetRanges, updateActiveSheet],
   );
 
-  const handleToggleStyle = (key: 'bold' | 'italic' | 'underline' | 'strikethrough' | 'wrap') => {
-    const turnOn = !activeStyle[key];
-    applyStyleToSelection((prev) => ({ ...(prev || {}), [key]: turnOn || undefined }));
-  };
+  const handleToggleStyle = useCallback(
+    (key: 'bold' | 'italic' | 'underline' | 'strikethrough' | 'wrap') => {
+      const turnOn = !activeStyle[key];
+      applyStyleToSelection((prev) => ({ ...(prev || {}), [key]: turnOn || undefined }));
+    },
+    [activeStyle, applyStyleToSelection],
+  );
 
-  const handleSetAlign = (align: HorizontalAlign) => {
-    applyStyleToSelection((prev) => ({ ...(prev || {}), align }));
-  };
+  const handleSetAlign = useCallback(
+    (align: HorizontalAlign) => {
+      applyStyleToSelection((prev) => ({ ...(prev || {}), align }));
+    },
+    [applyStyleToSelection],
+  );
 
-  const handleSetColor = (color: string | undefined) => {
-    applyStyleToSelection((prev) => ({ ...(prev || {}), color }));
-  };
+  const handleSetColor = useCallback(
+    (color: string | undefined) => {
+      applyStyleToSelection((prev) => ({ ...(prev || {}), color }));
+    },
+    [applyStyleToSelection],
+  );
 
-  const handleSetBg = (bg: string | undefined) => {
-    applyStyleToSelection((prev) => ({ ...(prev || {}), bg }));
-  };
+  const handleSetBg = useCallback(
+    (bg: string | undefined) => {
+      applyStyleToSelection((prev) => ({ ...(prev || {}), bg }));
+    },
+    [applyStyleToSelection],
+  );
 
-  const handleSetNumFormat = (numFormat: NumberFormatType) => {
-    applyStyleToSelection((prev) => ({ ...(prev || {}), numFormat }));
-    if (numFormat === 'datetime' || numFormat === 'timestamp' || numFormat === 'date') {
-      const minW = numFormat === 'date' ? 116 : 156;
-      const targets = getTargetRanges();
-      updateActiveSheet((sheet) => {
-        let changed = false;
-        const nextColWidths = { ...sheet.colWidths };
-        for (const n of targets) {
-          for (let c = n.minCol; c <= n.maxCol; c++) {
-            const curW = nextColWidths[c] ?? DEFAULT_COL_WIDTH;
-            if (curW < minW) {
-              nextColWidths[c] = minW;
-              changed = true;
+  const handleSetNumFormat = useCallback(
+    (numFormat: NumberFormatType) => {
+      applyStyleToSelection((prev) => ({ ...(prev || {}), numFormat }));
+      if (numFormat === 'datetime' || numFormat === 'timestamp' || numFormat === 'date') {
+        const minW = numFormat === 'date' ? 116 : 156;
+        const targets = getTargetRanges();
+        updateActiveSheet((sheet) => {
+          let changed = false;
+          const nextColWidths = { ...sheet.colWidths };
+          for (const n of targets) {
+            for (let c = n.minCol; c <= n.maxCol; c++) {
+              const curW = nextColWidths[c] ?? DEFAULT_COL_WIDTH;
+              if (curW < minW) {
+                nextColWidths[c] = minW;
+                changed = true;
+              }
             }
           }
-        }
-        return changed ? { ...sheet, colWidths: nextColWidths } : sheet;
-      }, false);
-    }
-  };
-
-  const handleAdjustDecimals = (delta: number) => {
-    const cur = activeStyle.decimals ?? (activeStyle.numFormat === 'percent' ? 1 : 2);
-    const next = Math.max(0, Math.min(8, cur + delta));
-    applyStyleToSelection((prev) => ({ ...(prev || {}), decimals: next }));
-  };
-
-  const handleSetBorders = (preset: BorderPreset) => {
-    if (!activeSheet) return;
-    const targets = getTargetRanges();
-    const thin = '#64748B';
-    const thick = '#0F172A';
-    updateActiveSheet((sheet) => {
-      const cells = { ...sheet.cells };
-      for (const n of targets) {
-        for (let r = n.minRow; r <= n.maxRow; r++) {
-          for (let c = n.minCol; c <= n.maxCol; c++) {
-            const k = cellKey(r, c);
-            const cur = cells[k];
-            let borders: CellBorders | undefined;
-            if (preset === 'none') borders = undefined;
-            else if (preset === 'all') borders = { top: thin, right: thin, bottom: thin, left: thin };
-            else if (preset === 'outer') {
-              borders = {
-                ...(cur?.style?.borders || {}),
-                ...(r === n.minRow ? { top: thin } : {}),
-                ...(r === n.maxRow ? { bottom: thin } : {}),
-                ...(c === n.minCol ? { left: thin } : {}),
-                ...(c === n.maxCol ? { right: thin } : {}),
-              };
-            } else if (preset === 'bottom') {
-              borders = { ...(cur?.style?.borders || {}), bottom: thin };
-            } else if (preset === 'thick-bottom') {
-              borders = { ...(cur?.style?.borders || {}), bottom: thick };
-            } else if (preset === 'top-bottom') {
-              borders = { ...(cur?.style?.borders || {}), top: thin, bottom: thin };
-            }
-            const nextStyle: CellStyle = { ...(cur?.style || {}), borders };
-            const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
-            if (nextCell) cells[k] = nextCell;
-            else delete cells[k];
-          }
-        }
+          return changed ? { ...sheet, colWidths: nextColWidths } : sheet;
+        }, false);
       }
-      return { ...sheet, cells };
-    });
-  };
+    },
+    [applyStyleToSelection, getTargetRanges, updateActiveSheet],
+  );
 
-  const handleClearFormat = () => {
+  const handleAdjustDecimals = useCallback(
+    (delta: number) => {
+      const cur = activeStyle.decimals ?? (activeStyle.numFormat === 'percent' ? 1 : 2);
+      const next = Math.max(0, Math.min(8, cur + delta));
+      applyStyleToSelection((prev) => ({ ...(prev || {}), decimals: next }));
+    },
+    [activeStyle.decimals, activeStyle.numFormat, applyStyleToSelection],
+  );
+
+  const handleSetBorders = useCallback(
+    (preset: BorderPreset) => {
+      if (!activeSheet) return;
+      const targets = getTargetRanges();
+      const thin = '#64748B';
+      const thick = '#0F172A';
+      updateActiveSheet((sheet) => {
+        const cells = { ...sheet.cells };
+        for (const n of targets) {
+          for (let r = n.minRow; r <= n.maxRow; r++) {
+            for (let c = n.minCol; c <= n.maxCol; c++) {
+              const k = cellKey(r, c);
+              const cur = cells[k];
+              let borders: CellBorders | undefined;
+              if (preset === 'none') borders = undefined;
+              else if (preset === 'all') borders = { top: thin, right: thin, bottom: thin, left: thin };
+              else if (preset === 'outer') {
+                borders = {
+                  ...(cur?.style?.borders || {}),
+                  ...(r === n.minRow ? { top: thin } : {}),
+                  ...(r === n.maxRow ? { bottom: thin } : {}),
+                  ...(c === n.minCol ? { left: thin } : {}),
+                  ...(c === n.maxCol ? { right: thin } : {}),
+                };
+              } else if (preset === 'bottom') {
+                borders = { ...(cur?.style?.borders || {}), bottom: thin };
+              } else if (preset === 'thick-bottom') {
+                borders = { ...(cur?.style?.borders || {}), bottom: thick };
+              } else if (preset === 'top-bottom') {
+                borders = { ...(cur?.style?.borders || {}), top: thin, bottom: thin };
+              }
+              const nextStyle: CellStyle = { ...(cur?.style || {}), borders };
+              const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
+              if (nextCell) cells[k] = nextCell;
+              else delete cells[k];
+            }
+          }
+        }
+        return { ...sheet, cells };
+      });
+    },
+    [activeSheet, getTargetRanges, updateActiveSheet],
+  );
+
+  const handleClearFormat = useCallback(() => {
     applyStyleToSelection(() => undefined);
-  };
+  }, [applyStyleToSelection]);
+
+  const handleToggleFreeze = useCallback(
+    () => updateActiveSheet((s) => ({ ...s, frozenRows: s.frozenRows > 0 ? 0 : 1 })),
+    [updateActiveSheet],
+  );
+  const handleOpenTables = useCallback(
+    () =>
+      setTableModalState({
+        open: true,
+        mode: activeTable ? 'add-row' : 'create',
+        tableId: activeTable?.id ?? null,
+      }),
+    [activeTable],
+  );
+  const handleOpenFind = useCallback(() => setModal({ type: 'find-replace' }), []);
+  const handleOpenChartsToolbar = useCallback(() => {
+    setEditingChartId(selectedChartId);
+    setChartsOpen(true);
+  }, [selectedChartId]);
+  const handleOpenDocsToolbar = useCallback(
+    () => setFunctionDocsState({ open: true, tab: 'functions', fnName: null }),
+    [],
+  );
+  const handleOpenSqliteToolbar = useCallback(() => setSqliteOpen(true), []);
+  const handleImportCsvToolbar = useCallback(() => csvInputRef.current?.click(), []);
+  const handleExportCsvToolbar = useCallback(() => setModal({ type: 'export-csv' }), []);
+  const handleCloseMobileSidebar = useCallback(() => setSidebarOpen(false), []);
+  const handleOpenDataEntry = useCallback(() => setDataEntryOpen(true), []);
+  const handleSidebarReconnect = useCallback(() => void handleReconnectFolder(), [handleReconnectFolder]);
+  const handleSidebarConnectLocal = useCallback(() => void handleConnectLocalFolder(), [handleConnectLocalFolder]);
+  const handleSidebarSelectSavedRoot = useCallback(
+    (folder: SavedRootFolder) => void handleSelectSavedRoot(folder),
+    [handleSelectSavedRoot],
+  );
+  const handleSidebarRemoveSavedRoot = useCallback(
+    (folder: SavedRootFolder) => void handleRemoveSavedRoot(folder),
+    [handleRemoveSavedRoot],
+  );
+  const handleSidebarSwitchBrowser = useCallback(
+    () => void handleSwitchToBrowserWorkspace(),
+    [handleSwitchToBrowserWorkspace],
+  );
+  const handleSidebarRefresh = useCallback(() => void refreshTree(), [refreshTree]);
+  const handleSidebarOpenFile = useCallback((entry: WorkspaceEntry) => void openFile(entry.path), [openFile]);
+  const handleSidebarOpenSplit = useCallback(
+    (entry: WorkspaceEntry, side: 'left' | 'right') => void openSplitFile(entry.path, side),
+    [openSplitFile],
+  );
+  const handleSidebarDragStart = useCallback((entry: WorkspaceEntry) => {
+    setDraggingSidebarFile(entry);
+    setDropHoverSide(null);
+  }, []);
+  const handleSidebarDragEnd = useCallback(() => {
+    setDraggingSidebarFile(null);
+    setDropHoverSide(null);
+  }, []);
+  const handleSidebarNewFile = useCallback(
+    (parentDir: string) => setModal({ type: 'new-file', parentDir }),
+    [],
+  );
+  const handleSidebarNewFolder = useCallback(
+    (parentDir: string) => setModal({ type: 'new-folder', parentDir }),
+    [],
+  );
+  const handleSidebarMove = useCallback(
+    (entry: WorkspaceEntry) => setModal({ type: 'move', entry }),
+    [],
+  );
+  const handleSidebarRename = useCallback(
+    (entry: WorkspaceEntry) => setModal({ type: 'rename', entry }),
+    [],
+  );
+  const handleSidebarDelete = useCallback(
+    (entry: WorkspaceEntry) => setModal({ type: 'delete', entry }),
+    [],
+  );
+  const handleSidebarCopyLink = useCallback(
+    (entry: WorkspaceEntry) => void handleCopyWorkspaceLink(entry),
+    [handleCopyWorkspaceLink],
+  );
 
   // --- Clear, Copy, Cut, Paste ---
   const clearSelectedCells = useCallback(() => {
@@ -3777,7 +3927,7 @@ export default function App() {
           };
         }
         const merges = shiftMergesOnInsertRow(sheet.merges, insertAt);
-        const tables = shiftTablesOnInsertRow(sheet.tables, insertAt);
+        const tables = shiftTablesOnInsertRow(sheet.tables, insertAt, shiftFormula);
         return {
           ...sheet,
           rowCount: sheet.rowCount + 1,
@@ -3792,30 +3942,51 @@ export default function App() {
     [updateActiveSheet],
   );
 
-  const handleInsertRow = () => insertRowAt(selection.start.row);
+  const handleInsertRow = useCallback(
+    () => insertRowAt(selection.start.row),
+    [insertRowAt, selection.start.row],
+  );
 
   const deleteRowsAt = useCallback(
     (rowsToDelete: number[]) => {
-      const desc = Array.from(new Set(rowsToDelete)).sort((a, b) => b - a);
-      if (desc.length === 0) return;
+      if (!activeSheet) return;
+      const validDesc = Array.from(new Set(rowsToDelete))
+        .filter((r) => r >= 0 && r < activeSheet.rowCount)
+        .sort((a, b) => b - a);
+      if (validDesc.length === 0) return;
+      const validAsc = [...validDesc].reverse();
+      const delSet = new Set(validAsc);
+      const countBefore = (idx: number): number => {
+        let lo = 0;
+        let hi = validAsc.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (validAsc[mid] < idx) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo;
+      };
+      const nextRowCount = Math.max(10, activeSheet.rowCount - validAsc.length);
+
       updateActiveSheet((sheet) => {
-        let cur = sheet;
-        for (const delAt of desc) {
-          if (delAt < 0 || delAt >= cur.rowCount) continue;
-          const cells: Record<string, CellData> = {};
-          for (const [k, v] of Object.entries(cur.cells)) {
-            const ref = parseCellRef(k);
-            if (!ref || ref.row === delAt) continue;
-            const nr = ref.row > delAt ? ref.row - 1 : ref.row;
-            cells[cellKey(nr, ref.col)] = v;
-          }
-          const rowHeights: Record<number, number> = {};
-          for (const [rStr, h] of Object.entries(cur.rowHeights)) {
-            const r = Number(rStr);
-            if (r === delAt) continue;
-            rowHeights[r > delAt ? r - 1 : r] = h;
-          }
-          let autoFilter = cur.autoFilter;
+        // Single-pass cell & rowHeight remap: O(cellCount) regardless of how many rows are deleted
+        const cells: Record<string, CellData> = {};
+        for (const [k, v] of Object.entries(sheet.cells)) {
+          const ref = parseCellRef(k);
+          if (!ref || delSet.has(ref.row)) continue;
+          const nr = ref.row - countBefore(ref.row);
+          cells[cellKey(nr, ref.col)] = v;
+        }
+        const rowHeights: Record<number, number> = {};
+        for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
+          const r = Number(rStr);
+          if (delSet.has(r)) continue;
+          rowHeights[r - countBefore(r)] = h;
+        }
+        let autoFilter = sheet.autoFilter;
+        let merges = sheet.merges;
+        let tables = sheet.tables;
+        for (const delAt of validDesc) {
           if (autoFilter) {
             const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
             if (delAt === minRow) {
@@ -3829,26 +4000,32 @@ export default function App() {
                   : undefined;
             }
           }
-          const merges = shiftMergesOnDeleteRow(cur.merges, delAt);
-          const tables = shiftTablesOnDeleteRow(cur.tables, delAt);
-          cur = {
-            ...cur,
-            rowCount: Math.max(10, cur.rowCount - 1),
-            cells,
-            rowHeights,
-            autoFilter,
-            ...(merges ? { merges } : { merges: undefined }),
-            ...(tables ? { tables } : { tables: undefined }),
-          };
+          merges = shiftMergesOnDeleteRow(merges, delAt);
+          tables = shiftTablesOnDeleteRow(tables, delAt, shiftFormula);
         }
-        return cur;
+        return {
+          ...sheet,
+          rowCount: Math.max(10, sheet.rowCount - validAsc.length),
+          cells,
+          rowHeights,
+          autoFilter,
+          ...(merges ? { merges } : { merges: undefined }),
+          ...(tables ? { tables } : { tables: undefined }),
+        };
       });
       setSelectedRows([]);
+      setSelection((prev) => ({
+        start: { row: Math.min(prev.start.row, nextRowCount - 1), col: prev.start.col },
+        end: { row: Math.min(prev.end.row, nextRowCount - 1), col: prev.end.col },
+      }));
     },
-    [updateActiveSheet],
+    [activeSheet, updateActiveSheet],
   );
 
-  const handleDeleteRow = () => deleteRowsAt([selection.start.row]);
+  const handleDeleteRow = useCallback(
+    () => deleteRowsAt([selection.start.row]),
+    [deleteRowsAt, selection.start.row],
+  );
 
   const insertColAt = useCallback(
     (insertAt: number) => {
@@ -3899,39 +4076,70 @@ export default function App() {
     [updateActiveSheet],
   );
 
-  const handleInsertCol = () => insertColAt(selection.start.col);
+  const handleInsertCol = useCallback(
+    () => insertColAt(selection.start.col),
+    [insertColAt, selection.start.col],
+  );
 
   const deleteColsAt = useCallback(
     (colsToDelete: number[]) => {
-      const desc = Array.from(new Set(colsToDelete)).sort((a, b) => b - a);
-      if (desc.length === 0) return;
-      const updatedTableNames: string[] = [];
-      let nextColCountMax = activeSheet ? activeSheet.colCount : 5;
+      if (!activeSheet) return;
+      const validDesc = Array.from(new Set(colsToDelete))
+        .filter((c) => c >= 0 && c < activeSheet.colCount)
+        .sort((a, b) => b - a);
+      if (validDesc.length === 0) return;
+      const validAsc = [...validDesc].reverse();
+      const delSet = new Set(validAsc);
+      const countBefore = (idx: number): number => {
+        let lo = 0;
+        let hi = validAsc.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (validAsc[mid] < idx) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo;
+      };
+
+      // Compute touched table names & clamped column count synchronously from activeSheet
+      const touchedIds = new Set<string>();
+      for (const t of activeSheet.tables ?? []) {
+        const remainingCols =
+          t.range.maxCol -
+          t.range.minCol +
+          1 -
+          validAsc.filter((c) => c >= t.range.minCol && c <= t.range.maxCol).length;
+        if (
+          remainingCols > 0 &&
+          validAsc.some((c) => c >= t.range.minCol && c <= t.range.maxCol)
+        ) {
+          touchedIds.add(t.id);
+        }
+      }
+      const updatedTableNames = (activeSheet.tables ?? [])
+        .filter((t) => touchedIds.has(t.id))
+        .map((t) => t.name);
+      const nextColCountMax = Math.max(5, activeSheet.colCount - validAsc.length);
+
       updateActiveSheet((sheet) => {
-        let cur = sheet;
-        const touchedIds = new Set<string>();
-        for (const delAt of desc) {
-          if (delAt < 0 || delAt >= cur.colCount) continue;
-          // Track multi-column tables whose field is being removed while keeping the table
-          for (const t of cur.tables ?? []) {
-            if (delAt >= t.range.minCol && delAt <= t.range.maxCol && t.range.maxCol > t.range.minCol) {
-              touchedIds.add(t.id);
-            }
-          }
-          const cells: Record<string, CellData> = {};
-          for (const [k, v] of Object.entries(cur.cells)) {
-            const ref = parseCellRef(k);
-            if (!ref || ref.col === delAt) continue;
-            const nc = ref.col > delAt ? ref.col - 1 : ref.col;
-            cells[cellKey(ref.row, nc)] = v;
-          }
-          const colWidths: Record<number, number> = {};
-          for (const [cStr, w] of Object.entries(cur.colWidths)) {
-            const c = Number(cStr);
-            if (c === delAt) continue;
-            colWidths[c > delAt ? c - 1 : c] = w;
-          }
-          let autoFilter = cur.autoFilter;
+        // Single-pass cell & colWidth remap: O(cellCount) regardless of how many columns are deleted
+        const cells: Record<string, CellData> = {};
+        for (const [k, v] of Object.entries(sheet.cells)) {
+          const ref = parseCellRef(k);
+          if (!ref || delSet.has(ref.col)) continue;
+          const nc = ref.col - countBefore(ref.col);
+          cells[cellKey(ref.row, nc)] = v;
+        }
+        const colWidths: Record<number, number> = {};
+        for (const [cStr, w] of Object.entries(sheet.colWidths)) {
+          const c = Number(cStr);
+          if (delSet.has(c)) continue;
+          colWidths[c - countBefore(c)] = w;
+        }
+        let autoFilter = sheet.autoFilter;
+        let merges = sheet.merges;
+        let tables = sheet.tables;
+        for (const delAt of validDesc) {
           if (autoFilter) {
             const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
             const nextMin = delAt < minCol ? minCol - 1 : minCol;
@@ -3951,23 +4159,18 @@ export default function App() {
               };
             }
           }
-          const merges = shiftMergesOnDeleteCol(cur.merges, delAt);
-          const tables = shiftTablesOnDeleteCol(cur.tables, delAt);
-          cur = {
-            ...cur,
-            colCount: Math.max(5, cur.colCount - 1),
-            cells,
-            colWidths,
-            autoFilter,
-            ...(merges ? { merges } : { merges: undefined }),
-            ...(tables ? { tables } : { tables: undefined }),
-          };
+          merges = shiftMergesOnDeleteCol(merges, delAt);
+          tables = shiftTablesOnDeleteCol(tables, delAt);
         }
-        for (const t of cur.tables ?? []) {
-          if (touchedIds.has(t.id)) updatedTableNames.push(t.name);
-        }
-        nextColCountMax = cur.colCount;
-        return cur;
+        return {
+          ...sheet,
+          colCount: Math.max(5, sheet.colCount - validAsc.length),
+          cells,
+          colWidths,
+          autoFilter,
+          ...(merges ? { merges } : { merges: undefined }),
+          ...(tables ? { tables } : { tables: undefined }),
+        };
       });
       setSelectedCols([]);
       setSelection((prev) => ({
@@ -3985,7 +4188,10 @@ export default function App() {
     [activeSheet, showToast, updateActiveSheet],
   );
 
-  const handleDeleteCol = () => deleteColsAt([selection.start.col]);
+  const handleDeleteCol = useCallback(
+    () => deleteColsAt([selection.start.col]),
+    [deleteColsAt, selection.start.col],
+  );
 
   const resetColWidths = useCallback(
     (colsToReset: number[]) => {
@@ -4653,41 +4859,49 @@ export default function App() {
     }
   };
 
-  const handleDragMove = async (srcPath: string, destDir: string) => {
-    if (parentDirOf(srcPath) === destDir) return;
-    try {
-      const nextPath = await moveWorkspaceEntry(backend, localRoot, srcPath, destDir);
-      await refreshTree();
-      if (doc && doc.path === srcPath) {
-        setDoc({ ...doc, path: nextPath, name: baseNameOf(nextPath) });
-        await saveLastOpenedPath(backend, nextPath);
-      } else if (doc && doc.path.startsWith(`${srcPath}/`)) {
-        const updated = `${nextPath}${doc.path.slice(srcPath.length)}`;
-        setDoc({ ...doc, path: updated });
-        await saveLastOpenedPath(backend, updated);
+  const handleDragMove = useCallback(
+    async (srcPath: string, destDir: string) => {
+      if (parentDirOf(srcPath) === destDir) return;
+      try {
+        const nextPath = await moveWorkspaceEntry(backend, localRoot, srcPath, destDir);
+        await refreshTree();
+        if (doc && doc.path === srcPath) {
+          setDoc({ ...doc, path: nextPath, name: baseNameOf(nextPath) });
+          await saveLastOpenedPath(backend, nextPath);
+        } else if (doc && doc.path.startsWith(`${srcPath}/`)) {
+          const updated = `${nextPath}${doc.path.slice(srcPath.length)}`;
+          setDoc({ ...doc, path: updated });
+          await saveLastOpenedPath(backend, updated);
+        }
+        if (
+          splitFilePathRef.current &&
+          (splitFilePathRef.current === srcPath ||
+            splitFilePathRef.current.startsWith(`${srcPath}/`))
+        ) {
+          const updatedSplit =
+            splitFilePathRef.current === srcPath
+              ? nextPath
+              : `${nextPath}${splitFilePathRef.current.slice(srcPath.length)}`;
+          splitRenameSeqRef.current += 1;
+          setSplitRenameSignal({
+            from: srcPath,
+            to: nextPath,
+            seq: splitRenameSeqRef.current,
+          });
+          setSplitFilePath(updatedSplit);
+        }
+        showToast(`Moved to ${destDir || 'root folder'}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not move item', 'err');
       }
-      if (
-        splitFilePathRef.current &&
-        (splitFilePathRef.current === srcPath ||
-          splitFilePathRef.current.startsWith(`${srcPath}/`))
-      ) {
-        const updatedSplit =
-          splitFilePathRef.current === srcPath
-            ? nextPath
-            : `${nextPath}${splitFilePathRef.current.slice(srcPath.length)}`;
-        splitRenameSeqRef.current += 1;
-        setSplitRenameSignal({
-          from: srcPath,
-          to: nextPath,
-          seq: splitRenameSeqRef.current,
-        });
-        setSplitFilePath(updatedSplit);
-      }
-      showToast(`Moved to ${destDir || 'root folder'}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not move item', 'err');
-    }
-  };
+    },
+    [backend, doc, localRoot, refreshTree, showToast],
+  );
+
+  const handleSidebarDragMove = useCallback(
+    (src: string, dest: string) => void handleDragMove(src, dest),
+    [handleDragMove],
+  );
 
   const handleRenameEntry = async (entry: WorkspaceEntry, newName: string) => {
     try {
@@ -5254,7 +5468,7 @@ export default function App() {
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <FileSidebar
           open={sidebarOpen}
-          onCloseMobile={() => setSidebarOpen(false)}
+          onCloseMobile={handleCloseMobileSidebar}
           backend={backend}
           rootName={localRoot?.name || 'Local Folder'}
           savedRoots={savedRoots}
@@ -5264,30 +5478,24 @@ export default function App() {
           secondaryFilePath={splitFilePath}
           secondarySide={splitFilePath ? splitSide : undefined}
           pendingReconnectName={pendingHandle?.name ?? null}
-          onReconnect={() => void handleReconnectFolder()}
-          onConnectLocalFolder={() => void handleConnectLocalFolder()}
-          onSelectSavedRoot={(folder) => void handleSelectSavedRoot(folder)}
-          onRemoveSavedRoot={(folder) => void handleRemoveSavedRoot(folder)}
-          onSwitchToBrowserWorkspace={() => void handleSwitchToBrowserWorkspace()}
-          onRefresh={() => void refreshTree()}
-          onOpenFile={(entry) => void openFile(entry.path)}
-          onOpenSplit={(entry, side) => void openSplitFile(entry.path, side)}
-          onDragFileStart={(entry) => {
-            setDraggingSidebarFile(entry);
-            setDropHoverSide(null);
-          }}
-          onDragFileEnd={() => {
-            setDraggingSidebarFile(null);
-            setDropHoverSide(null);
-          }}
-          onRequestNewFile={(parentDir) => setModal({ type: 'new-file', parentDir })}
-          onRequestNewFolder={(parentDir) => setModal({ type: 'new-folder', parentDir })}
-          onRequestMove={(entry) => setModal({ type: 'move', entry })}
-          onRequestRename={(entry) => setModal({ type: 'rename', entry })}
-          onRequestDelete={(entry) => setModal({ type: 'delete', entry })}
-          onCopyLink={(entry) => void handleCopyWorkspaceLink(entry)}
-          onDragMove={(src, dest) => void handleDragMove(src, dest)}
-          onOpenDataEntry={() => setDataEntryOpen(true)}
+          onReconnect={handleSidebarReconnect}
+          onConnectLocalFolder={handleSidebarConnectLocal}
+          onSelectSavedRoot={handleSidebarSelectSavedRoot}
+          onRemoveSavedRoot={handleSidebarRemoveSavedRoot}
+          onSwitchToBrowserWorkspace={handleSidebarSwitchBrowser}
+          onRefresh={handleSidebarRefresh}
+          onOpenFile={handleSidebarOpenFile}
+          onOpenSplit={handleSidebarOpenSplit}
+          onDragFileStart={handleSidebarDragStart}
+          onDragFileEnd={handleSidebarDragEnd}
+          onRequestNewFile={handleSidebarNewFile}
+          onRequestNewFolder={handleSidebarNewFolder}
+          onRequestMove={handleSidebarMove}
+          onRequestRename={handleSidebarRename}
+          onRequestDelete={handleSidebarDelete}
+          onCopyLink={handleSidebarCopyLink}
+          onDragMove={handleSidebarDragMove}
+          onOpenDataEntry={handleOpenDataEntry}
         />
 
         {/* Spreadsheet Viewport (with optional side-by-side Split Screen & drag drop zones) */}
@@ -5480,47 +5688,21 @@ export default function App() {
                 onDeleteRow={handleDeleteRow}
                 onInsertCol={handleInsertCol}
                 onDeleteCol={handleDeleteCol}
-                onToggleFreeze={() =>
-                  updateActiveSheet((s) => ({ ...s, frozenRows: s.frozenRows > 0 ? 0 : 1 }))
-                }
+                onToggleFreeze={handleToggleFreeze}
                 filterActive={Boolean(activeAutoFilter)}
                 filterCount={filterColCount}
-                filterRangeLabel={
-                  activeAutoFilter
-                    ? formatRangeLabel({
-                        start: {
-                          row: activeAutoFilter.range.minRow,
-                          col: activeAutoFilter.range.minCol,
-                        },
-                        end: {
-                          row: activeAutoFilter.range.maxRow,
-                          col: activeAutoFilter.range.maxCol,
-                        },
-                      })
-                    : null
-                }
+                filterRangeLabel={activeFilterRangeLabel}
                 onToggleFilter={handleToggleFilter}
                 activeTableName={activeTable?.name ?? null}
                 tableCount={workbookTableCount}
-                onOpenTables={() =>
-                  setTableModalState({
-                    open: true,
-                    mode: activeTable ? 'add-row' : 'create',
-                    tableId: activeTable?.id ?? null,
-                  })
-                }
-                onOpenFind={() => setModal({ type: 'find-replace' })}
+                onOpenTables={handleOpenTables}
+                onOpenFind={handleOpenFind}
                 chartCount={activeSheet.charts?.length ?? 0}
-                onOpenCharts={() => {
-                  setEditingChartId(selectedChartId);
-                  setChartsOpen(true);
-                }}
-                onOpenFunctionDocs={() =>
-                  setFunctionDocsState({ open: true, tab: 'functions', fnName: null })
-                }
-                onOpenSqlite={() => setSqliteOpen(true)}
-                onImportCsv={() => csvInputRef.current?.click()}
-                onExportCsv={() => setModal({ type: 'export-csv' })}
+                onOpenCharts={handleOpenChartsToolbar}
+                onOpenFunctionDocs={handleOpenDocsToolbar}
+                onOpenSqlite={handleOpenSqliteToolbar}
+                onImportCsv={handleImportCsvToolbar}
+                onExportCsv={handleExportCsvToolbar}
               />
 
               {/* Shared Snapshot Preview Banner */}

@@ -2698,19 +2698,19 @@ export function formatDisplayValue(val: EvalValue, style?: CellStyle): string {
   return String(rounded);
 }
 
-// Shift relative cell references inside formulas (used for Fill Handle & Paste)
+// Shift relative cell references inside formulas (used for Fill Handle, Paste, and calculated fields)
 export function shiftFormula(formula: string, dRow: number, dCol: number): string {
   if (!formula.startsWith('=')) return formula;
   return formula.replace(
-    /("[^"]*")|(\$?)([A-Za-z]{1,3})(\$?)(\d{1,6})(?!\s*\()/g,
-    (match, strLit, absC, colStr, absR, rowStr) => {
-      if (strLit) return strLit;
+    /("(?:""|[^"])*")|(\[(?:'[\[\]#'@]|[^\]])*\])|(^|[^A-Za-z0-9_.])(\$?)([A-Za-z]{1,3})(\$?)(\d{1,6})(?!\s*\(|[A-Za-z0-9_.])/g,
+    (match, strLit, bracketRef, prefix, absC, colStr, absR, rowStr) => {
+      if (strLit || bracketRef) return match;
       const col = colLetterToIndex(colStr);
       const row = parseInt(rowStr, 10) - 1;
       const newCol = absC ? col : col + dCol;
       const newRow = absR ? row : row + dRow;
-      if (newCol < 0 || newRow < 0) return '#REF!';
-      return `${absC}${colIndexToLetter(newCol)}${absR}${newRow + 1}`;
+      if (newCol < 0 || newRow < 0) return `${prefix}#REF!`;
+      return `${prefix}${absC}${colIndexToLetter(newCol)}${absR}${newRow + 1}`;
     },
   );
 }
