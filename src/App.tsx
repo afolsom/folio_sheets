@@ -138,6 +138,7 @@ import {
   createTableId,
   extendTablesForBottomRange,
   fillCalculatedFieldsForRows,
+  findCalculatedFieldTemplate,
   findOverlappingTable,
   findTableAt,
   formatRangeA1,
@@ -2425,6 +2426,82 @@ export default function App() {
       });
     },
     [doc, updateWorkbook],
+  );
+
+  const handleToggleTableHeaderCalculatedField = useCallback(
+    (tableId: string, col: number, enable: boolean) => {
+      if (!activeSheet) return;
+      const table = activeSheet.tables?.find((t) => t.id === tableId);
+      if (!table) return;
+      const offset = col - table.range.minCol;
+      if (offset < 0 || col > table.range.maxCol) return;
+
+      const fields = getTableColumnFields(table, activeSheet);
+      const fieldName = fields.find((f) => f.col === col)?.name ?? colIndexToLetter(col);
+
+      if (enable) {
+        const detected = findCalculatedFieldTemplate(table, col, activeSheet.cells);
+        const entry: TableCalculatedField = detected
+          ? { formula: detected.formula, baseRow: detected.baseRow }
+          : {};
+        updateActiveSheet((s) => {
+          const currentTable = s.tables?.find((t) => t.id === tableId);
+          if (!currentTable) return s;
+          const nextCalc = cleanCalculatedFieldsMap({
+            ...(currentTable.calculatedFields ?? {}),
+            [offset]: entry,
+          });
+          const { calculatedFields: _old, ...rest } = currentTable;
+          const updatedTable: SheetTable = {
+            ...rest,
+            ...(nextCalc ? { calculatedFields: nextCalc } : {}),
+          };
+          const cells = { ...s.cells };
+          if (detected) {
+            const bounds = getTableDataBounds(updatedTable);
+            if (bounds.hasDataRows) {
+              fillCalculatedFieldsForRows(
+                updatedTable,
+                bounds.minRow,
+                bounds.maxRow,
+                cells,
+                shiftFormula,
+                false,
+              );
+            }
+          }
+          return {
+            ...s,
+            cells,
+            tables: (s.tables ?? []).map((t) => (t.id === tableId ? updatedTable : t)),
+          };
+        });
+        showToast(
+          detected
+            ? `Converted "${fieldName}" to calculated field (${detected.formula})`
+            : `Converted "${fieldName}" to calculated field — enter a formula in the first row to carry it down`,
+        );
+      } else {
+        updateActiveSheet((s) => {
+          const currentTable = s.tables?.find((t) => t.id === tableId);
+          if (!currentTable?.calculatedFields) return s;
+          const nextMap = { ...currentTable.calculatedFields };
+          delete nextMap[offset];
+          const cleaned = cleanCalculatedFieldsMap(nextMap);
+          const { calculatedFields: _old, ...rest } = currentTable;
+          const updatedTable: SheetTable = {
+            ...rest,
+            ...(cleaned ? { calculatedFields: cleaned } : {}),
+          };
+          return {
+            ...s,
+            tables: (s.tables ?? []).map((t) => (t.id === tableId ? updatedTable : t)),
+          };
+        });
+        showToast(`Converted "${fieldName}" back to a standard field`);
+      }
+    },
+    [activeSheet, updateActiveSheet, showToast],
   );
 
   const handleToggleTableFilter = useCallback(
@@ -7209,6 +7286,22 @@ export default function App() {
           }
 
           if (clickedTable) {
+            if (clickedTable.hasHeaders && t.row === clickedTable.range.minRow) {
+              const isCalcField = isTableColumnCalculated(clickedTable, t.col);
+              items.push({
+                id: isCalcField ? 'tbl-remove-calc' : 'tbl-make-calc',
+                label: isCalcField
+                  ? 'Convert to standard field'
+                  : 'Convert to calculated field',
+                icon: <FunctionSquare className="h-3.5 w-3.5" />,
+                onSelect: () =>
+                  handleToggleTableHeaderCalculatedField(
+                    clickedTable.id,
+                    t.col,
+                    !isCalcField,
+                  ),
+              });
+            }
             items.push(
               {
                 id: 'tbl-add-row',
