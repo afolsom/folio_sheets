@@ -13,6 +13,7 @@ import type {
 import { evaluatePivotBy, isPivotByAggregator } from './pivotBy';
 import { findTableByName, resolveStructuredReference } from './tableUtils';
 import {
+  type ParsedDate,
   addMonthsToDate,
   buildHolidayDaySet,
   computeDateDif,
@@ -26,14 +27,18 @@ import {
   endOfMonthDate,
   formatDateByStyle,
   formatIsoDate,
+  formatIsoTime,
   formatValueWithTextPattern,
   isTemporalFormat,
   makeDateIsoFromParts,
   makeTimeIsoFromParts,
   parseDateOrTimestamp,
+  parseDateString,
   parsedDateToSerial,
   parsedDateToUtcDay,
   requireDate,
+  serialToParsedDate,
+  utcDayToParsedDate,
 } from './dateFunctions';
 
 export const DEFAULT_ROW_COUNT = 50;
@@ -339,6 +344,37 @@ function toNumberStrictOrNull(v: EvalValue): number | null {
   if (trimmed === '') return null;
   const n = Number(trimmed.replace(/[$,\s]/g, ''));
   return Number.isFinite(n) ? n : null;
+}
+
+function tryParseDateOperand(v: EvalValue): ParsedDate | null {
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  if (!trimmed) return null;
+  // Never treat numeric, currency, or percentage strings as dates
+  if (toNumberStrictOrNull(trimmed) !== null) return null;
+  if (/^[+-]?\d+(?:\.\d+)?%$/.test(trimmed)) return null;
+  const pd = parseDateString(trimmed);
+  if (!pd || pd.timeOnly) return null;
+  return pd;
+}
+
+function addCalendarDaysToDate(pd: ParsedDate, deltaDays: number): EvalValue {
+  if (!Number.isFinite(deltaDays)) return { error: '#NUM!' };
+  // Whole-day offsets operate strictly in UTC calendar days so DST never shifts dates
+  if (Number.isInteger(deltaDays)) {
+    const shifted = utcDayToParsedDate(parsedDateToUtcDay(pd) + deltaDays);
+    if (shifted.year < 1 || shifted.year > 9999) return { error: '#NUM!' };
+    if (pd.hasTime) {
+      return `${formatIsoDate(shifted.year, shifted.month, shifted.day)} ${formatIsoTime(pd.hour, pd.minute, pd.second)}`;
+    }
+    return formatIsoDate(shifted.year, shifted.month, shifted.day);
+  }
+  const shifted = serialToParsedDate(parsedDateToSerial(pd) + deltaDays);
+  if (!shifted || shifted.year < 1 || shifted.year > 9999) return { error: '#NUM!' };
+  if (shifted.hasTime || pd.hasTime) {
+    return `${formatIsoDate(shifted.year, shifted.month, shifted.day)} ${formatIsoTime(shifted.hour, shifted.minute, shifted.second)}`;
+  }
+  return formatIsoDate(shifted.year, shifted.month, shifted.day);
 }
 
 function toString(v: EvalValue): string {
@@ -2094,6 +2130,29 @@ function runEvaluationPass(
           const op = consume().value;
           const right = parseMulDiv();
           left = broadcastBinary(left, right, (lv, rv) => {
+            if (isErrorValue(lv)) return lv;
+            if (isErrorValue(rv)) return rv;
+
+            const dateL = tryParseDateOperand(lv);
+            const dateR = tryParseDateOperand(rv);
+
+            if (dateL && dateR && op === '-') {
+              if (!dateL.hasTime && !dateR.hasTime) {
+                return parsedDateToUtcDay(dateL) - parsedDateToUtcDay(dateR);
+              }
+              return parsedDateToSerial(dateL) - parsedDateToSerial(dateR);
+            }
+
+            if (dateL && !dateR) {
+              const delta = toNumber(rv);
+              return addCalendarDaysToDate(dateL, op === '+' ? delta : -delta);
+            }
+
+            if (!dateL && dateR && op === '+') {
+              const delta = toNumber(lv);
+              return addCalendarDaysToDate(dateR, delta);
+            }
+
             const a = toNumber(lv);
             const b = toNumber(rv);
             return op === '+' ? a + b : a - b;
