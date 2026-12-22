@@ -334,6 +334,12 @@ export default function App() {
     targetLabel: string;
     source: SheetSqlSource;
   } | null>(null);
+  const [editingSqlTarget, setEditingSqlTarget] = useState<{
+    sheetId: string;
+    tableId: string | null;
+    targetLabel: string;
+    source: SheetSqlSource;
+  } | null>(null);
   const sqlMenuRef = useRef<HTMLDivElement>(null);
   const [pendingSqlNewColumns, setPendingSqlNewColumns] = useState<{
     sheetId: string;
@@ -3440,6 +3446,9 @@ export default function App() {
       setSqlInspectorState((prev) =>
         prev && prev.sheetId === sheetId && prev.tableId === tableId ? null : prev,
       );
+      setEditingSqlTarget((prev) =>
+        prev && prev.sheetId === sheetId && prev.tableId === tableId ? null : prev,
+      );
       showToast(
         targetTable
           ? `Unlinked SQL query from "${targetTable.name}" — table data kept`
@@ -3447,6 +3456,116 @@ export default function App() {
       );
     },
     [updateWorkbook, showToast],
+  );
+
+  const handleEditSavedSqlQuery = useCallback(
+    (target: {
+      sheetId: string;
+      tableId: string | null;
+      targetLabel: string;
+      source: SheetSqlSource;
+    }) => {
+      setEditingSqlTarget(target);
+      setSqliteOpen(true);
+      const curSession = sqliteSessionRef.current;
+      const matchesOpenSession = Boolean(
+        curSession &&
+          ((target.source.sourcePath && curSession.sourcePath === target.source.sourcePath) ||
+            (!target.source.sourcePath && curSession.fileName === target.source.fileName)),
+      );
+      if (!matchesOpenSession && target.source.sourcePath) {
+        void openFile(target.source.sourcePath);
+      }
+    },
+    [openFile],
+  );
+
+  const handleSaveLinkedSqlQuery = useCallback(
+    (updatedQuery: string, alsoRefresh: boolean) => {
+      const target = editingSqlTarget;
+      const trimmed = updatedQuery.trim();
+      if (!target || !trimmed) return;
+
+      const curSession = sqliteSessionRef.current;
+      const nextSource: SheetSqlSource = {
+        ...target.source,
+        query: trimmed,
+        ...(curSession
+          ? {
+              fileName: curSession.fileName,
+              sourcePath: curSession.sourcePath,
+            }
+          : {}),
+      };
+
+      const targetSheet = docRef.current?.workbook.sheets.find((s) => s.id === target.sheetId);
+      const targetTable = target.tableId
+        ? targetSheet?.tables?.find((t) => t.id === target.tableId)
+        : undefined;
+
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== target.sheetId) return s;
+          if (targetTable) {
+            const tableSource: SheetSqlSource = {
+              ...nextSource,
+              tableId: targetTable.id,
+              tableName: targetTable.name,
+            };
+            const syncSheetSql = Boolean(
+              s.sqlSource &&
+                (s.sqlSource.tableId === targetTable.id ||
+                  (!s.sqlSource.tableId &&
+                    s.sqlSource.tableName?.toLowerCase() === targetTable.name.toLowerCase()) ||
+                  (s.sqlSource.query === target.source.query &&
+                    s.sqlSource.fileName === target.source.fileName)),
+            );
+            return {
+              ...s,
+              ...(syncSheetSql ? { sqlSource: tableSource } : {}),
+              tables: (s.tables ?? []).map((t) =>
+                t.id === targetTable.id ? { ...t, sqlSource: tableSource } : t,
+              ),
+            };
+          }
+          return { ...s, sqlSource: nextSource };
+        }),
+      }));
+
+      if (alsoRefresh) {
+        const effectiveSource: SheetSqlSource = targetTable
+          ? { ...nextSource, tableId: targetTable.id, tableName: targetTable.name }
+          : nextSource;
+        if (curSession) {
+          setSqlRefreshing(true);
+          try {
+            applySqlRefreshFromSession(curSession, target.sheetId, effectiveSource);
+            setEditingSqlTarget(null);
+            setSqliteOpen(false);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Could not run updated query', 'err');
+          } finally {
+            setSqlRefreshing(false);
+          }
+        } else {
+          setEditingSqlTarget(null);
+          setSqliteOpen(false);
+          showToast(
+            `Saved query for "${targetTable?.name ?? targetSheet?.name ?? 'table'}" — open its database to refresh`,
+          );
+        }
+      } else {
+        setEditingSqlTarget(null);
+        setSqliteOpen(false);
+        showToast(
+          targetTable
+            ? `Saved updated SQL query for "${targetTable.name}"`
+            : `Saved updated SQL query for "${targetSheet?.name ?? 'sheet'}"`,
+        );
+      }
+    },
+    [editingSqlTarget, updateWorkbook, applySqlRefreshFromSession, showToast],
   );
 
   useEffect(() => {
@@ -7209,6 +7328,7 @@ export default function App() {
             onRefresh={() =>
               void handleRefreshSqlSheet(sqlInspectorState.tableId ?? undefined)
             }
+            onEditInSqlEditor={() => handleEditSavedSqlQuery(sqlInspectorState)}
             onUnlink={() =>
               handleUnlinkSqlQuery(sqlInspectorState.sheetId, sqlInspectorState.tableId)
             }
@@ -7225,7 +7345,13 @@ export default function App() {
             errorMessage={sqliteError}
             isDirty={sqliteDirty}
             workspaceLabel={backend === 'local' && localRoot ? localRoot.name : 'Browser Workspace'}
-            onClose={() => setSqliteOpen(false)}
+            editingLink={editingSqlTarget}
+            onCancelEditLink={() => setEditingSqlTarget(null)}
+            onSaveLinkedQuery={handleSaveLinkedSqlQuery}
+            onClose={() => {
+              setEditingSqlTarget(null);
+              setSqliteOpen(false);
+            }}
             onPickLocalDbFile={(file) => void handlePickLocalDbFile(file)}
             onOpenWorkspaceDb={(entry) => void openFile(entry.path)}
             onCreateNewDb={handleCreateSqliteDb}

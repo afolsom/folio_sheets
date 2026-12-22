@@ -7,6 +7,8 @@ import {
   FilePlus,
   Play,
   Plus,
+  RefreshCw,
+  Save,
   Table2,
   Trash2,
   Unplug,
@@ -25,9 +27,16 @@ import {
   escapeIdent,
   inferSheetNameFromSql,
 } from '../spreadsheet/sqliteClient';
-import type { WorkspaceEntry } from '../spreadsheet/types';
+import type { SheetSqlSource, WorkspaceEntry } from '../spreadsheet/types';
 
 type RightPaneMode = 'query' | 'create-table' | 'add-row';
+
+export interface EditingSqlLink {
+  sheetId: string;
+  tableId: string | null;
+  targetLabel: string;
+  source: SheetSqlSource;
+}
 
 interface SqliteExplorerModalProps {
   open: boolean;
@@ -53,6 +62,9 @@ interface SqliteExplorerModalProps {
     query: string,
     options?: { createAsTable: boolean; tableName: string },
   ) => void;
+  editingLink?: EditingSqlLink | null;
+  onCancelEditLink?: () => void;
+  onSaveLinkedQuery?: (query: string, alsoRefresh: boolean) => void;
 }
 
 interface BuilderColumn extends NewColumnDef {
@@ -130,10 +142,15 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   onDatabaseChanged,
   onDisconnect,
   onInsertResult,
+  editingLink = null,
+  onCancelEditLink,
+  onSaveLinkedQuery,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const newDbInputRef = useRef<HTMLInputElement>(null);
   const tableNameInputRef = useRef<HTMLInputElement>(null);
+  const editingLinkRef = useRef<EditingSqlLink | null>(editingLink);
+  editingLinkRef.current = editingLink;
 
   const [expandedTable, setExpandedTable] = useState<string | null>(null);
   const [rightMode, setRightMode] = useState<RightPaneMode>('query');
@@ -191,9 +208,21 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     setCreateAsTable(true);
     setQueryTableName('');
 
+    const activeEdit = editingLinkRef.current;
     if (session) {
       const initialTables = session.listTables();
-      if (initialTables.length > 0) {
+      if (activeEdit) {
+        setSql(activeEdit.source.query);
+        setRightMode('query');
+        if (initialTables.length > 0) {
+          setExpandedTable(initialTables[0].name);
+          const firstTable = initialTables.find((t) => t.type === 'table');
+          setRowTableName(firstTable ? firstTable.name : '');
+        } else {
+          setExpandedTable(null);
+          setRowTableName('');
+        }
+      } else if (initialTables.length > 0) {
         const first = initialTables[0];
         setSql(session.buildSelectPreview(first.name, 500));
         setExpandedTable(first.name);
@@ -209,13 +238,23 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
         setRightMode('create-table');
       }
     } else {
-      setSql('');
+      setSql(activeEdit ? activeEdit.source.query : '');
       setExpandedTable(null);
       setTabName('SQL Query');
       setRowTableName('');
       setRightMode('query');
     }
   }, [session]);
+
+  // Seed editor immediately when entering linked-query edit mode on an already-open session
+  useEffect(() => {
+    if (!open || !editingLink) return;
+    setRightMode('query');
+    setSql(editingLink.source.query);
+    setResult(null);
+    setQueryError(null);
+    setLastExecutedSql('');
+  }, [open, editingLink]);
 
   // Keep selectedRowTable valid if tables are dropped or added via SQL
   useEffect(() => {
@@ -956,6 +995,23 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                         </button>
                       </div>
                     </div>
+                    {editingLink && (
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#0D6E52]/25 bg-[#ECFDF5]/80 px-3 py-1.5 text-[11px] text-[#065F46]">
+                        <span className="font-medium truncate">
+                          Editing saved query for{' '}
+                          <span className="font-semibold">{editingLink.targetLabel}</span>
+                        </span>
+                        {onCancelEditLink && (
+                          <button
+                            type="button"
+                            onClick={onCancelEditLink}
+                            className="font-medium text-[#0D6E52] hover:underline shrink-0 cursor-pointer"
+                          >
+                            Switch to new query
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <textarea
                       id="sqlite-query-input"
                       value={sql}
@@ -1044,88 +1100,116 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                     )}
                   </div>
 
-                  {/* Insert Action Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200 bg-slate-50 px-3 py-2.5 shrink-0">
-                    <div className="flex flex-wrap items-center gap-2 min-w-0">
-                      <input
-                        value={tabName}
-                        onChange={(e) => setTabName(e.target.value)}
-                        placeholder="Tab name"
-                        className="h-8 w-36 rounded-lg border border-slate-300 bg-white px-2.5 text-base sm:text-xs font-medium text-slate-900 focus:border-[#0D6E52] focus:outline-none"
-                        aria-label="Destination tab name"
-                      />
-                      <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={createAsTable}
-                          onChange={(e) => setCreateAsTable(e.target.checked)}
-                          className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
-                        />
-                        <span>As table</span>
-                      </label>
-                      {createAsTable && (
-                        <input
-                          value={queryTableName}
-                          onChange={(e) => setQueryTableName(e.target.value)}
-                          placeholder={
-                            (tabName.trim() || 'QueryTable')
-                              .replace(/\s+/g, '_')
-                              .replace(/[^A-Za-z0-9_.]/g, '') || 'QueryTable'
-                          }
-                          className="h-8 w-36 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
-                          aria-label="Table name"
-                          title="Name for the created table (used in formulas like TableName[Field])"
-                        />
-                      )}
-                      <div className="flex items-center rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-medium">
+                  {/* Insert / Save Linked Query Action Bar */}
+                  {editingLink && onSaveLinkedQuery ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200 bg-slate-50 px-3 py-2.5 shrink-0">
+                      <span className="text-xs text-slate-600 truncate">
+                        Linked to <span className="font-semibold text-slate-800">{editingLink.targetLabel}</span>
+                      </span>
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setInsertMode('new-sheet')}
-                          className={`rounded-md px-2.5 py-1 transition-colors cursor-pointer ${
-                            insertMode === 'new-sheet'
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
+                          disabled={!sql.trim()}
+                          onClick={() => onSaveLinkedQuery(sql.trim(), false)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
                         >
-                          New tab
+                          <Save className="h-3.5 w-3.5" />
+                          <span>Save query</span>
                         </button>
                         <button
                           type="button"
-                          disabled={!hasActiveSheet}
-                          onClick={() => setInsertMode('replace-sheet')}
-                          className={`rounded-md px-2.5 py-1 transition-colors disabled:opacity-40 cursor-pointer ${
-                            insertMode === 'replace-sheet'
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
+                          disabled={!sql.trim()}
+                          onClick={() => onSaveLinkedQuery(sql.trim(), true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
                         >
-                          Replace active
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>Save &amp; refresh</span>
                         </button>
                       </div>
                     </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200 bg-slate-50 px-3 py-2.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <input
+                          value={tabName}
+                          onChange={(e) => setTabName(e.target.value)}
+                          placeholder="Tab name"
+                          className="h-8 w-36 rounded-lg border border-slate-300 bg-white px-2.5 text-base sm:text-xs font-medium text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                          aria-label="Destination tab name"
+                        />
+                        <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={createAsTable}
+                            onChange={(e) => setCreateAsTable(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
+                          />
+                          <span>As table</span>
+                        </label>
+                        {createAsTable && (
+                          <input
+                            value={queryTableName}
+                            onChange={(e) => setQueryTableName(e.target.value)}
+                            placeholder={
+                              (tabName.trim() || 'QueryTable')
+                                .replace(/\s+/g, '_')
+                                .replace(/[^A-Za-z0-9_.]/g, '') || 'QueryTable'
+                            }
+                            className="h-8 w-36 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                            aria-label="Table name"
+                            title="Name for the created table (used in formulas like TableName[Field])"
+                          />
+                        )}
+                        <div className="flex items-center rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-medium">
+                          <button
+                            type="button"
+                            onClick={() => setInsertMode('new-sheet')}
+                            className={`rounded-md px-2.5 py-1 transition-colors cursor-pointer ${
+                              insertMode === 'new-sheet'
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            New tab
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!hasActiveSheet}
+                            onClick={() => setInsertMode('replace-sheet')}
+                            className={`rounded-md px-2.5 py-1 transition-colors disabled:opacity-40 cursor-pointer ${
+                              insertMode === 'replace-sheet'
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Replace active
+                          </button>
+                        </div>
+                      </div>
 
-                    <button
-                      type="button"
-                      disabled={!result || result.columns.length === 0}
-                      onClick={() => {
-                        if (!result || result.columns.length === 0) return;
-                        onInsertResult(
-                          result,
-                          tabName.trim() || 'SQL Query',
-                          insertMode,
-                          lastExecutedSql || sql.trim(),
-                          {
-                            createAsTable,
-                            tableName: queryTableName.trim() || tabName.trim() || 'SQL_Query',
-                          },
-                        );
-                        onClose();
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
-                    >
-                      {createAsTable ? 'Insert as table' : 'Insert into spreadsheet'}
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        disabled={!result || result.columns.length === 0}
+                        onClick={() => {
+                          if (!result || result.columns.length === 0) return;
+                          onInsertResult(
+                            result,
+                            tabName.trim() || 'SQL Query',
+                            insertMode,
+                            lastExecutedSql || sql.trim(),
+                            {
+                              createAsTable,
+                              tableName: queryTableName.trim() || tabName.trim() || 'SQL_Query',
+                            },
+                          );
+                          onClose();
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
+                      >
+                        {createAsTable ? 'Insert as table' : 'Insert into spreadsheet'}
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
 

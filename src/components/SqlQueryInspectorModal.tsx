@@ -1,4 +1,4 @@
-import { Check, Copy, Database, RefreshCw, Unlink2, X } from 'lucide-react';
+import { Check, Copy, Database, Pencil, RefreshCw, Unlink2, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import type { SheetSqlSource } from '../spreadsheet/types';
 
@@ -9,6 +9,7 @@ export interface SqlQueryInspectorModalProps {
   refreshing: boolean;
   onClose: () => void;
   onRefresh: () => void;
+  onEditInSqlEditor: () => void;
   onUnlink: () => void;
 }
 
@@ -19,6 +20,7 @@ export const SqlQueryInspectorModal: React.FC<SqlQueryInspectorModalProps> = ({
   refreshing,
   onClose,
   onRefresh,
+  onEditInSqlEditor,
   onUnlink,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -159,13 +161,24 @@ export const SqlQueryInspectorModal: React.FC<SqlQueryInspectorModalProps> = ({
             <span>Unlink query</span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}
               className="h-8 rounded-md px-3 text-xs font-medium text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
             >
               Close
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onEditInSqlEditor();
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#0D6E52]/35 bg-[#ECFDF5] px-3 text-xs font-semibold text-[#065F46] hover:border-[#0D6E52]/60 hover:bg-[#D1FAE5] cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span>Edit in SQL editor</span>
             </button>
             <button
               type="button"
