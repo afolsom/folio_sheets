@@ -373,6 +373,7 @@ export default function App() {
     start: number;
     end: number;
     anchor: CellAddress;
+    focus?: CellAddress;
   } | null>(null);
   const pendingCaretSeqRef = useRef(0);
   const editValueRef = useRef(editValue);
@@ -3445,7 +3446,7 @@ export default function App() {
         Math.max(caretStart, formulaCaretRef.current.end ?? caretStart),
       );
 
-      // Extend active reference into a range while dragging or Shift+clicking
+      // Extend active reference into a range while dragging or Shift+clicking/Shift+arrowing
       if ((mode === 'drag' || mode === 'shift') && prevSpan) {
         const refText = formatRangeLabel({ start: prevSpan.anchor, end: addr });
         const next =
@@ -3457,6 +3458,7 @@ export default function App() {
           start: prevSpan.start,
           end: nextEnd,
           anchor: prevSpan.anchor,
+          focus: addr,
         };
         editValueRef.current = next;
         setEditValue(next);
@@ -3483,6 +3485,7 @@ export default function App() {
           start: prevSpan.start,
           end: nextEnd,
           anchor: addr,
+          focus: addr,
         };
         editValueRef.current = next;
         setEditValue(next);
@@ -3515,6 +3518,7 @@ export default function App() {
         start: replaceStart,
         end: nextEnd,
         anchor: addr,
+        focus: addr,
       };
       editValueRef.current = next;
       setEditValue(next);
@@ -3582,30 +3586,85 @@ export default function App() {
 
   const handleFormulaEditorKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>): boolean => {
-      if (!isFormulaHelperVisible) return false;
-      const items = helperAnalysis.autocomplete?.items ?? [];
-      if (items.length > 0) {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          setHelperActiveIndex((i) => (i + 1) % items.length);
-          return true;
+      if (isFormulaHelperVisible) {
+        const items = helperAnalysis.autocomplete?.items ?? [];
+        if (items.length > 0) {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setHelperActiveIndex((i) => (i + 1) % items.length);
+            return true;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setHelperActiveIndex((i) => (i - 1 + items.length) % items.length);
+            return true;
+          }
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            handleAcceptFormulaSuggestion(items[Math.min(helperActiveIndex, items.length - 1)]);
+            return true;
+          }
         }
-        if (e.key === 'ArrowUp') {
+        if (e.key === 'Escape') {
           e.preventDefault();
-          setHelperActiveIndex((i) => (i - 1 + items.length) % items.length);
-          return true;
-        }
-        if (e.key === 'Tab') {
-          e.preventDefault();
-          handleAcceptFormulaSuggestion(items[Math.min(helperActiveIndex, items.length - 1)]);
+          setFormulaHelperOpen(false);
           return true;
         }
       }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setFormulaHelperOpen(false);
-        return true;
+
+      // Arrow keys pick/move/extend cell references when editing a formula (Excel / Sheets style)
+      if (
+        editingCell &&
+        activeSheet &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight')
+      ) {
+        const currentValue = editValueRef.current;
+        if (currentValue.startsWith('=')) {
+          const inputEl = e.currentTarget;
+          const caretStart = Math.min(
+            currentValue.length,
+            Math.max(0, inputEl.selectionStart ?? formulaCaretRef.current.start ?? currentValue.length),
+          );
+          const caretEnd = Math.min(
+            currentValue.length,
+            Math.max(caretStart, inputEl.selectionEnd ?? formulaCaretRef.current.end ?? caretStart),
+          );
+          if (caretStart === caretEnd) {
+            const prevSpan = formulaPickedSpanRef.current;
+            const isActivePick =
+              prevSpan !== null &&
+              caretStart === prevSpan.end &&
+              prevSpan.end <= currentValue.length;
+            const before = currentValue.slice(0, caretStart);
+            const inString = ((before.match(/"/g) ?? []).length % 2) === 1;
+            const afterOperator =
+              !inString && /[=+\-*/^&(,;:<>]\s*$/.test(before);
+
+            if (isActivePick || afterOperator) {
+              const dRow = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+              const dCol = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+              const baseAddr = isActivePick
+                ? (prevSpan.focus ?? prevSpan.anchor)
+                : editingCell;
+              const nextAddr: CellAddress = {
+                row: Math.max(0, Math.min(activeSheet.rowCount - 1, baseAddr.row + dRow)),
+                col: Math.max(0, Math.min(activeSheet.colCount - 1, baseAddr.col + dCol)),
+              };
+              e.preventDefault();
+              formulaCaretRef.current = { start: caretStart, end: caretEnd };
+              applyFormulaReference(nextAddr, e.shiftKey && isActivePick ? 'shift' : 'down');
+              return true;
+            }
+          }
+        }
       }
+
       return false;
     },
     [
@@ -3613,6 +3672,9 @@ export default function App() {
       helperAnalysis.autocomplete,
       helperActiveIndex,
       handleAcceptFormulaSuggestion,
+      editingCell,
+      activeSheet,
+      applyFormulaReference,
     ],
   );
 
