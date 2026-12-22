@@ -69,6 +69,9 @@ const ShareModal = React.lazy(() =>
 const SqliteExplorerModal = React.lazy(() =>
   import('./components/SqliteExplorerModal').then((m) => ({ default: m.SqliteExplorerModal })),
 );
+const SqlNewColumnsModal = React.lazy(() =>
+  import('./components/SqlNewColumnsModal').then((m) => ({ default: m.SqlNewColumnsModal })),
+);
 const TableModal = React.lazy(() =>
   import('./components/TableModal').then((m) => ({ default: m.TableModal })),
 );
@@ -135,6 +138,7 @@ import {
   createTableId,
   extendTablesForBottomRange,
   fillCalculatedFieldsForRows,
+  findOverlappingTable,
   findTableAt,
   formatRangeA1,
   getTableColumnFields,
@@ -316,6 +320,18 @@ export default function App() {
   const [sqliteError, setSqliteError] = useState<string | null>(null);
   const [sqliteDirty, setSqliteDirty] = useState(false);
   const [sqlRefreshing, setSqlRefreshing] = useState(false);
+  const [pendingSqlNewColumns, setPendingSqlNewColumns] = useState<{
+    sheetId: string;
+    tableId: string;
+    tableName: string;
+    sourceFileName: string;
+    result: SqliteQueryResult;
+    nextSource: SheetSqlSource;
+    matchedCount: number;
+    preservedManualCount: number;
+    newColumns: Array<{ qIdx: number; name: string }>;
+    overlappingTableName: string | null;
+  } | null>(null);
   const sqliteSessionRef = useRef<SqliteSession | null>(null);
   sqliteSessionRef.current = sqliteSession;
 
@@ -2798,6 +2814,307 @@ export default function App() {
     showToast(nonEmptyCount > 1 ? 'Merged cells (kept first value)' : 'Merged cells');
   }, [activeSheet, selection, updateActiveSheet, showToast]);
 
+  const commitSqlTableRefresh = useCallback(
+    (
+      targetSheetId: string,
+      tableId: string,
+      result: SqliteQueryResult,
+      nextSource: SheetSqlSource,
+      selectedNewQIndices: number[],
+    ) => {
+      const targetSheet = docRef.current?.workbook.sheets.find((s) => s.id === targetSheetId);
+      const linkedTable = targetSheet?.tables?.find((t) => t.id === tableId);
+      if (!targetSheet || !linkedTable) return;
+
+      const oldRange = linkedTable.range;
+      const oldMinRow = oldRange.minRow;
+      const oldMinCol = oldRange.minCol;
+      const oldMaxCol = oldRange.maxCol;
+      const hasTotals = Boolean(linkedTable.showTotalsRow);
+      const oldDataMinRow = linkedTable.hasHeaders ? oldMinRow + 1 : oldMinRow;
+      const oldDataMaxRow = hasTotals
+        ? Math.max(oldDataMinRow - 1, oldRange.maxRow - 1)
+        : oldRange.maxRow;
+
+      // Match query columns to existing table columns by field name (case-insensitive)
+      const existingFields = getTableColumnFields(linkedTable, targetSheet);
+      const existingByKey = new Map<string, (typeof existingFields)[number]>();
+      for (const f of existingFields) {
+        if (!existingByKey.has(f.key)) existingByKey.set(f.key, f);
+      }
+
+      const matchedColSet = new Set<number>();
+      const matchedPairs: Array<{ qIdx: number; col: number; name: string }> = [];
+      const unmatchedQueryCols: Array<{ qIdx: number; name: string }> = [];
+
+      result.columns.forEach((colName, qIdx) => {
+        if (!linkedTable.hasHeaders) {
+          const existing = existingFields[qIdx];
+          if (existing && !matchedColSet.has(existing.col)) {
+            matchedColSet.add(existing.col);
+            matchedPairs.push({ qIdx, col: existing.col, name: colName });
+          } else {
+            unmatchedQueryCols.push({ qIdx, name: colName });
+          }
+          return;
+        }
+        const cleanName = colName?.trim() || `Column ${qIdx + 1}`;
+        const key = cleanName.toLowerCase();
+        const existing = existingByKey.get(key);
+        if (existing && !matchedColSet.has(existing.col)) {
+          matchedColSet.add(existing.col);
+          matchedPairs.push({ qIdx, col: existing.col, name: colName });
+        } else {
+          unmatchedQueryCols.push({ qIdx, name: colName });
+        }
+      });
+
+      const selectedSet = new Set(selectedNewQIndices);
+      const colsToAdd = unmatchedQueryCols.filter((c) => selectedSet.has(c.qIdx));
+
+      const dataRowCount = result.rows.length;
+      // Keep at least 1 data row slot inside the table so structure stays valid even for empty results
+      const newDataMaxRow = oldMinRow + Math.max(1, dataRowCount);
+      const newMaxRow = hasTotals ? newDataMaxRow + 1 : newDataMaxRow;
+      const newMaxCol = oldMaxCol + colsToAdd.length;
+      const newRange: NormalizedRange = {
+        minRow: oldMinRow,
+        maxRow: newMaxRow,
+        minCol: oldMinCol,
+        maxCol: newMaxCol,
+      };
+
+      if (colsToAdd.length > 0) {
+        const overlap = findOverlappingTable(targetSheet.tables, newRange, linkedTable.id);
+        if (overlap) {
+          showToast(
+            `Cannot expand "${linkedTable.name}" rightwards — would overlap "${overlap.name}".`,
+            'err',
+          );
+          return;
+        }
+      }
+
+      const updatedTableSource: SheetSqlSource = {
+        ...nextSource,
+        tableId: linkedTable.id,
+        tableName: linkedTable.name,
+      };
+
+      const manualColCount = existingFields.filter((f) => !matchedColSet.has(f.col)).length;
+      let refreshedColCount = 0;
+
+      // Track columns whose widths should be auto-fitted
+      const colsToAutoSize: Array<{ col: number; header: string; qIdx: number }> = [];
+
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== targetSheetId) return s;
+          const cells = { ...s.cells };
+
+          // Snapshot & clear old totals row so it never mixes with data rows when resizing
+          const oldTotalsCellsByCol = new Map<number, CellData>();
+          if (hasTotals) {
+            for (let c = oldMinCol; c <= oldMaxCol; c++) {
+              const tKey = cellKey(oldRange.maxRow, c);
+              if (cells[tKey]) {
+                oldTotalsCellsByCol.set(c, cells[tKey]);
+                delete cells[tKey];
+              }
+            }
+          }
+
+          // 1) Refresh only matched non-calculated columns (keep manual columns untouched)
+          for (const pair of matchedPairs) {
+            if (isTableColumnCalculated(linkedTable, pair.col)) continue;
+            refreshedColCount += 1;
+
+            // Preserve header style & existing header casing
+            const headerKey = cellKey(oldMinRow, pair.col);
+            const prevHeader = cells[headerKey];
+            cells[headerKey] = prevHeader
+              ? { ...prevHeader, raw: prevHeader.raw || pair.name }
+              : { raw: pair.name };
+
+            // Capture existing per-row styles before clearing old data cells
+            const rowStyles = new Map<number, CellStyle>();
+            const clearEndRow = Math.max(oldDataMaxRow, newDataMaxRow);
+            for (let r = oldDataMinRow; r <= clearEndRow; r++) {
+              const k = cellKey(r, pair.col);
+              const existingCell = cells[k];
+              if (existingCell?.style) rowStyles.set(r, existingCell.style);
+              if (r <= oldDataMaxRow) delete cells[k];
+            }
+
+            // Write fresh query values for this matched column
+            result.rows.forEach((rowVals, rOffset) => {
+              const targetR = oldMinRow + 1 + rOffset;
+              const val = rowVals[pair.qIdx];
+              const prevStyle = rowStyles.get(targetR);
+              if (val !== '') {
+                cells[cellKey(targetR, pair.col)] = prevStyle
+                  ? { raw: val, style: prevStyle }
+                  : { raw: val };
+              } else if (prevStyle) {
+                cells[cellKey(targetR, pair.col)] = { raw: '', style: prevStyle };
+              }
+            });
+
+            colsToAutoSize.push({ col: pair.col, header: pair.name, qIdx: pair.qIdx });
+          }
+
+          // 2) Append user-approved new query columns to the right of the table
+          colsToAdd.forEach((colDef, addIdx) => {
+            const cIdx = oldMaxCol + 1 + addIdx;
+            cells[cellKey(oldMinRow, cIdx)] = { raw: colDef.name };
+            result.rows.forEach((rowVals, rOffset) => {
+              const val = rowVals[colDef.qIdx];
+              if (val !== '') {
+                cells[cellKey(oldMinRow + 1 + rOffset, cIdx)] = { raw: val };
+              }
+            });
+            colsToAutoSize.push({ col: cIdx, header: colDef.name, qIdx: colDef.qIdx });
+          });
+
+          // 3) Clear stale derived cells in calculated columns if the table shrank vertically
+          if (newDataMaxRow < oldDataMaxRow) {
+            for (let c = oldMinCol; c <= oldMaxCol; c++) {
+              if (!isTableColumnCalculated(linkedTable, c)) continue;
+              for (let r = newDataMaxRow + 1; r <= oldDataMaxRow; r++) {
+                delete cells[cellKey(r, c)];
+              }
+            }
+          }
+
+          // Ensure sheet dimensions comfortably fit refreshed rows & added columns
+          const nextRowCount = Math.max(s.rowCount, newMaxRow + 10);
+          const nextColCount = Math.max(s.colCount, newMaxCol + 5);
+
+          // Auto-size refreshed and newly added columns (preserving wider custom widths)
+          const nextColWidths = { ...s.colWidths };
+          for (const item of colsToAutoSize) {
+            let maxLen = item.header.length;
+            const sampleLimit = Math.min(result.rows.length, 40);
+            for (let r = 0; r < sampleLimit; r++) {
+              maxLen = Math.max(maxLen, (result.rows[r][item.qIdx] || '').length);
+            }
+            const ideal = Math.min(260, Math.max(100, Math.round(maxLen * 8 + 24)));
+            nextColWidths[item.col] = Math.max(nextColWidths[item.col] ?? 0, ideal);
+          }
+
+          const updatedTable: SheetTable = {
+            ...linkedTable,
+            range: newRange,
+            hasHeaders: true,
+            sqlSource: updatedTableSource,
+          };
+
+          // 4) Carry calculated-field formulas down onto any new/empty data rows
+          if (dataRowCount > 0) {
+            fillCalculatedFieldsForRows(
+              updatedTable,
+              oldMinRow + 1,
+              newDataMaxRow,
+              cells,
+              shiftFormula,
+              false,
+            );
+          }
+
+          // 5) Restore or rebuild Totals row at the updated bottom edge
+          if (hasTotals) {
+            const tempSheet: SheetData = {
+              ...s,
+              cells,
+              rowCount: nextRowCount,
+              colCount: nextColCount,
+            };
+            const fields = getTableColumnFields(updatedTable, tempSheet);
+            fields.forEach((field, offset) => {
+              const isManualOrCalc =
+                !matchedColSet.has(field.col) ||
+                isTableColumnCalculated(updatedTable, field.col);
+              const prevTotal = isManualOrCalc ? oldTotalsCellsByCol.get(field.col) : undefined;
+              if (prevTotal) {
+                cells[cellKey(newMaxRow, field.col)] = prevTotal;
+              } else {
+                const formula = buildDefaultTotalFormula(
+                  updatedTable,
+                  tempSheet,
+                  field.col,
+                  offset,
+                  field.name,
+                  {},
+                );
+                if (formula) cells[cellKey(newMaxRow, field.col)] = { raw: formula };
+              }
+            });
+          }
+
+          // Keep autoFilter aligned if it matched the old table range
+          let nextAutoFilter = s.autoFilter;
+          if (nextAutoFilter) {
+            const afR = nextAutoFilter.range;
+            const matchesOldTable =
+              afR.minRow === oldRange.minRow &&
+              afR.minCol === oldRange.minCol &&
+              afR.maxCol === oldRange.maxCol;
+            if (matchesOldTable) {
+              const keptCols: Record<number, string[]> = {};
+              for (const [cStr, vals] of Object.entries(nextAutoFilter.columns)) {
+                const colNum = Number(cStr);
+                if (colNum >= oldMinCol && colNum <= newMaxCol) {
+                  keptCols[colNum] = vals;
+                }
+              }
+              nextAutoFilter = {
+                range: {
+                  minRow: oldMinRow,
+                  maxRow: hasTotals ? Math.max(oldMinRow, newMaxRow - 1) : newMaxRow,
+                  minCol: oldMinCol,
+                  maxCol: newMaxCol,
+                },
+                columns: keptCols,
+              };
+            }
+          }
+
+          const syncSheetSqlSource =
+            !s.sqlSource ||
+            s.sqlSource.tableId === linkedTable.id ||
+            (s.sqlSource.query === nextSource.query && s.sqlSource.fileName === nextSource.fileName);
+
+          return {
+            ...s,
+            rowCount: nextRowCount,
+            colCount: nextColCount,
+            cells,
+            colWidths: nextColWidths,
+            autoFilter: nextAutoFilter,
+            sqlSource: syncSheetSqlSource ? updatedTableSource : s.sqlSource,
+            tables: (s.tables ?? []).map((t) =>
+              t.id === linkedTable.id ? updatedTable : t,
+            ),
+          };
+        }),
+      }));
+
+      if (colsToAdd.length > 0 || manualColCount > 0) {
+        const parts: string[] = [];
+        parts.push(`${refreshedColCount} updated`);
+        if (colsToAdd.length > 0) parts.push(`${colsToAdd.length} added`);
+        if (manualColCount > 0) parts.push(`${manualColCount} manual kept`);
+        showToast(`Refreshed "${linkedTable.name}" (${parts.join(', ')})`);
+      } else {
+        showToast(
+          `Refreshed table "${linkedTable.name}" (${result.rowCount.toLocaleString()} rows × ${refreshedColCount} cols)`,
+        );
+      }
+    },
+    [updateWorkbook, showToast],
+  );
+
   const applySqlRefreshFromSession = useCallback(
     (session: SqliteSession, targetSheetId: string, source: SheetSqlSource) => {
       const result = session.runQuery(source.query);
@@ -2821,152 +3138,70 @@ export default function App() {
           (!source.tableId && source.tableName && t.name.toLowerCase() === source.tableName.toLowerCase()),
       );
 
+      if (targetSheet && linkedTable && linkedTable.hasHeaders) {
+        const existingFields = getTableColumnFields(linkedTable, targetSheet);
+        const existingByKey = new Map<string, (typeof existingFields)[number]>();
+        for (const f of existingFields) {
+          if (!existingByKey.has(f.key)) existingByKey.set(f.key, f);
+        }
+
+        const matchedColSet = new Set<number>();
+        const newColumns: Array<{ qIdx: number; name: string }> = [];
+        let matchedCount = 0;
+
+        result.columns.forEach((colName, qIdx) => {
+          const cleanName = colName?.trim() || `Column ${qIdx + 1}`;
+          const existing = existingByKey.get(cleanName.toLowerCase());
+          if (existing && !matchedColSet.has(existing.col)) {
+            matchedColSet.add(existing.col);
+            if (!isTableColumnCalculated(linkedTable, existing.col)) {
+              matchedCount += 1;
+            }
+          } else {
+            newColumns.push({ qIdx, name: colName });
+          }
+        });
+
+        const preservedManualCount = existingFields.filter((f) => !matchedColSet.has(f.col)).length;
+
+        if (newColumns.length > 0) {
+          const hasTotals = Boolean(linkedTable.showTotalsRow);
+          const candidateDataMaxRow = linkedTable.range.minRow + Math.max(1, result.rows.length);
+          const candidateMaxRow = hasTotals ? candidateDataMaxRow + 1 : candidateDataMaxRow;
+          const candidateRange: NormalizedRange = {
+            minRow: linkedTable.range.minRow,
+            maxRow: candidateMaxRow,
+            minCol: linkedTable.range.minCol,
+            maxCol: linkedTable.range.maxCol + newColumns.length,
+          };
+          const overlap = findOverlappingTable(
+            targetSheet.tables,
+            candidateRange,
+            linkedTable.id,
+          );
+
+          setPendingSqlNewColumns({
+            sheetId: targetSheetId,
+            tableId: linkedTable.id,
+            tableName: linkedTable.name,
+            sourceFileName: source.fileName,
+            result,
+            nextSource,
+            matchedCount,
+            preservedManualCount,
+            newColumns,
+            overlappingTableName: overlap?.name ?? null,
+          });
+          return;
+        }
+
+        commitSqlTableRefresh(targetSheetId, linkedTable.id, result, nextSource, []);
+        return;
+      }
+
       if (targetSheet && linkedTable) {
-        const oldRange = linkedTable.range;
-        const newMinRow = oldRange.minRow;
-        const newMinCol = oldRange.minCol;
-        const newMaxCol = newMinCol + result.columns.length - 1;
-        const hasTotals = Boolean(linkedTable.showTotalsRow);
-        const dataRowCount = result.rows.length;
-        // Keep at least 1 data row slot inside the table so structure stays valid even for empty results
-        const newDataMaxRow = newMinRow + Math.max(1, dataRowCount);
-        const newMaxRow = hasTotals ? newDataMaxRow + 1 : newDataMaxRow;
-        const newRange: NormalizedRange = {
-          minRow: newMinRow,
-          maxRow: newMaxRow,
-          minCol: newMinCol,
-          maxCol: newMaxCol,
-        };
-        const updatedTableSource: SheetSqlSource = {
-          ...nextSource,
-          tableId: linkedTable.id,
-          tableName: linkedTable.name,
-        };
-
-        updateWorkbook((wb) => ({
-          ...wb,
-          sheets: wb.sheets.map((s) => {
-            if (s.id !== targetSheetId) return s;
-            const cells = { ...s.cells };
-            // Clear stale cells from the previous table footprint (headers, data, and old totals row)
-            for (let r = oldRange.minRow; r <= oldRange.maxRow; r++) {
-              for (let c = oldRange.minCol; c <= oldRange.maxCol; c++) {
-                delete cells[cellKey(r, c)];
-              }
-            }
-
-            // Write fresh header row (no hardcoded bg/color so table theme applies seamlessly)
-            result.columns.forEach((col, offset) => {
-              cells[cellKey(newMinRow, newMinCol + offset)] = { raw: col };
-            });
-
-            // Write fresh data rows
-            result.rows.forEach((rowVals, rOffset) => {
-              const targetR = newMinRow + 1 + rOffset;
-              rowVals.forEach((val, cOffset) => {
-                if (val !== '') {
-                  cells[cellKey(targetR, newMinCol + cOffset)] = { raw: val };
-                }
-              });
-            });
-
-            // Ensure sheet dimensions comfortably fit new rows & columns
-            const nextRowCount = Math.max(s.rowCount, newMaxRow + 10);
-            const nextColCount = Math.max(s.colCount, newMaxCol + 5);
-
-            // Auto-size columns for the refreshed table (preserving wider custom widths)
-            const nextColWidths = { ...s.colWidths };
-            result.columns.forEach((col, offset) => {
-              const cIdx = newMinCol + offset;
-              let maxLen = col.length;
-              const sampleLimit = Math.min(result.rows.length, 40);
-              for (let r = 0; r < sampleLimit; r++) {
-                maxLen = Math.max(maxLen, (result.rows[r][offset] || '').length);
-              }
-              const ideal = Math.min(260, Math.max(100, Math.round(maxLen * 8 + 24)));
-              nextColWidths[cIdx] = Math.max(nextColWidths[cIdx] ?? 0, ideal);
-            });
-
-            const updatedTable: SheetTable = {
-              ...linkedTable,
-              range: newRange,
-              hasHeaders: true,
-              sqlSource: updatedTableSource,
-            };
-
-            // Refresh default totals formulas when the table has a Totals row enabled
-            if (hasTotals) {
-              const tempSheet: SheetData = {
-                ...s,
-                cells,
-                rowCount: nextRowCount,
-                colCount: nextColCount,
-              };
-              const fields = getTableColumnFields(updatedTable, tempSheet);
-              fields.forEach((field, offset) => {
-                const formula = buildDefaultTotalFormula(
-                  updatedTable,
-                  tempSheet,
-                  field.col,
-                  offset,
-                  field.name,
-                  {},
-                );
-                if (formula) cells[cellKey(newMaxRow, field.col)] = { raw: formula };
-              });
-            }
-
-            // Keep autoFilter aligned if it matched the old table range
-            let nextAutoFilter = s.autoFilter;
-            if (nextAutoFilter) {
-              const afR = nextAutoFilter.range;
-              const matchesOldTable =
-                afR.minRow === oldRange.minRow &&
-                afR.minCol === oldRange.minCol &&
-                afR.maxCol === oldRange.maxCol;
-              if (matchesOldTable) {
-                const keptCols: Record<number, string[]> = {};
-                for (const [cStr, vals] of Object.entries(nextAutoFilter.columns)) {
-                  const colNum = Number(cStr);
-                  if (colNum >= newMinCol && colNum <= newMaxCol) {
-                    keptCols[colNum] = vals;
-                  }
-                }
-                nextAutoFilter = {
-                  range: {
-                    minRow: newMinRow,
-                    maxRow: hasTotals ? Math.max(newMinRow, newMaxRow - 1) : newMaxRow,
-                    minCol: newMinCol,
-                    maxCol: newMaxCol,
-                  },
-                  columns: keptCols,
-                };
-              }
-            }
-
-            const syncSheetSqlSource =
-              !s.sqlSource ||
-              s.sqlSource.tableId === linkedTable.id ||
-              (s.sqlSource.query === source.query && s.sqlSource.fileName === source.fileName);
-
-            return {
-              ...s,
-              rowCount: nextRowCount,
-              colCount: nextColCount,
-              cells,
-              colWidths: nextColWidths,
-              autoFilter: nextAutoFilter,
-              sqlSource: syncSheetSqlSource ? updatedTableSource : s.sqlSource,
-              tables: (s.tables ?? []).map((t) =>
-                t.id === linkedTable.id ? updatedTable : t,
-              ),
-            };
-          }),
-        }));
-
-        showToast(
-          `Refreshed table "${linkedTable.name}" (${result.rowCount.toLocaleString()} rows × ${result.columns.length} cols)`,
-        );
+        // Fallback for headerless table: keep manual tail columns intact and refresh by position
+        commitSqlTableRefresh(targetSheetId, linkedTable.id, result, nextSource, []);
         return;
       }
 
@@ -2981,7 +3216,7 @@ export default function App() {
       setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
       showToast(`Refreshed ${result.rowCount.toLocaleString()} rows from ${source.fileName}`);
     },
-    [updateWorkbook, showToast],
+    [updateWorkbook, showToast, commitSqlTableRefresh],
   );
 
   const handleRefreshSqlSheet = useCallback(async (explicitTableId?: string) => {
@@ -6622,6 +6857,40 @@ export default function App() {
               });
             }}
             onSelectSqliteEditor={() => setSqliteOpen(true)}
+          />
+        )}
+        {pendingSqlNewColumns && (
+          <SqlNewColumnsModal
+            open={Boolean(pendingSqlNewColumns)}
+            tableName={pendingSqlNewColumns.tableName}
+            sourceFileName={pendingSqlNewColumns.sourceFileName}
+            matchedCount={pendingSqlNewColumns.matchedCount}
+            preservedManualCount={pendingSqlNewColumns.preservedManualCount}
+            newColumns={pendingSqlNewColumns.newColumns}
+            overlappingTableName={pendingSqlNewColumns.overlappingTableName}
+            onCancel={() => setPendingSqlNewColumns(null)}
+            onSkipAndRefresh={() => {
+              const pending = pendingSqlNewColumns;
+              setPendingSqlNewColumns(null);
+              commitSqlTableRefresh(
+                pending.sheetId,
+                pending.tableId,
+                pending.result,
+                pending.nextSource,
+                [],
+              );
+            }}
+            onAddAndRefresh={(selectedQIndices) => {
+              const pending = pendingSqlNewColumns;
+              setPendingSqlNewColumns(null);
+              commitSqlTableRefresh(
+                pending.sheetId,
+                pending.tableId,
+                pending.result,
+                pending.nextSource,
+                selectedQIndices,
+              );
+            }}
           />
         )}
         {sqliteOpen && (
