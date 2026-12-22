@@ -18,6 +18,7 @@ import {
 import {
   findTableByName,
   getTableTheme,
+  isTableColumnCalculated,
   resolveStructuredReference,
 } from '../spreadsheet/tableUtils';
 import {
@@ -1479,6 +1480,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const isTableHeaderCell = Boolean(
                     cellTable && cellTable.hasHeaders && r === cellTable.range.minRow,
                   );
+                  const isTableCalcHeaderCell = Boolean(
+                    isTableHeaderCell && cellTable && isTableColumnCalculated(cellTable, c),
+                  );
                   const isTableTotalsCell = Boolean(
                     cellTable && cellTable.showTotalsRow && r === cellTable.range.maxRow,
                   );
@@ -1510,7 +1514,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
 
                   const tableDefaultBg = cellTable && tableTheme
                     ? isTableHeaderCell
-                      ? tableTheme.headerBg
+                      ? isTableCalcHeaderCell
+                        ? tableTheme.headerBorder
+                        : tableTheme.headerBg
                       : isTableTotalsCell
                         ? tableTheme.totalsBg
                         : isTableStripedRow
@@ -1531,12 +1537,21 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         ? style?.bg
                           ? style.bg
                           : isTableHeaderCell && tableTheme
-                            ? tableTheme.headerBg
+                            ? isTableCalcHeaderCell
+                              ? tableTheme.headerBorder
+                              : tableTheme.headerBg
                             : '#ECFDF5'
                         : effectiveBg || '#FFFFFF';
 
                   const tdStyle: React.CSSProperties = {
                     backgroundColor: resolvedBg,
+                    backgroundImage:
+                      isTableCalcHeaderCell && !style?.bg
+                        ? 'repeating-linear-gradient(-45deg, transparent, transparent 5px, rgba(255,255,255,0.09) 5px, rgba(255,255,255,0.09) 7px)'
+                        : undefined,
+                    boxShadow: isTableCalcHeaderCell
+                      ? 'inset 0 -2px 0 rgba(255,255,255,0.55)'
+                      : undefined,
                     color: isErr
                       ? isTableHeaderCell
                         ? '#FECACA'
@@ -1650,7 +1665,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     ? `#SPILL! — ${spillErrMsg}`
                     : isSpillChild
                       ? `Spilled from ${spilledFrom[k]}`
-                      : temporalHint;
+                      : isTableCalcHeaderCell
+                        ? `${display || colIndexToLetter(c)} — Calculated field (formula carries down automatically)`
+                        : temporalHint;
 
                   return (
                     <td
@@ -1766,19 +1783,52 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         )
                       ) : (
                         <>
-                          <span
-                            className={`block w-full overflow-hidden text-ellipsis min-h-[1em] ${
-                              isFilterHeaderCell
-                                ? showTableAddColBtn && isLastSheetCol
-                                  ? 'pr-12'
-                                  : 'pr-6'
-                                : showTableAddColBtn && isLastSheetCol
-                                  ? 'pr-7'
-                                  : ''
-                            }`}
-                          >
-                            {display}
-                          </span>
+                          {isTableCalcHeaderCell ? (
+                            <span
+                              className={`flex w-full min-w-0 items-center gap-1 overflow-hidden min-h-[1em] ${
+                                align === 'right'
+                                  ? 'justify-end'
+                                  : align === 'center'
+                                    ? 'justify-center'
+                                    : 'justify-start'
+                              } ${
+                                isFilterHeaderCell
+                                  ? showTableAddColBtn && isLastSheetCol
+                                    ? 'pr-12'
+                                    : 'pr-6'
+                                  : showTableAddColBtn && isLastSheetCol
+                                    ? 'pr-7'
+                                    : ''
+                              }`}
+                            >
+                              <span
+                                className={`inline-flex shrink-0 items-center justify-center rounded-[3px] px-[3px] py-[1px] font-mono text-[9.5px] font-bold italic leading-none tracking-tight ${
+                                  style?.bg
+                                    ? 'border border-current/30 opacity-85'
+                                    : 'bg-white/18 text-white ring-1 ring-inset ring-white/30'
+                                }`}
+                                aria-hidden="true"
+                              >
+                                fx
+                              </span>
+                              <span className="min-w-0 truncate">{display}</span>
+                              <span className="sr-only"> (calculated field)</span>
+                            </span>
+                          ) : (
+                            <span
+                              className={`block w-full overflow-hidden text-ellipsis min-h-[1em] ${
+                                isFilterHeaderCell
+                                  ? showTableAddColBtn && isLastSheetCol
+                                    ? 'pr-12'
+                                    : 'pr-6'
+                                  : showTableAddColBtn && isLastSheetCol
+                                    ? 'pr-7'
+                                    : ''
+                              }`}
+                            >
+                              {display}
+                            </span>
+                          )}
                           {showTableAddColBtn && cellTable && onQuickAddTableColumn && (
                             <button
                               type="button"
