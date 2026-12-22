@@ -3,6 +3,7 @@ import type {
   NormalizedRange,
   SheetData,
   SheetTable,
+  TableCalculatedField,
   TableStyleId,
   WorkbookData,
 } from './types';
@@ -842,6 +843,113 @@ export function shiftTablesOnDeleteRow(
   return next.length > 0 ? next : undefined;
 }
 
+export function isTableColumnCalculated(table: SheetTable, col: number): boolean {
+  if (!table.calculatedFields) return false;
+  const offset = col - table.range.minCol;
+  if (offset < 0 || col > table.range.maxCol) return false;
+  return Object.prototype.hasOwnProperty.call(table.calculatedFields, offset);
+}
+
+/**
+ * Finds the active formula template for a table column:
+ * 1) Explicit formula stored on `table.calculatedFields[colOffset]`
+ * 2) Otherwise, the bottom-most data-row cell starting with '=' in that column
+ */
+export function findCalculatedFieldTemplate(
+  table: SheetTable,
+  col: number,
+  sheetCells: Record<string, { raw: string }>,
+): TableCalculatedField | null {
+  const offset = col - table.range.minCol;
+  const stored = table.calculatedFields?.[offset];
+  const storedFormula = stored?.formula?.trim();
+  if (storedFormula && storedFormula.startsWith('=')) {
+    return {
+      formula: storedFormula,
+      baseRow: stored?.baseRow ?? getTableDataBounds(table).minRow,
+    };
+  }
+
+  const bounds = getTableDataBounds(table);
+  if (!bounds.hasDataRows) return null;
+  for (let r = bounds.maxRow; r >= bounds.minRow; r--) {
+    const raw = sheetCells[makeKey(r, col)]?.raw?.trim();
+    if (raw && raw.startsWith('=')) {
+      return { formula: raw, baseRow: r };
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves the formula to write into `(targetRow, col)` for a calculated field,
+ * shifting relative references from the template's base row.
+ */
+export function resolveCalculatedFieldFormula(
+  table: SheetTable,
+  col: number,
+  targetRow: number,
+  sheetCells: Record<string, { raw: string }>,
+  shiftFn: (formula: string, dRow: number, dCol: number) => string,
+): string | null {
+  const template = findCalculatedFieldTemplate(table, col, sheetCells);
+  if (!template?.formula) return null;
+  const baseRow = template.baseRow ?? targetRow;
+  const dRow = targetRow - baseRow;
+  return dRow === 0 ? template.formula : shiftFn(template.formula, dRow, 0);
+}
+
+/**
+ * Carries down calculated field formulas into every row in `[fromRow, toRow]`.
+ * Leaves non-empty cells untouched unless `overwrite` is true.
+ */
+export function fillCalculatedFieldsForRows<T extends { raw: string }>(
+  table: SheetTable,
+  fromRow: number,
+  toRow: number,
+  cells: Record<string, T>,
+  shiftFn: (formula: string, dRow: number, dCol: number) => string,
+  overwrite = false,
+): boolean {
+  if (!table.calculatedFields || toRow < fromRow) return false;
+  let wrote = false;
+  for (const offsetStr of Object.keys(table.calculatedFields)) {
+    const offset = Number(offsetStr);
+    if (!Number.isInteger(offset) || offset < 0) continue;
+    const col = table.range.minCol + offset;
+    if (col > table.range.maxCol) continue;
+    const template = findCalculatedFieldTemplate(table, col, cells);
+    if (!template?.formula) continue;
+    const baseRow = template.baseRow ?? fromRow;
+
+    for (let r = fromRow; r <= toRow; r++) {
+      const k = makeKey(r, col);
+      const existing = cells[k];
+      const existingRaw = existing?.raw?.trim() ?? '';
+      if (!overwrite && existingRaw !== '') continue;
+      const dRow = r - baseRow;
+      const shifted = dRow === 0 ? template.formula : shiftFn(template.formula, dRow, 0);
+      cells[k] = (existing ? { ...existing, raw: shifted } : { raw: shifted }) as T;
+      wrote = true;
+    }
+  }
+  return wrote;
+}
+
+export function cleanCalculatedFieldsMap(
+  map: Record<number, TableCalculatedField> | undefined,
+): Record<number, TableCalculatedField> | undefined {
+  if (!map) return undefined;
+  const entries = Object.entries(map).filter(([k]) => Number.isInteger(Number(k)) && Number(k) >= 0);
+  if (entries.length === 0) return undefined;
+  const out: Record<number, TableCalculatedField> = {};
+  for (const [k, v] of entries) {
+    const trimmed = v.formula?.trim();
+    out[Number(k)] = trimmed ? { formula: trimmed, baseRow: v.baseRow } : {};
+  }
+  return out;
+}
+
 export function shiftTablesOnInsertCol(
   tables: SheetTable[] | undefined,
   insertAt: number,
@@ -849,6 +957,16 @@ export function shiftTablesOnInsertCol(
   if (!tables || tables.length === 0) return undefined;
   return tables.map((t) => {
     const { minRow, maxRow, minCol, maxCol } = t.range;
+    let nextCalculated = t.calculatedFields;
+    if (t.calculatedFields && insertAt > minCol && insertAt <= maxCol) {
+      const shiftedOffset = insertAt - minCol;
+      const nextMap: Record<number, TableCalculatedField> = {};
+      for (const [k, v] of Object.entries(t.calculatedFields)) {
+        const off = Number(k);
+        nextMap[off >= shiftedOffset ? off + 1 : off] = v;
+      }
+      nextCalculated = nextMap;
+    }
     return {
       ...t,
       range: {
@@ -857,6 +975,7 @@ export function shiftTablesOnInsertCol(
         minCol: insertAt <= minCol ? minCol + 1 : minCol,
         maxCol: insertAt <= maxCol ? maxCol + 1 : maxCol,
       },
+      ...(nextCalculated !== undefined ? { calculatedFields: nextCalculated } : {}),
     };
   });
 }
@@ -872,12 +991,121 @@ export function shiftTablesOnDeleteCol(
     const nextMin = delAt < minCol ? minCol - 1 : minCol;
     const nextMax = delAt <= maxCol ? maxCol - 1 : maxCol;
     if (nextMax < nextMin) continue;
+    let nextCalculated = t.calculatedFields;
+    if (t.calculatedFields && delAt >= minCol && delAt <= maxCol) {
+      const delOffset = delAt - minCol;
+      const nextMap: Record<number, TableCalculatedField> = {};
+      for (const [k, v] of Object.entries(t.calculatedFields)) {
+        const off = Number(k);
+        if (off === delOffset) continue;
+        nextMap[off > delOffset ? off - 1 : off] = v;
+      }
+      nextCalculated = cleanCalculatedFieldsMap(nextMap);
+    }
+    const { calculatedFields: _prevCalc, ...rest } = t;
     next.push({
-      ...t,
+      ...rest,
       range: { minRow, maxRow, minCol: nextMin, maxCol: nextMax },
+      ...(nextCalculated ? { calculatedFields: nextCalculated } : {}),
     });
   }
   return next.length > 0 ? next : undefined;
+}
+
+/**
+ * Auto-extends any structured table (without a totals row) when non-empty data is written
+ * directly below its bottom edge (or across its bottom boundary) without colliding with another table.
+ */
+export function extendTablesForBottomRange<
+  TFilter extends { range: NormalizedRange; columns: Record<number, string[]> },
+>(
+  tables: SheetTable[] | undefined,
+  autoFilter: TFilter | undefined,
+  writtenRange: NormalizedRange,
+  sheetCells: Record<string, { raw: string }>,
+): {
+  tables: SheetTable[] | undefined;
+  autoFilter: TFilter | undefined;
+  extendedTableNames: string[];
+  extendedTables: Array<{ table: SheetTable; prevMaxRow: number; nextMaxRow: number }>;
+} {
+  if (!tables || tables.length === 0) {
+    return { tables, autoFilter, extendedTableNames: [], extendedTables: [] };
+  }
+
+  let nextAutoFilter = autoFilter;
+  let changed = false;
+  const extendedTableNames: string[] = [];
+  const extendedTables: Array<{ table: SheetTable; prevMaxRow: number; nextMaxRow: number }> = [];
+
+  const nextTables = tables.map((t) => {
+    if (t.showTotalsRow) return t;
+    // Written range must touch or cross the row immediately beneath this table
+    if (writtenRange.minRow > t.range.maxRow + 1 || writtenRange.maxRow <= t.range.maxRow) {
+      return t;
+    }
+    const overlapsCols =
+      writtenRange.minCol <= t.range.maxCol && writtenRange.maxCol >= t.range.minCol;
+    if (!overlapsCols) return t;
+
+    // Find the lowest row beneath the table within its columns that actually contains data
+    const checkMinR = Math.max(t.range.maxRow + 1, writtenRange.minRow);
+    const checkMinC = Math.max(t.range.minCol, writtenRange.minCol);
+    const checkMaxC = Math.min(t.range.maxCol, writtenRange.maxCol);
+    let targetMaxRow = -1;
+    for (let r = checkMinR; r <= writtenRange.maxRow; r++) {
+      for (let c = checkMinC; c <= checkMaxC; c++) {
+        const raw = sheetCells[makeKey(r, c)]?.raw;
+        if (raw !== undefined && raw.trim() !== '') {
+          targetMaxRow = r;
+          break;
+        }
+      }
+    }
+    if (targetMaxRow <= t.range.maxRow) return t;
+
+    const candidate: NormalizedRange = {
+      minRow: t.range.minRow,
+      maxRow: targetMaxRow,
+      minCol: t.range.minCol,
+      maxCol: t.range.maxCol,
+    };
+    const collides = tables.some(
+      (other) => other.id !== t.id && tablesOverlap(other.range, candidate),
+    );
+    if (collides) return t;
+
+    changed = true;
+    const prevMaxRow = t.range.maxRow;
+    const updatedTable: SheetTable = {
+      ...t,
+      range: candidate,
+    };
+    extendedTableNames.push(t.name);
+    extendedTables.push({ table: updatedTable, prevMaxRow, nextMaxRow: targetMaxRow });
+
+    if (
+      nextAutoFilter &&
+      nextAutoFilter.range.minRow === t.range.minRow &&
+      nextAutoFilter.range.maxRow === t.range.maxRow &&
+      nextAutoFilter.range.minCol === t.range.minCol &&
+      nextAutoFilter.range.maxCol === t.range.maxCol
+    ) {
+      nextAutoFilter = {
+        ...nextAutoFilter,
+        range: { ...nextAutoFilter.range, maxRow: targetMaxRow },
+      };
+    }
+
+    return updatedTable;
+  });
+
+  return {
+    tables: changed ? nextTables : tables,
+    autoFilter: nextAutoFilter,
+    extendedTableNames,
+    extendedTables,
+  };
 }
 
 /**

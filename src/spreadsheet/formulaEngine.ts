@@ -24,10 +24,13 @@ import {
   computeWorkday,
   computeYearFrac,
   endOfMonthDate,
+  formatDateByStyle,
   formatIsoDate,
   formatValueWithTextPattern,
+  isTemporalFormat,
   makeDateIsoFromParts,
   makeTimeIsoFromParts,
+  parseDateOrTimestamp,
   parsedDateToSerial,
   parsedDateToUtcDay,
   requireDate,
@@ -38,12 +41,20 @@ export const DEFAULT_COL_COUNT = 26;
 export const DEFAULT_COL_WIDTH = 112;
 export const DEFAULT_ROW_HEIGHT = 28;
 
+const COL_LETTER_CACHE: string[] = [];
+
 export function colIndexToLetter(col: number): string {
+  if (col >= 0 && col < 256 && COL_LETTER_CACHE[col] !== undefined) {
+    return COL_LETTER_CACHE[col];
+  }
   let result = '';
   let n = col;
   while (n >= 0) {
     result = String.fromCharCode((n % 26) + 65) + result;
     n = Math.floor(n / 26) - 1;
+  }
+  if (col >= 0 && col < 256) {
+    COL_LETTER_CACHE[col] = result;
   }
   return result;
 }
@@ -1691,7 +1702,7 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
     case 'NOW': {
       const d = new Date();
       return scalarMatrix(
-        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`,
       );
     }
     case 'TEXT': {
@@ -2628,49 +2639,59 @@ export function evaluateSheet(
   return evaluateSheetWithSpills(sheet, workbook).values;
 }
 
+const NUMBER_FORMAT_CACHE = new Map<string, Intl.NumberFormat>();
+
+function getCachedNumberFormatter(minFrac: number, maxFrac: number): Intl.NumberFormat {
+  const key = `${minFrac}:${maxFrac}`;
+  let fmt = NUMBER_FORMAT_CACHE.get(key);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(undefined, {
+      minimumFractionDigits: minFrac,
+      maximumFractionDigits: maxFrac,
+    });
+    NUMBER_FORMAT_CACHE.set(key, fmt);
+  }
+  return fmt;
+}
+
 export function formatDisplayValue(val: EvalValue, style?: CellStyle): string {
   if (val === null || val === undefined) return '';
   if (isErrorValue(val)) return val.error;
   if (typeof val === 'boolean') return val ? 'TRUE' : 'FALSE';
-  if (typeof val === 'string') return val;
 
   const numFormat = style?.numFormat ?? 'auto';
+  if (isTemporalFormat(numFormat)) {
+    const pd = parseDateOrTimestamp(val);
+    if (pd) return formatDateByStyle(pd, numFormat);
+    return typeof val === 'string' ? val : String(val);
+  }
+
+  if (typeof val === 'string') return val;
+
   const dec = style?.decimals;
   const currency = style?.currencySymbol ?? '$';
 
   if (numFormat === 'currency') {
     const d = dec ?? 2;
-    const abs = Math.abs(val).toLocaleString(undefined, {
-      minimumFractionDigits: d,
-      maximumFractionDigits: d,
-    });
+    const abs = getCachedNumberFormatter(d, d).format(Math.abs(val));
     return val < 0 ? `-${currency}${abs}` : `${currency}${abs}`;
   }
   if (numFormat === 'percent') {
     const d = dec ?? 1;
-    return `${(val * 100).toLocaleString(undefined, {
-      minimumFractionDigits: d,
-      maximumFractionDigits: d,
-    })}%`;
+    return `${getCachedNumberFormatter(d, d).format(val * 100)}%`;
   }
   if (numFormat === 'integer') {
-    return Math.round(val).toLocaleString();
+    return getCachedNumberFormatter(0, 0).format(Math.round(val));
   }
   if (numFormat === 'number') {
     const d = dec ?? 2;
-    return val.toLocaleString(undefined, {
-      minimumFractionDigits: d,
-      maximumFractionDigits: d,
-    });
+    return getCachedNumberFormatter(d, d).format(val);
   }
   if (numFormat === 'text') {
     return String(val);
   }
   if (dec !== undefined) {
-    return val.toLocaleString(undefined, {
-      minimumFractionDigits: dec,
-      maximumFractionDigits: dec,
-    });
+    return getCachedNumberFormatter(dec, dec).format(val);
   }
   // Auto format: avoid ugly floating point artifacts like 0.30000000000000004
   const rounded = Math.round(val * 1e10) / 1e10;

@@ -9,17 +9,21 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { cellKey, shiftFormula } from '../spreadsheet/formulaEngine';
 import {
   TABLE_THEME_LIST,
   detectNewTableRange,
+  findCalculatedFieldTemplate,
   findOverlappingTable,
   formatRangeA1,
   formatStructuredRef,
   getDistinctFieldValues,
   getTableColumnFields,
   getTableDataBounds,
+  isTableColumnCalculated,
   parseA1CellInput,
   parseA1RangeInput,
+  resolveCalculatedFieldFormula,
   suggestTableName,
   validateTableName,
 } from '../spreadsheet/tableUtils';
@@ -28,6 +32,7 @@ import type {
   NormalizedRange,
   SheetData,
   SheetTable,
+  TableCalculatedField,
   TableStyleId,
   WorkbookData,
 } from '../spreadsheet/types';
@@ -66,6 +71,7 @@ export interface TableModalProps {
     tableId: string,
     fieldName: string,
     defaultValue?: string,
+    opts?: { isCalculated?: boolean; formula?: string },
   ) => void;
   onUpdateTable: (
     sheetId: string,
@@ -76,7 +82,15 @@ export interface TableModalProps {
       bandedRows?: boolean;
       showTotalsRow?: boolean;
       style?: TableStyleId;
+      calculatedFields?: Record<number, TableCalculatedField>;
     },
+  ) => void;
+  onApplyCalculatedFormula?: (
+    sheetId: string,
+    tableId: string,
+    col: number,
+    formula: string,
+    baseRow?: number,
   ) => void;
   onConvertToRange: (sheetId: string, tableId: string) => void;
   onJumpToTable: (sheetId: string, range: NormalizedRange) => void;
@@ -108,6 +122,7 @@ export const TableModal: React.FC<TableModalProps> = ({
   onAddTableRow,
   onAddTableField,
   onUpdateTable,
+  onApplyCalculatedFormula,
   onConvertToRange,
   onJumpToTable,
   onCopyText,
@@ -147,6 +162,8 @@ export const TableModal: React.FC<TableModalProps> = ({
   // Add Field form state
   const [newFieldName, setNewFieldName] = useState('');
   const [newFieldDefault, setNewFieldDefault] = useState('');
+  const [newFieldIsCalculated, setNewFieldIsCalculated] = useState(false);
+  const [newFieldFormula, setNewFieldFormula] = useState('');
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [fieldFeedback, setFieldFeedback] = useState<string | null>(null);
   const fieldFeedbackTimerRef = useRef<number | null>(null);
@@ -158,6 +175,7 @@ export const TableModal: React.FC<TableModalProps> = ({
   const [editBanded, setEditBanded] = useState(true);
   const [editTotals, setEditTotals] = useState(false);
   const [editStyle, setEditStyle] = useState<TableStyleId>('emerald');
+  const [editCalculatedFields, setEditCalculatedFields] = useState<Record<number, TableCalculatedField>>({});
   const [editError, setEditError] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
 
@@ -210,17 +228,22 @@ export const TableModal: React.FC<TableModalProps> = ({
     setRowFeedback(null);
     setNewFieldName('');
     setNewFieldDefault('');
+    setNewFieldIsCalculated(false);
+    setNewFieldFormula('');
     setFieldError(null);
     setFieldFeedback(null);
     setEditError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialMode, initialTableId]);
 
+  const copyTimerRef = useRef<number | null>(null);
+
   // Clear feedback timers on unmount
   useEffect(() => {
     return () => {
       if (rowFeedbackTimerRef.current !== null) window.clearTimeout(rowFeedbackTimerRef.current);
       if (fieldFeedbackTimerRef.current !== null) window.clearTimeout(fieldFeedbackTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -230,6 +253,8 @@ export const TableModal: React.FC<TableModalProps> = ({
     setCustomTextModeCols({});
     setRowError(null);
     setRowFeedback(null);
+    setNewFieldIsCalculated(false);
+    setNewFieldFormula('');
     setFieldError(null);
     setFieldFeedback(null);
   }, [selectedEntry?.table.id]);
@@ -242,6 +267,7 @@ export const TableModal: React.FC<TableModalProps> = ({
     setEditBanded(selectedEntry.table.bandedRows !== false);
     setEditTotals(Boolean(selectedEntry.table.showTotalsRow));
     setEditStyle(selectedEntry.table.style ?? 'emerald');
+    setEditCalculatedFields(selectedEntry.table.calculatedFields ? { ...selectedEntry.table.calculatedFields } : {});
     setEditError(null);
   }, [
     selectedEntry?.table.id,
@@ -250,6 +276,7 @@ export const TableModal: React.FC<TableModalProps> = ({
     selectedEntry?.table.bandedRows,
     selectedEntry?.table.showTotalsRow,
     selectedEntry?.table.style,
+    selectedEntry?.table.calculatedFields,
   ]);
 
   // Close on Escape
@@ -277,6 +304,41 @@ export const TableModal: React.FC<TableModalProps> = ({
   );
 
   const selectedDataBounds = selectedEntry ? getTableDataBounds(selectedEntry.table) : null;
+
+  const inputFields = useMemo(
+    () =>
+      selectedEntry
+        ? selectedFields.filter((f) => !isTableColumnCalculated(selectedEntry.table, f.col))
+        : [],
+    [selectedEntry, selectedFields],
+  );
+
+  const calculatedFieldsList = useMemo(
+    () =>
+      selectedEntry
+        ? selectedFields.filter((f) => isTableColumnCalculated(selectedEntry.table, f.col))
+        : [],
+    [selectedEntry, selectedFields],
+  );
+
+  const nextInsertRowIndex = useMemo(() => {
+    if (!selectedEntry || !selectedDataBounds) return 0;
+    const isEmptySingleRow =
+      selectedDataBounds.hasDataRows &&
+      selectedDataBounds.minRow === selectedDataBounds.maxRow &&
+      Array.from(
+        { length: selectedDataBounds.maxCol - selectedDataBounds.minCol + 1 },
+        (_, i) => selectedDataBounds.minCol + i,
+      ).every(
+        (col) =>
+          (selectedEntry.sheet.cells[cellKey(selectedDataBounds.minRow, col)]?.raw?.trim() ?? '') ===
+          '',
+      );
+    if (isEmptySingleRow) return selectedDataBounds.minRow;
+    return selectedEntry.table.showTotalsRow
+      ? selectedEntry.table.range.maxRow
+      : selectedDataBounds.maxRow + 1;
+  }, [selectedEntry, selectedDataBounds]);
 
   const distinctOptionsByCol = useMemo(() => {
     const map: Record<number, string[]> = {};
@@ -313,7 +375,8 @@ export const TableModal: React.FC<TableModalProps> = ({
   const handleCopy = (text: string) => {
     onCopyText(text, text);
     setCopiedRef(text);
-    window.setTimeout(() => setCopiedRef((cur) => (cur === text ? null : cur)), 1400);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopiedRef((cur) => (cur === text ? null : cur)), 1400);
   };
 
   const handleAddCreateField = () => {
@@ -431,14 +494,14 @@ export const TableModal: React.FC<TableModalProps> = ({
     if (!selectedEntry) return;
     const cleanedValues: Record<number, string> = {};
     let hasAnyValue = false;
-    for (const field of selectedFields) {
+    for (const field of inputFields) {
       const val = (rowValues[field.col] ?? '').trim();
       if (val !== '') {
         cleanedValues[field.col] = val;
         hasAnyValue = true;
       }
     }
-    if (!hasAnyValue) {
+    if (inputFields.length > 0 && !hasAnyValue) {
       setRowError('Enter at least one field value before adding a row.');
       return;
     }
@@ -469,17 +532,30 @@ export const TableModal: React.FC<TableModalProps> = ({
       setFieldError(`"${selectedEntry.table.name}" already has a field named "${duplicate.name}".`);
       return;
     }
+    const calcFormula = newFieldFormula.trim();
+    if (newFieldIsCalculated && calcFormula !== '' && !calcFormula.startsWith('=')) {
+      setFieldError('Calculated field formula must start with "=" (for example: =B2*C2).');
+      return;
+    }
 
     setFieldError(null);
     onAddTableField(
       selectedEntry.sheet.id,
       selectedEntry.table.id,
       trimmed,
-      newFieldDefault.trim() || undefined,
+      newFieldIsCalculated ? undefined : newFieldDefault.trim() || undefined,
+      newFieldIsCalculated
+        ? { isCalculated: true, formula: calcFormula || undefined }
+        : undefined,
     );
     setNewFieldName('');
     setNewFieldDefault('');
-    flashFieldFeedback(`Added field "${trimmed}" to "${selectedEntry.table.name}".`);
+    setNewFieldFormula('');
+    flashFieldFeedback(
+      newFieldIsCalculated
+        ? `Added calculated field "${trimmed}" to "${selectedEntry.table.name}".`
+        : `Added field "${trimmed}" to "${selectedEntry.table.name}".`,
+    );
     window.setTimeout(() => fieldNameInputRef.current?.focus(), 0);
   };
 
@@ -510,6 +586,14 @@ export const TableModal: React.FC<TableModalProps> = ({
       setEditError(`Range overlaps existing table "${overlap.name}".`);
       return;
     }
+    for (const [offStr, cfg] of Object.entries(editCalculatedFields)) {
+      const f = cfg?.formula?.trim() ?? '';
+      if (f && !f.startsWith('=')) {
+        const colName = selectedFields.find((sf) => sf.col === table.range.minCol + Number(offStr))?.name ?? 'field';
+        setEditError(`Formula for calculated field "${colName}" must start with "=".`);
+        return;
+      }
+    }
     setEditError(null);
     onUpdateTable(sheet.id, table.id, {
       name: nameCheck.name,
@@ -517,6 +601,7 @@ export const TableModal: React.FC<TableModalProps> = ({
       bandedRows: editBanded,
       showTotalsRow: editTotals,
       style: editStyle,
+      calculatedFields: editCalculatedFields,
     });
     onClose();
   };
@@ -693,7 +778,13 @@ export const TableModal: React.FC<TableModalProps> = ({
                 {renderTableSelector()}
 
                 <div className="space-y-3">
-                  {selectedFields.map((field, idx) => {
+                  {inputFields.length === 0 && (
+                    <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-3 text-xs text-slate-600">
+                      All fields in <span className="font-mono">{selectedEntry.table.name}</span> are
+                      marked as calculated. Adding a row will automatically carry their formulas down.
+                    </div>
+                  )}
+                  {inputFields.map((field, idx) => {
                     const options = distinctOptionsByCol[field.col] ?? [];
                     const hasOptions = options.length > 0;
                     const forceText = Boolean(customTextModeCols[field.col]);
@@ -796,6 +887,50 @@ export const TableModal: React.FC<TableModalProps> = ({
                       </div>
                     );
                   })}
+
+                  {calculatedFieldsList.length > 0 && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/75 p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-600">
+                          Auto-calculated fields (row {nextInsertRowIndex + 1})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTab('manage')}
+                          className="text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer"
+                        >
+                          Configure
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        {calculatedFieldsList.map((field) => {
+                          const previewFormula = resolveCalculatedFieldFormula(
+                            selectedEntry.table,
+                            field.col,
+                            nextInsertRowIndex,
+                            selectedEntry.sheet.cells,
+                            shiftFormula,
+                          );
+                          return (
+                            <div
+                              key={field.col}
+                              className="flex items-center justify-between gap-2 rounded bg-white px-2 py-1.5 border border-slate-200/80"
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0 text-xs font-medium text-slate-700 truncate">
+                                <span className="font-mono text-[10px] font-semibold text-[#0D6E52]">
+                                  fx
+                                </span>
+                                <span className="truncate">{field.name}</span>
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-500 truncate max-w-[60%]">
+                                {previewFormula ?? 'No formula yet'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {rowError && (
@@ -866,34 +1001,83 @@ export const TableModal: React.FC<TableModalProps> = ({
                         setNewFieldName(e.target.value);
                         if (fieldError) setFieldError(null);
                       }}
-                      placeholder="e.g. Status, Notes, Tax"
+                      placeholder={newFieldIsCalculated ? 'e.g. Total, Margin, Tax' : 'e.g. Status, Notes, Tax'}
                       autoFocus
                       className="h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
                     />
                   </div>
-                  <div>
-                    <label
-                      htmlFor="table-new-field-default"
-                      className="block text-[11px] font-semibold text-slate-700 mb-1"
-                    >
-                      Default value for existing rows (optional)
-                    </label>
-                    <input
-                      id="table-new-field-default"
-                      type="text"
-                      value={newFieldDefault}
-                      onChange={(e) => setNewFieldDefault(e.target.value)}
-                      placeholder="Leave blank if empty"
-                      className="h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
-                    />
-                  </div>
+                  {newFieldIsCalculated ? (
+                    <div>
+                      <label
+                        htmlFor="table-new-field-formula"
+                        className="block text-[11px] font-semibold text-slate-700 mb-1"
+                      >
+                        Formula for row{' '}
+                        {(selectedDataBounds?.hasDataRows
+                          ? selectedDataBounds.minRow
+                          : selectedEntry.table.range.minRow + 1) + 1}{' '}
+                        (optional)
+                      </label>
+                      <input
+                        id="table-new-field-formula"
+                        type="text"
+                        value={newFieldFormula}
+                        onChange={(e) => {
+                          setNewFieldFormula(e.target.value);
+                          if (fieldError) setFieldError(null);
+                        }}
+                        placeholder="e.g. =B2*C2"
+                        className="h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 font-mono text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label
+                        htmlFor="table-new-field-default"
+                        className="block text-[11px] font-semibold text-slate-700 mb-1"
+                      >
+                        Default value for existing rows (optional)
+                      </label>
+                      <input
+                        id="table-new-field-default"
+                        type="text"
+                        value={newFieldDefault}
+                        onChange={(e) => setNewFieldDefault(e.target.value)}
+                        placeholder="Leave blank if empty"
+                        className="h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
+                      />
+                    </div>
+                  )}
                 </div>
 
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newFieldIsCalculated}
+                    onChange={(e) => {
+                      setNewFieldIsCalculated(e.target.checked);
+                      if (fieldError) setFieldError(null);
+                    }}
+                    className="h-4 w-4 rounded border-slate-300 accent-[#0D6E52]"
+                  />
+                  <span>Calculated field (skip in data entry form)</span>
+                </label>
+
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Adds a column to the right edge of{' '}
-                  <span className="font-mono text-slate-700">{selectedEntry.table.name}</span>. If
-                  adjacent cells contain data, those columns shift right automatically so nothing is
-                  overwritten.
+                  {newFieldIsCalculated ? (
+                    <>
+                      Skipped in the Add Row form. If you provide a formula, it fills existing rows
+                      and automatically shifts down whenever new rows are added to{' '}
+                      <span className="font-mono text-slate-700">{selectedEntry.table.name}</span>.
+                    </>
+                  ) : (
+                    <>
+                      Adds a column to the right edge of{' '}
+                      <span className="font-mono text-slate-700">{selectedEntry.table.name}</span>. If
+                      adjacent cells contain data, those columns shift right automatically so nothing is
+                      overwritten.
+                    </>
+                  )}
                 </p>
 
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
@@ -901,7 +1085,13 @@ export const TableModal: React.FC<TableModalProps> = ({
                     Existing fields ({selectedFields.length})
                   </div>
                   <div className="text-xs font-mono text-slate-700 leading-relaxed">
-                    {selectedFields.map((f) => f.name).join(' · ')}
+                    {selectedFields
+                      .map((f) =>
+                        isTableColumnCalculated(selectedEntry.table, f.col)
+                          ? `${f.name} (fx)`
+                          : f.name,
+                      )
+                      .join(' · ')}
                   </div>
                 </div>
 
@@ -1405,11 +1595,11 @@ export const TableModal: React.FC<TableModalProps> = ({
                       </label>
                     </div>
 
-                    {/* Field reference list */}
+                    {/* Field reference & calculated field settings list */}
                     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
-                      <div className="flex items-center justify-between mb-1.5">
+                      <div className="flex items-center justify-between mb-1.5 gap-2">
                         <span className="text-[11px] font-semibold text-slate-600">
-                          Field references (click to copy)
+                          Fields &amp; calculated formulas
                         </span>
                         <button
                           type="button"
@@ -1424,29 +1614,116 @@ export const TableModal: React.FC<TableModalProps> = ({
                           {selectedEntry.table.name}
                         </button>
                       </div>
-                      <div className="max-h-36 overflow-y-auto space-y-1 grid-scroll">
+                      <div className="max-h-52 overflow-y-auto space-y-1.5 grid-scroll">
                         {selectedFields.map((field) => {
+                          const colOffset = field.col - selectedEntry.table.range.minCol;
+                          const isCalc = Object.prototype.hasOwnProperty.call(
+                            editCalculatedFields,
+                            colOffset,
+                          );
+                          const calcCfg = editCalculatedFields[colOffset];
                           const refText = formatStructuredRef(
                             editName.trim() || selectedEntry.table.name,
                             field.name,
                           );
                           const isCopied = copiedRef === refText;
+                          const defaultBaseRow = selectedDataBounds?.hasDataRows
+                            ? selectedDataBounds.minRow
+                            : selectedEntry.table.range.minRow + 1;
                           return (
-                            <button
+                            <div
                               key={field.col}
-                              type="button"
-                              onClick={() => handleCopy(refText)}
-                              className="flex w-full items-center justify-between rounded bg-white px-2 py-1 text-left border border-slate-200/80 hover:border-[#0D6E52]/50 hover:bg-[#ECFDF5] transition-colors cursor-pointer"
+                              className="rounded bg-white px-2 py-1.5 border border-slate-200/80 space-y-1.5"
                             >
-                              <span className="font-mono text-[11px] text-slate-800 truncate">
-                                {refText}
-                              </span>
-                              {isCopied ? (
-                                <Check className="h-3 w-3 shrink-0 text-[#0D6E52]" />
-                              ) : (
-                                <Copy className="h-3 w-3 shrink-0 text-slate-400" />
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopy(refText)}
+                                  className="flex flex-1 min-w-0 items-center gap-1.5 text-left hover:text-[#0D6E52] transition-colors cursor-pointer"
+                                  title={`Copy ${refText}`}
+                                >
+                                  <span className="font-mono text-[11px] text-slate-800 truncate">
+                                    {refText}
+                                  </span>
+                                  {isCopied ? (
+                                    <Check className="h-3 w-3 shrink-0 text-[#0D6E52]" />
+                                  ) : (
+                                    <Copy className="h-3 w-3 shrink-0 text-slate-400" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditError(null);
+                                    setEditCalculatedFields((prev) => {
+                                      const next = { ...prev };
+                                      if (Object.prototype.hasOwnProperty.call(next, colOffset)) {
+                                        delete next[colOffset];
+                                      } else {
+                                        const detectedTemplate = findCalculatedFieldTemplate(
+                                          selectedEntry.table,
+                                          field.col,
+                                          selectedEntry.sheet.cells,
+                                        );
+                                        next[colOffset] = detectedTemplate ?? {
+                                          baseRow: defaultBaseRow,
+                                        };
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                  className={`shrink-0 rounded border px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                                    isCalc
+                                      ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
+                                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <span className="font-mono mr-1">fx</span>
+                                  {isCalc ? 'Calculated' : 'Mark calculated'}
+                                </button>
+                              </div>
+                              {isCalc && (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={calcCfg?.formula ?? ''}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setEditError(null);
+                                      setEditCalculatedFields((prev) => ({
+                                        ...prev,
+                                        [colOffset]: {
+                                          formula: val,
+                                          baseRow: prev[colOffset]?.baseRow ?? defaultBaseRow,
+                                        },
+                                      }));
+                                    }}
+                                    placeholder={`Formula for row ${(calcCfg?.baseRow ?? defaultBaseRow) + 1} (e.g. =B2*C2)`}
+                                    className="h-7 flex-1 min-w-0 rounded border border-slate-300 bg-slate-50/50 px-2 font-mono text-[11px] text-slate-800 focus:border-[#0D6E52] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
+                                  />
+                                  {onApplyCalculatedFormula && (
+                                    <button
+                                      type="button"
+                                      disabled={!calcCfg?.formula?.trim().startsWith('=')}
+                                      onClick={() => {
+                                        const f = calcCfg?.formula?.trim() ?? '';
+                                        if (!f.startsWith('=')) return;
+                                        onApplyCalculatedFormula(
+                                          selectedEntry.sheet.id,
+                                          selectedEntry.table.id,
+                                          field.col,
+                                          f,
+                                          calcCfg?.baseRow ?? defaultBaseRow,
+                                        );
+                                      }}
+                                      className="h-7 shrink-0 rounded border border-[#0D6E52]/30 bg-[#ECFDF5] px-2 text-[10px] font-medium text-[#065F46] hover:bg-[#D1FAE5] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                                    >
+                                      Apply down
+                                    </button>
+                                  )}
+                                </div>
                               )}
-                            </button>
+                            </div>
                           );
                         })}
                       </div>

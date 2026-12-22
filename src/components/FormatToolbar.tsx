@@ -60,6 +60,7 @@ interface FormatToolbarProps {
   onToggleFreeze: () => void;
   filterActive: boolean;
   filterCount: number;
+  filterRangeLabel?: string | null;
   onToggleFilter: () => void;
   activeTableName?: string | null;
   tableCount?: number;
@@ -374,6 +375,10 @@ const NUM_FORMATS: { value: NumberFormatType; label: string }[] = [
   { value: 'integer', label: '1,235' },
   { value: 'currency', label: '$ Currency' },
   { value: 'percent', label: '% Percent' },
+  { value: 'date', label: 'Date' },
+  { value: 'datetime', label: 'Date & Time' },
+  { value: 'time', label: 'Time' },
+  { value: 'timestamp', label: 'Timestamp' },
   { value: 'text', label: 'Plain text' },
 ];
 
@@ -403,6 +408,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onToggleFreeze,
   filterActive,
   filterCount,
+  filterRangeLabel = null,
   onToggleFilter,
   activeTableName,
   tableCount,
@@ -715,13 +721,25 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
             ? 'bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
             : 'text-slate-700 hover:bg-slate-200/80 active:bg-slate-200'
         }`}
-        title={filterActive ? 'Turn off range filter' : 'Filter selected range'}
+        title={
+          filterActive && filterRangeLabel
+            ? `Filtering ${filterRangeLabel}${filterCount > 0 ? ` (${filterCount} active)` : ''} — click to turn off`
+            : filterActive
+              ? 'Turn off range filter'
+              : 'Filter selected range'
+        }
         aria-label="Filter range"
         aria-pressed={filterActive}
       >
         <Filter className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">
-          {filterCount > 0 ? `Filter (${filterCount})` : 'Filter'}
+        <span className={`hidden sm:inline ${filterActive && filterRangeLabel ? 'font-mono tabular-nums' : ''}`}>
+          {filterActive && filterRangeLabel
+            ? filterCount > 0
+              ? `${filterRangeLabel} (${filterCount})`
+              : filterRangeLabel
+            : filterCount > 0
+              ? `Filter (${filterCount})`
+              : 'Filter'}
         </span>
       </button>
       <button
@@ -784,11 +802,11 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         type="button"
         onClick={onOpenFunctionDocs}
         className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer mr-1"
-        title="Searchable function documentation"
-        aria-label="Function documentation"
+        title="Documentation: features, functions & shortcuts"
+        aria-label="Documentation"
       >
         <BookOpen className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">Functions</span>
+        <span className="hidden sm:inline">Docs</span>
       </button>
       <button
         type="button"

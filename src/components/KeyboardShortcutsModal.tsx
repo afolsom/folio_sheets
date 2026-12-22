@@ -11,7 +11,7 @@ interface ShortcutGroup {
   items: ShortcutItem[];
 }
 
-const SHORTCUT_GROUPS: ShortcutGroup[] = [
+export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Navigation & Selection',
     items: [
@@ -65,10 +65,49 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['Ctrl', 'F'], label: 'Find and replace' },
       { keys: ['Ctrl', 'S'], label: 'Save workbook' },
       { keys: ['Ctrl', 'Shift', 'S'], label: 'Save as (copy or convert)' },
-      { keys: ['Ctrl', '/'], label: 'Show or hide shortcuts' },
+      { keys: ['Ctrl', '/'], label: 'Open shortcuts documentation' },
     ],
   },
 ];
+
+export const KeyboardShortcutsContent: React.FC = () => (
+  <div className="space-y-4">
+    <p className="text-xs text-slate-500">
+      On macOS, use <kbd className="rounded border border-slate-200 bg-slate-100 px-1 py-0.5 font-mono text-[10px] font-medium text-slate-700">Cmd</kbd> in place of{' '}
+      <kbd className="rounded border border-slate-200 bg-slate-100 px-1 py-0.5 font-mono text-[10px] font-medium text-slate-700">Ctrl</kbd>{' '}
+      (except <kbd className="rounded border border-slate-200 bg-slate-100 px-1 py-0.5 font-mono text-[10px] font-medium text-slate-700">Ctrl + Space</kbd> for columns).
+    </p>
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-6">
+      {SHORTCUT_GROUPS.map((group) => (
+        <section key={group.title}>
+          <h3 className="mb-2.5 text-xs font-semibold text-[#0D6E52] border-b border-slate-100 pb-1.5">
+            {group.title}
+          </h3>
+          <ul className="divide-y divide-slate-100">
+            {group.items.map((item) => (
+              <li
+                key={`${group.title}-${item.label}`}
+                className="flex items-center justify-between gap-3 py-1.5 text-xs"
+              >
+                <span className="text-slate-700">{item.label}</span>
+                <span className="flex items-center gap-1 shrink-0">
+                  {item.keys.map((k, idx) => (
+                    <React.Fragment key={`${k}-${idx}`}>
+                      {idx > 0 && <span className="text-[10px] text-slate-400">+</span>}
+                      <kbd className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-700 whitespace-nowrap">
+                        {k}
+                      </kbd>
+                    </React.Fragment>
+                  ))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  </div>
+);
 
 interface KeyboardShortcutsModalProps {
   open: boolean;
@@ -133,35 +172,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
 
         {/* Shortcut Groups */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 grid-scroll">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-6">
-            {SHORTCUT_GROUPS.map((group) => (
-              <section key={group.title}>
-                <h3 className="mb-2.5 text-xs font-semibold text-[#0D6E52] border-b border-slate-100 pb-1.5">
-                  {group.title}
-                </h3>
-                <ul className="divide-y divide-slate-100">
-                  {group.items.map((item) => (
-                    <li
-                      key={`${group.title}-${item.label}`}
-                      className="flex items-center justify-between gap-3 py-1.5 text-xs"
-                    >
-                      <span className="text-slate-700">{item.label}</span>
-                      <span className="flex items-center gap-1 shrink-0">
-                        {item.keys.map((k, idx) => (
-                          <React.Fragment key={`${k}-${idx}`}>
-                            {idx > 0 && <span className="text-[10px] text-slate-400">+</span>}
-                            <kbd className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-700 whitespace-nowrap">
-                              {k}
-                            </kbd>
-                          </React.Fragment>
-                        ))}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ))}
-          </div>
+          <KeyboardShortcutsContent />
         </div>
       </div>
     </div>

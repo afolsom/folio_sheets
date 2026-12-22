@@ -23,6 +23,7 @@ interface FloatingChartsLayerProps {
   onDuplicateChart: (chartId: string) => void;
   onDeleteChart: (chartId: string) => void;
   onCommitChartLayout: (chartId: string, layout: ChartLayout) => void;
+  onChartContextMenu?: (e: React.MouseEvent, chartId: string) => void;
 }
 
 interface ActiveDragState {
@@ -54,6 +55,7 @@ interface FloatingChartCardProps {
     mode: 'move' | 'resize',
     initialLayout: ChartLayout,
   ) => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
 }
 
 const FloatingChartCard: React.FC<FloatingChartCardProps> = React.memo(
@@ -72,6 +74,7 @@ const FloatingChartCard: React.FC<FloatingChartCardProps> = React.memo(
     onConfirmDelete,
     onCancelDelete,
     onPointerStart,
+    onContextMenu,
   }) => {
     const dataset = useMemo(
       () => extractChartDataset(sheet, evaluated, chart),
@@ -108,6 +111,13 @@ const FloatingChartCard: React.FC<FloatingChartCardProps> = React.memo(
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
+        }}
+        onContextMenu={(e) => {
+          if (!onContextMenu) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onSelect();
+          onContextMenu(e);
         }}
         style={{
           left: `${layout.x}px`,
@@ -292,6 +302,7 @@ export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
   onDuplicateChart,
   onDeleteChart,
   onCommitChartLayout,
+  onChartContextMenu,
 }) => {
   const charts = sheet.charts ?? [];
   const [drag, setDrag] = useState<ActiveDragState | null>(null);
@@ -411,6 +422,9 @@ export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
                 liveLayout: initialLayout,
               });
             }}
+            onContextMenu={
+              onChartContextMenu ? (e) => onChartContextMenu(e, chart.id) : undefined
+            }
           />
         );
       })}

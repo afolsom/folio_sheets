@@ -7,6 +7,9 @@ export type NumberFormatType =
   | 'currency'
   | 'percent'
   | 'date'
+  | 'datetime'
+  | 'time'
+  | 'timestamp'
   | 'text';
 
 export type BorderPreset = 'none' | 'all' | 'outer' | 'bottom' | 'thick-bottom' | 'top-bottom';
@@ -88,6 +91,13 @@ export interface SheetChart {
 
 export type TableStyleId = 'emerald' | 'slate' | 'ocean' | 'amber' | 'rose' | 'indigo';
 
+export interface TableCalculatedField {
+  /** Formula template starting with '=' (relative references shift per target row) */
+  formula?: string;
+  /** 0-indexed sheet row where the formula template was authored */
+  baseRow?: number;
+}
+
 export interface SheetTable {
   id: string;
   /** Unique workbook-wide identifier used in structured formula references (e.g. Sales[Amount]) */
@@ -104,6 +114,8 @@ export interface SheetTable {
   style?: TableStyleId;
   /** Optional SQL query source powering this table so Refresh updates it in place */
   sqlSource?: SheetSqlSource;
+  /** Map of table-relative column offset (col - range.minCol) to calculated field metadata */
+  calculatedFields?: Record<number, TableCalculatedField>;
 }
 
 export interface SheetData {

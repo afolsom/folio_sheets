@@ -260,8 +260,22 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
       );
     }, [doc]);
 
+    const evalCacheRef = useRef<{
+      activeSheetId: string;
+      deps: Array<{
+        id: string;
+        name: string;
+        rowCount: number;
+        colCount: number;
+        cells: SheetData['cells'];
+        tables: SheetData['tables'];
+      }>;
+      result: ReturnType<typeof evaluateSheetWithSpills>;
+    } | null>(null);
+
     const evalResult = useMemo(() => {
       if (!activeSheet) {
+        evalCacheRef.current = null;
         return {
           values: {},
           spilledFrom: {},
@@ -269,7 +283,38 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
           spillErrors: {},
         };
       }
-      return evaluateSheetWithSpills(activeSheet, doc?.workbook);
+      const sheets = doc?.workbook.sheets ?? [activeSheet];
+      const prev = evalCacheRef.current;
+      if (
+        prev &&
+        prev.activeSheetId === activeSheet.id &&
+        prev.deps.length === sheets.length &&
+        sheets.every(
+          (s, i) =>
+            prev.deps[i].id === s.id &&
+            prev.deps[i].name === s.name &&
+            prev.deps[i].rowCount === s.rowCount &&
+            prev.deps[i].colCount === s.colCount &&
+            prev.deps[i].cells === s.cells &&
+            prev.deps[i].tables === s.tables,
+        )
+      ) {
+        return prev.result;
+      }
+      const result = evaluateSheetWithSpills(activeSheet, doc?.workbook);
+      evalCacheRef.current = {
+        activeSheetId: activeSheet.id,
+        deps: sheets.map((s) => ({
+          id: s.id,
+          name: s.name,
+          rowCount: s.rowCount,
+          colCount: s.colCount,
+          cells: s.cells,
+          tables: s.tables,
+        })),
+        result,
+      };
+      return result;
     }, [activeSheet, doc?.workbook]);
     const evaluated = evalResult.values;
 

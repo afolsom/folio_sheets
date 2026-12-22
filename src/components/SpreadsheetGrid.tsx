@@ -1,4 +1,4 @@
-import { ChevronDown, Filter } from 'lucide-react';
+import { ChevronDown, Filter, Plus } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_COL_WIDTH,
@@ -20,6 +20,12 @@ import {
   getTableTheme,
   resolveStructuredReference,
 } from '../spreadsheet/tableUtils';
+import {
+  fromDateInputValue,
+  isTemporalFormat,
+  parseDateOrTimestamp,
+  toDateInputValue,
+} from '../spreadsheet/dateFunctions';
 import type {
   CellAddress,
   ChartLayout,
@@ -217,11 +223,13 @@ interface SpreadsheetGridProps {
   spillErrors: Record<string, string>;
   selection: SelectionRange;
   selectedCols?: number[];
+  selectedRows?: number[];
   editingCell: CellAddress | null;
   editValue: string;
   pendingCaret: { pos: number; seq: number; target: 'cell' | 'bar' } | null;
   onSelect: (range: SelectionRange) => void;
   onSelectColumns?: (cols: number[], anchorCol: number) => void;
+  onSelectRows?: (rows: number[], anchorRow: number) => void;
   onStartEdit: (addr: CellAddress, initialValue?: string) => void;
   onEditChange: (value: string) => void;
   onCellInputFocus: () => void;
@@ -233,6 +241,7 @@ interface SpreadsheetGridProps {
   onCancelEdit: () => void;
   onEditKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => boolean;
   onResizeCol: (col: number, width: number) => void;
+  onResizeRow?: (row: number, height: number) => void;
   onFillRange: (source: NormalizedRange, target: NormalizedRange) => void;
   onRequestExpandRows: () => void;
   onRequestExpandCols: () => void;
@@ -246,6 +255,13 @@ interface SpreadsheetGridProps {
   onDuplicateChart?: (chartId: string) => void;
   onDeleteChart?: (chartId: string) => void;
   onCommitChartLayout?: (chartId: string, layout: ChartLayout) => void;
+  onCellContextMenu?: (e: React.MouseEvent, addr: CellAddress) => void;
+  onColHeaderContextMenu?: (e: React.MouseEvent, col: number) => void;
+  onRowHeaderContextMenu?: (e: React.MouseEvent, row: number) => void;
+  onCornerContextMenu?: (e: React.MouseEvent) => void;
+  onChartContextMenu?: (e: React.MouseEvent, chartId: string) => void;
+  onQuickAddTableColumn?: (tableId: string) => void;
+  editSelectAllSeq?: number;
 }
 
 interface TouchDragState {
@@ -255,7 +271,8 @@ interface TouchDragState {
     | 'handle-start'
     | 'handle-end'
     | 'formula'
-    | 'resize-col';
+    | 'resize-col'
+    | 'resize-row';
   startX: number;
   startY: number;
   lastX: number;
@@ -265,18 +282,27 @@ interface TouchDragState {
   wasAlreadyActiveSingle?: boolean;
   col?: number;
   colStartW?: number;
+  row?: number;
+  rowStartH?: number;
   lastCellKey?: string;
+  containerRect?: DOMRect | null;
 }
 
-function cellCoordsFromPoint(clientX: number, clientY: number): CellAddress | null {
-  if (typeof document === 'undefined') return null;
-  const el = document.elementFromPoint(clientX, clientY);
-  const td = el?.closest('[data-cell-r]') as HTMLElement | null;
-  if (!td) return null;
-  const r = Number(td.dataset.cellR);
-  const c = Number(td.dataset.cellC);
-  if (Number.isNaN(r) || Number.isNaN(c)) return null;
-  return { row: r, col: c };
+const ROW_HEADER_WIDTH = 48;
+
+function binarySearchOffset(offsets: number[], pos: number): number {
+  const len = offsets.length;
+  if (len === 0) return -1;
+  if (pos <= 0) return 0;
+  if (pos >= offsets[len - 1]) return len - 1;
+  let lo = 0;
+  let hi = len - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid] <= pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
@@ -287,11 +313,13 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   spillErrors,
   selection,
   selectedCols,
+  selectedRows,
   editingCell,
   editValue,
   pendingCaret,
   onSelect,
   onSelectColumns,
+  onSelectRows,
   onStartEdit,
   onEditChange,
   onCellInputFocus,
@@ -303,6 +331,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onCancelEdit,
   onEditKeyDown,
   onResizeCol,
+  onResizeRow,
   onFillRange,
   onRequestExpandRows,
   onRequestExpandCols,
@@ -316,6 +345,13 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onDuplicateChart,
   onDeleteChart,
   onCommitChartLayout,
+  onCellContextMenu,
+  onColHeaderContextMenu,
+  onRowHeaderContextMenu,
+  onCornerContextMenu,
+  onChartContextMenu,
+  onQuickAddTableColumn,
+  editSelectAllSeq = 0,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -332,10 +368,15 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   const resizingRef = useRef<{ col: number; startX: number; startW: number } | null>(null);
   const draggingColAnchorRef = useRef<number | null>(null);
   const suppressColClickUntilRef = useRef<number>(0);
+  const resizingRowRef = useRef<{ row: number; startY: number; startH: number } | null>(null);
+  const draggingRowAnchorRef = useRef<number | null>(null);
+  const suppressRowClickUntilRef = useRef<number>(0);
   const suppressNextScrollRef = useRef<boolean>(false);
   const touchRef = useRef<TouchDragState | null>(null);
-  const autoScrollTimerRef = useRef<number | null>(null);
+  const touchRafRef = useRef<number | null>(null);
+  const touchLastFrameTimeRef = useRef<number>(0);
   const suppressMouseUntilRef = useRef<number>(0);
+  const lastSelectAllSeqRef = useRef<number>(editSelectAllSeq);
 
   const isFormulaMode = editingCell !== null && editValue.startsWith('=');
   const refHighlights = useMemo(
@@ -373,19 +414,62 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     () => (selectedCols && selectedCols.length > 0 ? new Set(selectedCols) : null),
     [selectedCols],
   );
+  const selectedRowSet = useMemo(
+    () => (selectedRows && selectedRows.length > 0 ? new Set(selectedRows) : null),
+    [selectedRows],
+  );
   const cols = useMemo(() => Array.from({ length: sheet.colCount }, (_, i) => i), [sheet.colCount]);
+  const colLetters = useMemo(() => cols.map((c) => colIndexToLetter(c)), [cols]);
   const rows = useMemo(() => Array.from({ length: sheet.rowCount }, (_, i) => i), [sheet.rowCount]);
   const mergeLookup = useMemo(() => buildMergeLookup(sheet.merges), [sheet.merges]);
 
-  // Keep latest callbacks/state accessible to global touch listeners without re-binding
+  const headerH = isTouch ? 34 : 28;
+  const defaultRowH = isTouch ? 36 : DEFAULT_ROW_HEIGHT;
+
+  // Precomputed cumulative pixel offsets enable O(log N) layout-free touch hit-testing
+  const colOffsets = useMemo(() => {
+    const out: number[] = new Array(sheet.colCount);
+    let acc = 0;
+    for (let c = 0; c < sheet.colCount; c++) {
+      acc += sheet.colWidths[c] ?? DEFAULT_COL_WIDTH;
+      out[c] = acc;
+    }
+    return out;
+  }, [sheet.colCount, sheet.colWidths]);
+
+  const { rowOffsets, visibleRowIndices } = useMemo(() => {
+    const offsets: number[] = [];
+    const indices: number[] = [];
+    let acc = 0;
+    for (let r = 0; r < sheet.rowCount; r++) {
+      if (hiddenRows?.has(r)) continue;
+      acc += sheet.rowHeights[r] ?? defaultRowH;
+      offsets.push(acc);
+      indices.push(r);
+    }
+    return { rowOffsets: offsets, visibleRowIndices: indices };
+  }, [sheet.rowCount, sheet.rowHeights, hiddenRows, defaultRowH]);
+
+  const totalWidth =
+    ROW_HEADER_WIDTH + (colOffsets.length > 0 ? colOffsets[colOffsets.length - 1] : 0);
+
+  // Keep latest callbacks/state/geometry accessible to global touch listeners without re-binding
   const latestRef = useRef({
     onSelect,
     onStartEdit,
     onFormulaCellPointerDrag,
     onFormulaCellPointerEnd,
     onResizeCol,
+    onResizeRow,
     selection,
     norm,
+    colOffsets,
+    rowOffsets,
+    visibleRowIndices,
+    colLetters,
+    headerH,
+    frozenRows: sheet.frozenRows,
+    frozenRowHeight: sheet.frozenRows > 0 ? (sheet.rowHeights[0] ?? defaultRowH) : 0,
   });
   latestRef.current = {
     onSelect,
@@ -393,16 +477,43 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     onFormulaCellPointerDrag,
     onFormulaCellPointerEnd,
     onResizeCol,
+    onResizeRow,
     selection,
     norm,
+    colOffsets,
+    rowOffsets,
+    visibleRowIndices,
+    colLetters,
+    headerH,
+    frozenRows: sheet.frozenRows,
+    frozenRowHeight: sheet.frozenRows > 0 ? (sheet.rowHeights[0] ?? defaultRowH) : 0,
   };
 
   useEffect(() => {
     if (editingCell && inputRef.current) {
-      inputRef.current.focus();
-      const len = inputRef.current.value.length;
-      inputRef.current.setSelectionRange(len, len);
-      onCellCaretChange(len, len);
+      const el = inputRef.current;
+      el.focus();
+      if (el.type === 'text' || el.type === 'search') {
+        const len = el.value.length;
+        if (lastSelectAllSeqRef.current !== editSelectAllSeq) {
+          lastSelectAllSeqRef.current = editSelectAllSeq;
+          el.setSelectionRange(0, len);
+          onCellCaretChange(0, len);
+        } else {
+          el.setSelectionRange(len, len);
+          onCellCaretChange(len, len);
+        }
+      } else {
+        // Immediately pop open the native calendar/time picker on double-click / double-tap
+        const pickerEl = el as HTMLInputElement & { showPicker?: () => void };
+        if (typeof pickerEl.showPicker === 'function') {
+          try {
+            pickerEl.showPicker();
+          } catch {
+            // Browsers may block programmatic showPicker without a direct gesture — input stays focused
+          }
+        }
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingCell]);
@@ -410,8 +521,11 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   // Restore focus and caret inside inline cell editor after clicking a formula reference
   useEffect(() => {
     if (pendingCaret && pendingCaret.target === 'cell' && inputRef.current) {
-      inputRef.current.focus();
-      inputRef.current.setSelectionRange(pendingCaret.pos, pendingCaret.pos);
+      const el = inputRef.current;
+      el.focus();
+      if (el.type === 'text' || el.type === 'search') {
+        el.setSelectionRange(pendingCaret.pos, pendingCaret.pos);
+      }
     }
   }, [pendingCaret]);
 
@@ -446,9 +560,14 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       setIsDraggingFill(false);
       setFillTarget(null);
       draggingColAnchorRef.current = null;
+      draggingRowAnchorRef.current = null;
       if (resizingRef.current) {
         suppressColClickUntilRef.current = Date.now() + 250;
         resizingRef.current = null;
+      }
+      if (resizingRowRef.current) {
+        suppressRowClickUntilRef.current = Date.now() + 250;
+        resizingRowRef.current = null;
       }
     };
 
@@ -457,6 +576,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         const delta = e.clientX - resizingRef.current.startX;
         const nextW = Math.max(56, Math.min(480, Math.round(resizingRef.current.startW + delta)));
         onResizeCol(resizingRef.current.col, nextW);
+      } else if (resizingRowRef.current && onResizeRow) {
+        const delta = e.clientY - resizingRowRef.current.startY;
+        const nextH = Math.max(20, Math.min(240, Math.round(resizingRowRef.current.startH + delta)));
+        onResizeRow(resizingRowRef.current.row, nextH);
       }
     };
 
@@ -466,73 +589,161 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       window.removeEventListener('mouseup', handlePointerUp);
       window.removeEventListener('mousemove', handlePointerMove);
     };
-  }, [isDraggingFill, fillTarget, norm, draggingFormulaRef, onFillRange, onResizeCol, onFormulaCellPointerEnd]);
+  }, [
+    isDraggingFill,
+    fillTarget,
+    norm,
+    draggingFormulaRef,
+    onFillRange,
+    onResizeCol,
+    onResizeRow,
+    onFormulaCellPointerEnd,
+  ]);
 
-  // Global touch move/end/cancel handlers for drag-selecting ranges, handles, formula refs, and column resizing
+  // Global touch move/end/cancel handlers: zero-layout coordinate hit-testing + unified rAF loop for 60/120fps responsiveness
   useEffect(() => {
-    const stopAutoScroll = () => {
-      if (autoScrollTimerRef.current !== null) {
-        window.clearInterval(autoScrollTimerRef.current);
-        autoScrollTimerRef.current = null;
+    const stopTouchRaf = () => {
+      if (touchRafRef.current !== null) {
+        window.cancelAnimationFrame(touchRafRef.current);
+        touchRafRef.current = null;
       }
+      touchLastFrameTimeRef.current = 0;
+    };
+
+    const coordsFromTouchPoint = (
+      state: TouchDragState,
+      clientX: number,
+      clientY: number,
+    ): CellAddress | null => {
+      const container = containerRef.current;
+      if (!container) return null;
+      const rect = state.containerRect ?? container.getBoundingClientRect();
+      state.containerRect = rect;
+      const {
+        colOffsets: cOff,
+        rowOffsets: rOff,
+        visibleRowIndices: vRows,
+        headerH: hdrH,
+        frozenRows,
+        frozenRowHeight,
+      } = latestRef.current;
+      if (cOff.length === 0 || rOff.length === 0) return null;
+
+      // X coordinate relative to first data column (clamps cleanly past edges/headers)
+      const gridX = clientX - rect.left + container.scrollLeft - ROW_HEADER_WIDTH;
+      const col = binarySearchOffset(cOff, gridX);
+
+      // Respect sticky frozen first row if finger hovers right over it
+      const relY = clientY - rect.top - hdrH;
+      let rowIdx: number;
+      if (frozenRows > 0 && relY >= 0 && relY < frozenRowHeight && vRows[0] === 0) {
+        rowIdx = 0;
+      } else {
+        const gridY = relY + container.scrollTop;
+        rowIdx = binarySearchOffset(rOff, gridY);
+      }
+
+      if (col < 0 || rowIdx < 0) return null;
+      return { row: vRows[rowIdx], col };
     };
 
     const applyTouchCellAt = (state: TouchDragState, clientX: number, clientY: number) => {
-      const coords = cellCoordsFromPoint(clientX, clientY);
+      const coords = coordsFromTouchPoint(state, clientX, clientY);
       if (!coords) return;
-      const k = cellKey(coords.row, coords.col);
+      const colLetter = latestRef.current.colLetters[coords.col] ?? '';
+      const k = `${colLetter}${coords.row + 1}`;
       if (k === state.lastCellKey) return;
       state.lastCellKey = k;
 
       if (state.mode === 'formula') {
         latestRef.current.onFormulaCellPointerDrag(coords);
       } else if (state.mode === 'handle-start') {
-        // Anchor is the bottom-right corner; move start
         latestRef.current.onSelect({ start: coords, end: state.anchor });
       } else {
-        // 'handle-end' or 'longpress-select': anchor is top-left / press cell
         latestRef.current.onSelect({ start: state.anchor, end: coords });
       }
     };
 
-    const ensureAutoScroll = () => {
-      if (autoScrollTimerRef.current !== null) return;
-      autoScrollTimerRef.current = window.setInterval(() => {
-        const state = touchRef.current;
-        const container = containerRef.current;
-        if (!state || !container) {
-          stopAutoScroll();
-          return;
-        }
-        if (
-          state.mode !== 'handle-start' &&
-          state.mode !== 'handle-end' &&
-          state.mode !== 'longpress-select' &&
-          state.mode !== 'formula'
-        ) {
-          return;
-        }
-        const rect = container.getBoundingClientRect();
-        const edge = 38;
-        let dx = 0;
-        let dy = 0;
-        if (state.lastX < rect.left + edge) dx = -Math.max(4, Math.round((rect.left + edge - state.lastX) * 0.45));
-        else if (state.lastX > rect.right - edge) dx = Math.max(4, Math.round((state.lastX - (rect.right - edge)) * 0.45));
-        if (state.lastY < rect.top + edge) dy = -Math.max(4, Math.round((rect.top + edge - state.lastY) * 0.45));
-        else if (state.lastY > rect.bottom - edge) dy = Math.max(4, Math.round((state.lastY - (rect.bottom - edge)) * 0.45));
+    const stepTouchFrame = (now: number) => {
+      touchRafRef.current = null;
+      const state = touchRef.current;
+      const container = containerRef.current;
+      if (!state || !container) return;
 
-        if (dx !== 0 || dy !== 0) {
-          container.scrollBy(dx, dy);
-          applyTouchCellAt(state, state.lastX, state.lastY);
+      if (state.mode === 'resize-col' && state.col !== undefined && state.colStartW !== undefined) {
+        const delta = state.lastX - state.startX;
+        const nextW = Math.max(56, Math.min(480, Math.round(state.colStartW + delta)));
+        latestRef.current.onResizeCol(state.col, nextW);
+        return;
+      }
+
+      if (state.mode === 'resize-row' && state.row !== undefined && state.rowStartH !== undefined) {
+        const delta = state.lastY - state.startY;
+        const nextH = Math.max(20, Math.min(240, Math.round(state.rowStartH + delta)));
+        latestRef.current.onResizeRow?.(state.row, nextH);
+        return;
+      }
+
+      if (
+        state.mode !== 'handle-start' &&
+        state.mode !== 'handle-end' &&
+        state.mode !== 'longpress-select' &&
+        state.mode !== 'formula'
+      ) {
+        return;
+      }
+
+      // Compute smooth delta-time auto-scroll near viewport edges (no DOM query inside loop)
+      const rect = state.containerRect ?? container.getBoundingClientRect();
+      state.containerRect = rect;
+      const edge = 44;
+      const dt = touchLastFrameTimeRef.current > 0 ? Math.min(32, now - touchLastFrameTimeRef.current) : 16;
+      const scale = dt / 16;
+      let dx = 0;
+      let dy = 0;
+      if (state.lastX < rect.left + edge) {
+        const depth = Math.min(edge, rect.left + edge - state.lastX);
+        dx = -Math.max(3, Math.round((depth * 0.42 + (depth / edge) * 6) * scale));
+      } else if (state.lastX > rect.right - edge) {
+        const depth = Math.min(edge, state.lastX - (rect.right - edge));
+        dx = Math.max(3, Math.round((depth * 0.42 + (depth / edge) * 6) * scale));
+      }
+      if (state.lastY < rect.top + edge) {
+        const depth = Math.min(edge, rect.top + edge - state.lastY);
+        dy = -Math.max(3, Math.round((depth * 0.42 + (depth / edge) * 6) * scale));
+      } else if (state.lastY > rect.bottom - edge) {
+        const depth = Math.min(edge, state.lastY - (rect.bottom - edge));
+        dy = Math.max(3, Math.round((depth * 0.42 + (depth / edge) * 6) * scale));
+      }
+
+      if (dx !== 0 || dy !== 0) {
+        const prevL = container.scrollLeft;
+        const prevT = container.scrollTop;
+        container.scrollLeft = prevL + dx;
+        container.scrollTop = prevT + dy;
+        applyTouchCellAt(state, state.lastX, state.lastY);
+        if (container.scrollLeft !== prevL || container.scrollTop !== prevT) {
+          touchLastFrameTimeRef.current = now;
+          touchRafRef.current = window.requestAnimationFrame(stepTouchFrame);
+          return;
         }
-      }, 24);
+      } else {
+        applyTouchCellAt(state, state.lastX, state.lastY);
+      }
+
+      touchLastFrameTimeRef.current = 0;
+    };
+
+    const scheduleTouchFrame = () => {
+      if (touchRafRef.current !== null) return;
+      touchRafRef.current = window.requestAnimationFrame(stepTouchFrame);
     };
 
     const clearTouchState = (state: TouchDragState | null) => {
       if (state?.timer !== null && state?.timer !== undefined) {
         window.clearTimeout(state.timer);
       }
-      stopAutoScroll();
+      stopTouchRaf();
       touchRef.current = null;
       setIsTouchSelecting(false);
     };
@@ -546,25 +757,17 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       state.lastY = touch.clientY;
 
       if (state.mode === 'longpress-pending') {
-        const dist = Math.hypot(touch.clientX - state.startX, touch.clientY - state.startY);
-        if (dist > 8) {
-          // User is scrolling — cancel long-press so native scroll feels instant
+        const dx = touch.clientX - state.startX;
+        const dy = touch.clientY - state.startY;
+        if (dx * dx + dy * dy > 64) {
+          // User is scrolling — cancel long-press immediately so native scroll feels instant
           clearTouchState(state);
         }
         return;
       }
 
-      if (state.mode === 'resize-col' && state.col !== undefined && state.colStartW !== undefined) {
-        e.preventDefault();
-        const delta = touch.clientX - state.startX;
-        const nextW = Math.max(56, Math.min(480, Math.round(state.colStartW + delta)));
-        latestRef.current.onResizeCol(state.col, nextW);
-        return;
-      }
-
       e.preventDefault();
-      applyTouchCellAt(state, touch.clientX, touch.clientY);
-      ensureAutoScroll();
+      scheduleTouchFrame();
     };
 
     const handleTouchEnd = (e: TouchEvent) => {
@@ -572,8 +775,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       if (!state) return;
 
       if (state.mode === 'longpress-pending') {
-        const dist = Math.hypot(state.lastX - state.startX, state.lastY - state.startY);
-        const shouldStartEdit = state.wasAlreadyActiveSingle && dist <= 8;
+        const dx = state.lastX - state.startX;
+        const dy = state.lastY - state.startY;
+        const shouldStartEdit = state.wasAlreadyActiveSingle && dx * dx + dy * dy <= 64;
         const anchor = state.anchor;
         clearTouchState(state);
         if (shouldStartEdit) {
@@ -584,9 +788,21 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         return;
       }
 
+      // Flush final touch coordinate so very quick flick-selects never miss the last cell
+      if (
+        state.mode === 'handle-start' ||
+        state.mode === 'handle-end' ||
+        state.mode === 'longpress-select' ||
+        state.mode === 'formula'
+      ) {
+        applyTouchCellAt(state, state.lastX, state.lastY);
+      }
+
       const wasFormula = state.mode === 'formula';
       if (state.mode === 'resize-col') {
         suppressColClickUntilRef.current = Date.now() + 400;
+      } else if (state.mode === 'resize-row') {
+        suppressRowClickUntilRef.current = Date.now() + 400;
       }
       suppressMouseUntilRef.current = Date.now() + 500;
       clearTouchState(state);
@@ -617,8 +833,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   }, []);
 
   const getColWidth = (col: number) => sheet.colWidths[col] ?? DEFAULT_COL_WIDTH;
-  const getRowHeight = (row: number) => sheet.rowHeights[row] ?? (isTouch ? 36 : DEFAULT_ROW_HEIGHT);
-  const headerH = isTouch ? 34 : 28;
+  const getRowHeight = (row: number) => sheet.rowHeights[row] ?? defaultRowH;
 
   const isCellSelected = (r: number, c: number) =>
     r >= norm.minRow && r <= norm.maxRow && c >= norm.minCol && c <= norm.maxCol;
@@ -659,6 +874,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       timer: null,
       anchor,
       lastCellKey: startKey,
+      containerRect: containerRef.current?.getBoundingClientRect() ?? null,
     };
     setIsTouchSelecting(true);
     try {
@@ -692,6 +908,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         timer: null,
         anchor: { row: r, col: c },
         lastCellKey: cellKey(r, c),
+        containerRect: containerRef.current?.getBoundingClientRect() ?? null,
       };
       setIsTouchSelecting(true);
       return;
@@ -707,6 +924,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       state.mode = 'longpress-select';
       state.timer = null;
       state.lastCellKey = cellKey(r, c);
+      state.containerRect = containerRef.current?.getBoundingClientRect() ?? null;
       setIsTouchSelecting(true);
       if (editingCell) {
         onCommitEdit('stay');
@@ -720,7 +938,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       } catch {
         // Ignore if unsupported
       }
-    }, 240);
+    }, 190);
 
     touchRef.current = {
       mode: 'longpress-pending',
@@ -732,6 +950,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       anchor: { row: r, col: c },
       wasAlreadyActiveSingle,
       lastCellKey: cellKey(r, c),
+      containerRect: containerRef.current?.getBoundingClientRect() ?? null,
     };
   };
 
@@ -804,7 +1023,6 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     }
   };
 
-  const totalWidth = 48 + cols.reduce((sum, c) => sum + getColWidth(c), 0);
   const frozenRowHeight = sheet.frozenRows > 0 ? getRowHeight(0) : 0;
 
   return (
@@ -840,6 +1058,12 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   end: { row: sheet.rowCount - 1, col: sheet.colCount - 1 },
                 });
               }}
+              onContextMenu={(e) => {
+                if (!onCornerContextMenu) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onCornerContextMenu(e);
+              }}
               title="Select all cells"
             />
             {cols.map((c) => {
@@ -852,7 +1076,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
               return (
                 <th
                   key={c}
-                  className={`relative border-b border-r border-slate-200 text-center text-[11px] font-semibold transition-colors cursor-pointer select-none ${
+                  className={`relative border-b border-r border-slate-200 text-center text-[11px] font-semibold cursor-pointer select-none ${
+                    isTouchSelecting ? '' : 'transition-colors'
+                  } ${
                     colSelected
                       ? 'bg-[#D1FAE5] text-[#065F46]'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
@@ -917,6 +1143,13 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       end: { row: sheet.rowCount - 1, col: c },
                     });
                   }}
+                  onContextMenu={(e) => {
+                    if (!onColHeaderContextMenu) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    suppressNextScrollRef.current = true;
+                    onColHeaderContextMenu(e, c);
+                  }}
                   title={`Click to select column ${colIndexToLetter(c)} · Drag or Shift+Click for range · Ctrl/Cmd+Click for multiple`}
                 >
                   {colIndexToLetter(c)}
@@ -964,35 +1197,154 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         <tbody>
           {rows.map((r) => {
             if (hiddenRows?.has(r)) return null;
-            const rowSelected = r >= norm.minRow && r <= norm.maxRow;
+            const rowSelected = selectedRowSet
+              ? selectedRowSet.has(r)
+              : r >= norm.minRow && r <= norm.maxRow;
+            const isFullRowSel =
+              selectedRowSet !== null ||
+              (norm.minCol === 0 && norm.maxCol === sheet.colCount - 1);
             const rowH = getRowHeight(r);
             const isFrozenRow = r < sheet.frozenRows;
             const stickyTop = isFrozenRow ? headerH + (r === 0 ? 0 : frozenRowHeight) : undefined;
+            const rowNum = r + 1;
+            const rowTables =
+              sheet.tables && sheet.tables.length > 0
+                ? sheet.tables.filter((t) => r >= t.range.minRow && r <= t.range.maxRow)
+                : null;
+            const rowRefHighlights =
+              refHighlights.length > 0
+                ? refHighlights.filter((h) => r >= h.minRow && r <= h.maxRow)
+                : null;
 
             return (
               <tr key={r} style={{ height: rowH }}>
                 {/* Row Number Header */}
                 <th
-                  className={`sticky left-0 border-b border-r border-slate-200 text-center font-mono text-[11px] font-medium tabular-nums cursor-pointer ${
-                    isFrozenRow ? 'z-20' : 'z-10'
-                  } ${
+                  className={`sticky left-0 border-b border-r border-slate-200 text-center font-mono text-[11px] font-medium tabular-nums cursor-pointer select-none ${
+                    isTouchSelecting ? '' : 'transition-colors'
+                  } ${isFrozenRow ? 'z-20' : 'z-10'} ${
                     rowSelected
                       ? 'bg-[#D1FAE5] text-[#065F46]'
                       : 'bg-slate-100 text-slate-500 hover:bg-slate-200/70'
                   }`}
                   style={isFrozenRow ? { top: stickyTop } : undefined}
-                  onClick={() =>
+                  onMouseDown={(e) => {
+                    if (isTouch || e.button !== 0) return;
+                    if (Date.now() < suppressRowClickUntilRef.current) return;
+                    e.preventDefault();
+                    const mod = e.metaKey || e.ctrlKey;
+                    if (mod && onSelectRows) {
+                      const base = selectedRowSet
+                        ? Array.from(selectedRowSet)
+                        : isFullRowSel
+                          ? Array.from(
+                              { length: norm.maxRow - norm.minRow + 1 },
+                              (_, i) => norm.minRow + i,
+                            )
+                          : [];
+                      const next = new Set(base);
+                      if (next.has(r)) {
+                        if (next.size > 1) next.delete(r);
+                      } else {
+                        next.add(r);
+                      }
+                      const sorted = Array.from(next).sort((a, b) => a - b);
+                      const anchor = next.has(r) ? r : sorted[sorted.length - 1];
+                      if (selection.end.row !== anchor || selection.end.col !== sheet.colCount - 1) {
+                        suppressNextScrollRef.current = true;
+                      }
+                      onSelectRows(sorted, anchor);
+                      return;
+                    }
+                    if (selection.end.row !== r || selection.end.col !== sheet.colCount - 1) {
+                      suppressNextScrollRef.current = true;
+                    }
+                    if (e.shiftKey) {
+                      const anchor = selection.start.row;
+                      onSelect({
+                        start: { row: anchor, col: 0 },
+                        end: { row: r, col: sheet.colCount - 1 },
+                      });
+                      return;
+                    }
+                    draggingRowAnchorRef.current = r;
                     onSelect({
                       start: { row: r, col: 0 },
                       end: { row: r, col: sheet.colCount - 1 },
-                    })
-                  }
+                    });
+                  }}
+                  onMouseEnter={() => {
+                    if (draggingRowAnchorRef.current === null || resizingRowRef.current) return;
+                    if (selection.end.row !== r || selection.end.col !== sheet.colCount - 1) {
+                      suppressNextScrollRef.current = true;
+                    }
+                    onSelect({
+                      start: { row: draggingRowAnchorRef.current, col: 0 },
+                      end: { row: r, col: sheet.colCount - 1 },
+                    });
+                  }}
+                  onClick={() => {
+                    if (!isTouch) return;
+                    if (Date.now() < suppressRowClickUntilRef.current) return;
+                    if (selection.end.row !== r || selection.end.col !== sheet.colCount - 1) {
+                      suppressNextScrollRef.current = true;
+                    }
+                    onSelect({
+                      start: { row: r, col: 0 },
+                      end: { row: r, col: sheet.colCount - 1 },
+                    });
+                  }}
+                  onContextMenu={(e) => {
+                    if (!onRowHeaderContextMenu) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    suppressNextScrollRef.current = true;
+                    onRowHeaderContextMenu(e, r);
+                  }}
+                  title={`Click to select row ${rowNum} · Drag or Shift+Click for range · Ctrl/Cmd+Click for multiple`}
                 >
-                  {r + 1}
+                  {rowNum}
+                  {onResizeRow && (
+                    <span
+                      className={`absolute inset-x-0 cursor-row-resize hover:bg-[#0D6E52]/60 ${
+                        isTouch ? '-bottom-2 h-4 touch-none z-10' : 'bottom-0 h-1.5'
+                      }`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                      }}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        suppressRowClickUntilRef.current = Date.now() + 250;
+                        resizingRowRef.current = {
+                          row: r,
+                          startY: e.clientY,
+                          startH: getRowHeight(r),
+                        };
+                      }}
+                      onTouchStart={(e) => {
+                        const touch = e.touches[0];
+                        if (!touch) return;
+                        e.stopPropagation();
+                        suppressRowClickUntilRef.current = Date.now() + 400;
+                        touchRef.current = {
+                          mode: 'resize-row',
+                          startX: touch.clientX,
+                          startY: touch.clientY,
+                          lastX: touch.clientX,
+                          lastY: touch.clientY,
+                          timer: null,
+                          anchor: { row: r, col: 0 },
+                          row: r,
+                          rowStartH: getRowHeight(r),
+                        };
+                      }}
+                    />
+                  )}
                 </th>
 
                 {cols.map((c) => {
-                  const k = cellKey(r, c);
+                  const k = `${colLetters[c]}${rowNum}`;
                   // Skip cells covered by a merged region's top-left anchor
                   if (mergeLookup.covered.has(k)) {
                     // Edge case: if anchor row is hidden by filter, render a blank spacer cell so table columns stay aligned
@@ -1029,15 +1381,35 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const isActive = selection.start.row === r && selection.start.col === c;
                   const isEditing =
                     editingCell !== null && editingCell.row === r && editingCell.col === c;
-                  const inMultiColSel =
-                    selectedColSet !== null &&
-                    selectedColSet.has(c) &&
-                    (!merge ||
-                      Array.from({ length: mergeEndCol - c + 1 }, (_, i) => c + i).some((colIdx) =>
-                        selectedColSet.has(colIdx),
-                      ));
+                  let inMultiColSel = false;
+                  if (selectedColSet !== null) {
+                    if (!merge) {
+                      inMultiColSel = selectedColSet.has(c);
+                    } else {
+                      for (let colIdx = c; colIdx <= mergeEndCol; colIdx++) {
+                        if (selectedColSet.has(colIdx)) {
+                          inMultiColSel = true;
+                          break;
+                        }
+                      }
+                    }
+                  }
+                  let inMultiRowSel = false;
+                  if (selectedRowSet !== null) {
+                    if (!merge) {
+                      inMultiRowSel = selectedRowSet.has(r);
+                    } else {
+                      for (let rowIdx = r; rowIdx <= mergeEndRow; rowIdx++) {
+                        if (selectedRowSet.has(rowIdx)) {
+                          inMultiRowSel = true;
+                          break;
+                        }
+                      }
+                    }
+                  }
                   const selected =
                     inMultiColSel ||
+                    inMultiRowSel ||
                     (merge
                       ? rangesOverlap(norm, {
                           minRow: r,
@@ -1053,18 +1425,25 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const isSingleMergedSelection =
                     merge !== undefined &&
                     !selectedColSet &&
+                    !selectedRowSet &&
                     norm.minRow === r &&
                     norm.maxRow === mergeEndRow &&
                     norm.minCol === c &&
                     norm.maxCol === mergeEndCol;
                   const isMulti =
                     (selectedColSet !== null && selectedColSet.size > 1) ||
+                    (selectedRowSet !== null && selectedRowSet.size > 1) ||
                     (!isSingleMergedSelection &&
                       (norm.minRow !== norm.maxRow || norm.minCol !== norm.maxCol));
 
+                  const temporalFmt = isTemporalFormat(style?.numFormat)
+                    ? style.numFormat
+                    : undefined;
                   const align =
                     style?.align ??
-                    (typeof val === 'number' || typeof val === 'boolean' ? 'right' : 'left');
+                    (typeof val === 'number' || typeof val === 'boolean' || temporalFmt
+                      ? 'right'
+                      : 'left');
 
                   const textDecoration = [
                     style?.underline ? 'underline' : '',
@@ -1091,16 +1470,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const isColumnFiltered =
                     isFilterHeaderCell && autoFilter !== undefined && c in autoFilter.columns;
 
-                  // Distinct structured table styling
+                  // Distinct structured table styling (row-filtered lookup avoids scanning all tables per cell)
                   const cellTable =
-                    sheet.tables && sheet.tables.length > 0
-                      ? sheet.tables.find(
-                          (t) =>
-                            r >= t.range.minRow &&
-                            r <= t.range.maxRow &&
-                            c >= t.range.minCol &&
-                            c <= t.range.maxCol,
-                        )
+                    rowTables && rowTables.length > 0
+                      ? rowTables.find((t) => c >= t.range.minCol && c <= t.range.maxCol)
                       : undefined;
                   const tableTheme = cellTable ? getTableTheme(cellTable.style) : undefined;
                   const isTableHeaderCell = Boolean(
@@ -1121,6 +1494,19 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const isTableLeftEdge = Boolean(cellTable && c === cellTable.range.minCol);
                   const isTableRightEdge = Boolean(cellTable && mergeEndCol === cellTable.range.maxCol);
                   const isTableBottomRightCorner = isTableBottomEdge && isTableRightEdge;
+                  const showTableAddColBtn = Boolean(
+                    onQuickAddTableColumn &&
+                      cellTable &&
+                      cellTable.hasHeaders &&
+                      r === cellTable.range.minRow &&
+                      isTableRightEdge &&
+                      selection.start.row === cellTable.range.minRow &&
+                      selection.start.col >= cellTable.range.minCol &&
+                      selection.start.col <= cellTable.range.maxCol &&
+                      !isFormulaMode &&
+                      !isEditing,
+                  );
+                  const isLastSheetCol = mergeEndCol === sheet.colCount - 1;
 
                   const tableDefaultBg = cellTable && tableTheme
                     ? isTableHeaderCell
@@ -1211,30 +1597,32 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     top: isFrozenRow ? stickyTop : undefined,
                   };
 
-                  // Highlight outer edges of selection range cleanly (respecting merged bounds & non-contiguous columns)
+                  // Highlight outer edges of selection range cleanly (respecting merged bounds & non-contiguous columns/rows)
                   const selTop = selectedColSet
                     ? inMultiColSel && r === 0
-                    : selected && r === norm.minRow;
+                    : selectedRowSet
+                      ? inMultiRowSel && !selectedRowSet.has(r - 1)
+                      : selected && r === norm.minRow;
                   const selBottom = selectedColSet
                     ? inMultiColSel && mergeEndRow === sheet.rowCount - 1
-                    : selected && mergeEndRow === norm.maxRow;
+                    : selectedRowSet
+                      ? inMultiRowSel && !selectedRowSet.has(mergeEndRow + 1)
+                      : selected && mergeEndRow === norm.maxRow;
                   const selLeft = selectedColSet
                     ? inMultiColSel && !selectedColSet.has(c - 1)
-                    : selected && c === norm.minCol;
+                    : selectedRowSet
+                      ? inMultiRowSel && c === 0
+                      : selected && c === norm.minCol;
                   const selRight = selectedColSet
                     ? inMultiColSel && !selectedColSet.has(mergeEndCol + 1)
-                    : selected && mergeEndCol === norm.maxCol;
+                    : selectedRowSet
+                      ? inMultiRowSel && mergeEndCol === sheet.colCount - 1
+                      : selected && mergeEndCol === norm.maxCol;
 
-                  // Highlight cells referenced inside the active formula
+                  // Highlight cells referenced inside the active formula (row-filtered lookup)
                   const matchedRef =
-                    !isEditing && refHighlights.length > 0
-                      ? refHighlights.find(
-                          (h) =>
-                            r >= h.minRow &&
-                            r <= h.maxRow &&
-                            c >= h.minCol &&
-                            c <= h.maxCol,
-                        )
+                    !isEditing && rowRefHighlights && rowRefHighlights.length > 0
+                      ? rowRefHighlights.find((h) => c >= h.minCol && c <= h.maxCol)
                       : undefined;
 
                   // Highlight cells powering the currently selected floating chart
@@ -1248,11 +1636,21 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     mergeEndCol >= selectedChartRange.minCol;
 
                   const display = formatDisplayValue(val, style);
+                  const temporalHint =
+                    temporalFmt && !cell?.raw?.startsWith('=')
+                      ? temporalFmt === 'date'
+                        ? 'Double-click to pick date'
+                        : temporalFmt === 'time'
+                          ? 'Double-click to pick time'
+                          : temporalFmt === 'timestamp'
+                            ? 'Double-click to pick timestamp'
+                            : 'Double-click to pick date & time'
+                      : undefined;
                   const cellTitle = spillErrMsg
                     ? `#SPILL! — ${spillErrMsg}`
                     : isSpillChild
                       ? `Spilled from ${spilledFrom[k]}`
-                      : undefined;
+                      : temporalHint;
 
                   return (
                     <td
@@ -1266,12 +1664,24 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       onMouseDown={(e) => handleCellMouseDown(e, r, c)}
                       onMouseEnter={() => handleCellMouseEnter(r, c)}
                       onTouchStart={(e) => handleCellTouchStart(e, r, c)}
+                      onContextMenu={(e) => {
+                        if (!onCellContextMenu || isEditing) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onCellContextMenu(e, { row: r, col: c });
+                      }}
                       onDoubleClick={() => {
                         if (!isFormulaMode) onStartEdit({ row: r, col: c });
                       }}
                       style={tdStyle}
                       className={`relative border-b border-r border-slate-200 px-2 py-0 text-[13px] leading-tight align-middle tabular-nums ${
-                        isFrozenRow ? 'sticky z-[15]' : ''
+                        showTableAddColBtn
+                          ? isFrozenRow
+                            ? 'sticky z-[17]'
+                            : 'z-[17]'
+                          : isFrozenRow
+                            ? 'sticky z-[15]'
+                            : ''
                       } ${style?.wrap ? 'whitespace-normal break-words py-1' : 'whitespace-nowrap'} ${
                         isErr ? 'font-medium' : ''
                       } ${inFill ? 'bg-emerald-50/70' : ''} ${
@@ -1279,49 +1689,131 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       }`}
                     >
                       {isEditing ? (
-                        <input
-                          ref={inputRef}
-                          value={editValue}
-                          enterKeyHint="done"
-                          onFocus={onCellInputFocus}
-                          onChange={(e) => {
-                            onEditChange(e.target.value);
-                            onCellCaretChange(
-                              e.target.selectionStart ?? e.target.value.length,
-                              e.target.selectionEnd ?? e.target.value.length,
-                            );
-                          }}
-                          onSelect={(e) => {
-                            const el = e.currentTarget;
-                            onCellCaretChange(
-                              el.selectionStart ?? el.value.length,
-                              el.selectionEnd ?? el.value.length,
-                            );
-                          }}
-                          onKeyDown={(e) => {
-                            if (onEditKeyDown?.(e)) return;
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              onCommitEdit(e.shiftKey ? 'up' : 'down');
-                            } else if (e.key === 'Tab') {
-                              e.preventDefault();
-                              onCommitEdit(e.shiftKey ? 'left' : 'right');
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              onCancelEdit();
+                        temporalFmt &&
+                        !editValue.startsWith('=') &&
+                        (editValue.trim() === '' ||
+                          (!/^\d{1,4}$/.test(editValue.trim()) &&
+                            parseDateOrTimestamp(editValue) !== null)) ? (
+                          <input
+                            ref={inputRef}
+                            type={
+                              temporalFmt === 'date'
+                                ? 'date'
+                                : temporalFmt === 'time'
+                                  ? 'time'
+                                  : 'datetime-local'
                             }
-                          }}
-                          className="absolute inset-0 z-30 h-full w-full bg-white px-2 text-[16px] sm:text-[13px] text-slate-900 font-mono outline-2 outline-[#0D6E52] -outline-offset-2 select-text"
-                        />
+                            step={
+                              temporalFmt === 'timestamp' || temporalFmt === 'time'
+                                ? 1
+                                : undefined
+                            }
+                            value={toDateInputValue(editValue, temporalFmt)}
+                            onFocus={onCellInputFocus}
+                            onChange={(e) => {
+                              onEditChange(fromDateInputValue(e.target.value, temporalFmt));
+                            }}
+                            onKeyDown={(e) => {
+                              if (onEditKeyDown?.(e)) return;
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                onCommitEdit(e.shiftKey ? 'up' : 'down');
+                              } else if (e.key === 'Tab') {
+                                e.preventDefault();
+                                onCommitEdit(e.shiftKey ? 'left' : 'right');
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                onCancelEdit();
+                              }
+                            }}
+                            className="absolute inset-0 z-30 h-full w-full min-w-[140px] bg-white px-2 text-[16px] sm:text-[12px] text-slate-900 font-mono outline-2 outline-[#0D6E52] -outline-offset-2 select-text"
+                          />
+                        ) : (
+                          <input
+                            ref={inputRef}
+                            value={editValue}
+                            enterKeyHint="done"
+                            onFocus={onCellInputFocus}
+                            onChange={(e) => {
+                              onEditChange(e.target.value);
+                              onCellCaretChange(
+                                e.target.selectionStart ?? e.target.value.length,
+                                e.target.selectionEnd ?? e.target.value.length,
+                              );
+                            }}
+                            onSelect={(e) => {
+                              const el = e.currentTarget;
+                              onCellCaretChange(
+                                el.selectionStart ?? el.value.length,
+                                el.selectionEnd ?? el.value.length,
+                              );
+                            }}
+                            onKeyDown={(e) => {
+                              if (onEditKeyDown?.(e)) return;
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                onCommitEdit(e.shiftKey ? 'up' : 'down');
+                              } else if (e.key === 'Tab') {
+                                e.preventDefault();
+                                onCommitEdit(e.shiftKey ? 'left' : 'right');
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                onCancelEdit();
+                              }
+                            }}
+                            className="absolute inset-0 z-30 h-full w-full bg-white px-2 text-[16px] sm:text-[13px] text-slate-900 font-mono outline-2 outline-[#0D6E52] -outline-offset-2 select-text"
+                          />
+                        )
                       ) : (
                         <>
                           <span
                             className={`block w-full overflow-hidden text-ellipsis min-h-[1em] ${
-                              isFilterHeaderCell ? 'pr-6' : ''
+                              isFilterHeaderCell
+                                ? showTableAddColBtn && isLastSheetCol
+                                  ? 'pr-12'
+                                  : 'pr-6'
+                                : showTableAddColBtn && isLastSheetCol
+                                  ? 'pr-7'
+                                  : ''
                             }`}
                           >
                             {display}
                           </span>
+                          {showTableAddColBtn && cellTable && onQuickAddTableColumn && (
+                            <button
+                              type="button"
+                              data-table-add-col={cellTable.id}
+                              aria-label={`Add column to ${cellTable.name}`}
+                              title={`Add column to ${cellTable.name}`}
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                e.preventDefault();
+                              }}
+                              onTouchStart={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onQuickAddTableColumn(cellTable.id);
+                              }}
+                              className={`absolute top-1/2 -translate-y-1/2 z-[18] flex items-center justify-center rounded-md border border-[#0D6E52]/50 bg-white text-[#0D6E52] shadow-sm transition-colors hover:border-[#0D6E52] hover:bg-[#ECFDF5] cursor-pointer ${
+                                isTouch ? 'h-6 w-6' : 'h-[20px] w-[20px]'
+                              } ${
+                                isLastSheetCol
+                                  ? isFilterHeaderCell
+                                    ? 'right-7'
+                                    : 'right-1'
+                                  : isTouch
+                                    ? '-right-[28px]'
+                                    : '-right-[24px]'
+                              }`}
+                            >
+                              <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
+                            </button>
+                          )}
                           {isFilterHeaderCell && onOpenFilterMenu && (
                             <button
                               type="button"
@@ -1459,15 +1951,15 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         <span className="pointer-events-none absolute inset-0 border border-dashed border-[#0D6E52] z-10" />
                       )}
 
-                      {/* Touch Selection Corner Handles (Top-left & Bottom-right draggable circles) */}
+                      {/* Touch Selection Corner Handles (Generous 44px hit targets, zero transition lag) */}
                       {isTouch && !isFormulaMode && isRangeStartCorner && (
                         <span
                           onTouchStart={(e) => startTouchHandleDrag(e, 'handle-start')}
-                          className="absolute -top-[18px] -left-[18px] z-[18] flex h-9 w-9 items-center justify-center touch-none"
+                          className="absolute -top-[22px] -left-[22px] z-[18] flex h-11 w-11 items-center justify-center touch-none"
                           aria-label="Drag to resize selection"
                         >
                           <span
-                            className={`h-3 w-3 rounded-full border-2 border-white bg-[#0D6E52] shadow-sm transition-transform ${
+                            className={`h-3.5 w-3.5 rounded-full border-2 border-white bg-[#0D6E52] shadow-sm ${
                               isTouchSelecting ? 'scale-125 ring-2 ring-[#0D6E52]/30' : ''
                             }`}
                           />
@@ -1477,11 +1969,11 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       {isTouch && !isFormulaMode && isRangeCorner && (
                         <span
                           onTouchStart={(e) => startTouchHandleDrag(e, 'handle-end')}
-                          className="absolute -bottom-[18px] -right-[18px] z-[18] flex h-9 w-9 items-center justify-center touch-none"
+                          className="absolute -bottom-[22px] -right-[22px] z-[18] flex h-11 w-11 items-center justify-center touch-none"
                           aria-label="Drag to extend selection"
                         >
                           <span
-                            className={`h-3 w-3 rounded-full border-2 border-white bg-[#0D6E52] shadow-sm transition-transform ${
+                            className={`h-3.5 w-3.5 rounded-full border-2 border-white bg-[#0D6E52] shadow-sm ${
                               isTouchSelecting ? 'scale-125 ring-2 ring-[#0D6E52]/30' : ''
                             }`}
                           />
@@ -1527,6 +2019,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
             onDuplicateChart={onDuplicateChart}
             onDeleteChart={onDeleteChart}
             onCommitChartLayout={onCommitChartLayout}
+            onChartContextMenu={onChartContextMenu}
           />
         )}
 

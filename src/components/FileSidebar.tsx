@@ -12,6 +12,7 @@ import {
   FolderPlus,
   HardDrive,
   Link2,
+  ListPlus,
   MoreHorizontal,
   PanelLeft,
   PanelRight,
@@ -29,6 +30,7 @@ import {
   isSqliteFile,
   supportsLocalFolderAccess,
 } from '../storage/fileSystem';
+import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 
 interface FileSidebarProps {
   open: boolean;
@@ -59,6 +61,7 @@ interface FileSidebarProps {
   onRequestDelete: (entry: WorkspaceEntry) => void;
   onCopyLink: (entry: WorkspaceEntry) => void;
   onDragMove: (srcPath: string, destDir: string) => void;
+  onOpenDataEntry?: () => void;
 }
 
 export const FileSidebar: React.FC<FileSidebarProps> = ({
@@ -90,9 +93,15 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   onRequestDelete,
   onCopyLink,
   onDragMove,
+  onOpenDataEntry,
 }) => {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['Templates']));
   const [menuPath, setMenuPath] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    entry: WorkspaceEntry;
+  } | null>(null);
   const [rootPickerOpen, setRootPickerOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
@@ -287,6 +296,12 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
             }}
             onDrop={(e) => {
               if (isDir) handleDropOnFolder(e, entry.path);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setMenuPath(null);
+              setContextMenu({ x: e.clientX, y: e.clientY, entry });
             }}
             className={`group relative flex items-center gap-1 pr-2 py-1.5 text-xs select-none transition-colors rounded-md mx-1.5 min-h-[34px] md:min-h-[30px] ${
               isDropOver
@@ -711,6 +726,27 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
         </div>
       )}
 
+      {/* Data Entry Quick Launch */}
+      {onOpenDataEntry && (
+        <div className="border-b border-slate-200/80 px-2.5 pt-2.5 pb-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (!isDesktop) onCloseMobile();
+              onOpenDataEntry();
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-lg bg-[#0D6E52] px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#065F46] transition-colors cursor-pointer"
+            title="Enter data via Table Forms or SQLite Editor"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <ListPlus className="h-4 w-4 shrink-0" />
+              <span className="truncate">Data Entry</span>
+            </span>
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-80" />
+          </button>
+        </div>
+      )}
+
       {/* Action Row */}
       <div className="flex items-center justify-between px-2.5 py-2 border-b border-slate-200/80">
         <div className="flex items-center gap-1">
@@ -802,50 +838,163 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
     </aside>
   );
 
+  const sidebarMenuItems: ContextMenuItem[] = (() => {
+    if (!contextMenu) return [];
+    const entry = contextMenu.entry;
+    const isDir = entry.type === 'directory';
+    const isDb = !isDir && isSqliteFile(entry.name);
+    const isSheet = !isDir && isSpreadsheetFile(entry.name);
+    const out: ContextMenuItem[] = [
+      { type: 'header', id: 'hdr', label: entry.name },
+    ];
+    if (isDir) {
+      out.push(
+        {
+          id: 'new-file',
+          label: 'New file here',
+          icon: <FilePlus className="h-3.5 w-3.5" />,
+          onSelect: () => {
+            setExpanded((prev) => new Set(prev).add(entry.path));
+            onRequestNewFile(entry.path);
+          },
+        },
+        {
+          id: 'new-folder',
+          label: 'New folder here',
+          icon: <FolderPlus className="h-3.5 w-3.5" />,
+          onSelect: () => {
+            setExpanded((prev) => new Set(prev).add(entry.path));
+            onRequestNewFolder(entry.path);
+          },
+        },
+        { type: 'separator', id: 'sep-dir' },
+      );
+    } else if (isSheet || isDb) {
+      out.push({
+        id: 'open',
+        label: 'Open',
+        icon: isDb ? <Database className="h-3.5 w-3.5" /> : <FileSpreadsheet className="h-3.5 w-3.5" />,
+        onSelect: () => {
+          onOpenFile(entry);
+          if (!isDesktop) onCloseMobile();
+        },
+      });
+      if (isSheet && onOpenSplit) {
+        out.push(
+          {
+            id: 'split-left',
+            label: 'Split left',
+            icon: <PanelLeft className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              onOpenSplit(entry, 'left');
+              if (!isDesktop) onCloseMobile();
+            },
+          },
+          {
+            id: 'split-right',
+            label: 'Split right',
+            icon: <PanelRight className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              onOpenSplit(entry, 'right');
+              if (!isDesktop) onCloseMobile();
+            },
+          },
+        );
+      }
+      if (isSheet) {
+        out.push({
+          id: 'copy-link',
+          label: 'Copy link',
+          icon: <Link2 className="h-3.5 w-3.5" />,
+          onSelect: () => onCopyLink(entry),
+        });
+      }
+      out.push({ type: 'separator', id: 'sep-open' });
+    }
+    out.push(
+      {
+        id: 'move',
+        label: 'Move to…',
+        icon: <FolderInput className="h-3.5 w-3.5" />,
+        onSelect: () => onRequestMove(entry),
+      },
+      {
+        id: 'rename',
+        label: 'Rename',
+        icon: <Pencil className="h-3.5 w-3.5" />,
+        onSelect: () => onRequestRename(entry),
+      },
+      { type: 'separator', id: 'sep-del' },
+      {
+        id: 'delete',
+        label: 'Delete',
+        icon: <Trash2 className="h-3.5 w-3.5" />,
+        danger: true,
+        onSelect: () => onRequestDelete(entry),
+      },
+    );
+    return out;
+  })();
+
+  const contextMenuEl = contextMenu ? (
+    <ContextMenu
+      x={contextMenu.x}
+      y={contextMenu.y}
+      items={sidebarMenuItems}
+      onClose={() => setContextMenu(null)}
+    />
+  ) : null;
+
   if (isDesktop) {
     return (
-      <div
-        className={`relative flex h-full shrink-0 ${
-          open ? '' : 'w-0 overflow-hidden'
-        } ${sidebarResizing ? 'select-none' : 'transition-[width] duration-150'}`}
-        style={open ? { width: desktopWidth } : undefined}
-      >
-        {sidebarContent}
-        {open && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize sidebar"
-            aria-valuemin={180}
-            aria-valuemax={480}
-            aria-valuenow={desktopWidth}
-            title="Drag to resize sidebar · Double-click to reset"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              resizeStartRef.current = { startX: e.clientX, startW: desktopWidth };
-              setSidebarResizing(true);
-            }}
-            onDoubleClick={() => {
-              setDesktopWidth(256);
-              try {
-                window.localStorage.setItem('foliosheets-sidebar-width', '256');
-              } catch {
-                // Ignore storage errors
-              }
-            }}
-            className={`absolute -right-[3px] top-0 bottom-0 z-20 w-1.5 cursor-col-resize transition-colors ${
-              sidebarResizing ? 'bg-[#0D6E52]/55' : 'hover:bg-[#0D6E52]/30'
-            }`}
-          />
-        )}
-      </div>
+      <>
+        <div
+          className={`relative flex h-full shrink-0 ${
+            open ? '' : 'w-0 overflow-hidden'
+          } ${sidebarResizing ? 'select-none' : 'transition-[width] duration-150'}`}
+          style={open ? { width: desktopWidth } : undefined}
+        >
+          {sidebarContent}
+          {open && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize sidebar"
+              aria-valuemin={180}
+              aria-valuemax={480}
+              aria-valuenow={desktopWidth}
+              title="Drag to resize sidebar · Double-click to reset"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                resizeStartRef.current = { startX: e.clientX, startW: desktopWidth };
+                setSidebarResizing(true);
+              }}
+              onDoubleClick={() => {
+                setDesktopWidth(256);
+                try {
+                  window.localStorage.setItem('foliosheets-sidebar-width', '256');
+                } catch {
+                  // Ignore storage errors
+                }
+              }}
+              className={`absolute -right-[3px] top-0 bottom-0 z-20 w-1.5 cursor-col-resize transition-colors ${
+                sidebarResizing ? 'bg-[#0D6E52]/55' : 'hover:bg-[#0D6E52]/30'
+              }`}
+            />
+          )}
+        </div>
+        {contextMenuEl}
+      </>
     );
   }
 
   return open ? (
-    <div className="fixed inset-0 z-40 flex">
-      <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]" onClick={onCloseMobile} />
-      <div className="relative z-10 h-full shadow-2xl">{sidebarContent}</div>
-    </div>
+    <>
+      <div className="fixed inset-0 z-40 flex">
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]" onClick={onCloseMobile} />
+        <div className="relative z-10 h-full shadow-2xl">{sidebarContent}</div>
+      </div>
+      {contextMenuEl}
+    </>
   ) : null;
 };

@@ -1,4 +1,10 @@
-import type { EvalValue } from './types';
+import type { EvalValue, NumberFormatType } from './types';
+
+export type TemporalFormatType = 'date' | 'datetime' | 'time' | 'timestamp';
+
+export function isTemporalFormat(fmt?: NumberFormatType): fmt is TemporalFormatType {
+  return fmt === 'date' || fmt === 'datetime' || fmt === 'time' || fmt === 'timestamp';
+}
 
 export interface ParsedDate {
   year: number;
@@ -173,9 +179,27 @@ export function parseDateString(raw: string): ParsedDate | null {
 
   // 1) ISO: YYYY-MM-DD or YYYY/MM/DD with optional time & optional Z/offset
   const iso = s.match(
-    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:\s*(AM|PM))?(?:Z|[+-]\d{2}:?\d{2})?)?$/i,
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:\s*(AM|PM))?(Z|[+-]\d{2}:?\d{2})?)?$/i,
   );
   if (iso) {
+    // If an explicit timezone designator (Z or ±HH:MM) is present, convert to local wall-clock time
+    if (iso[9]) {
+      const normalizedIso = s.replace(' ', 'T');
+      const nativeDate = new Date(normalizedIso);
+      if (!Number.isNaN(nativeDate.getTime())) {
+        return {
+          year: nativeDate.getFullYear(),
+          month: nativeDate.getMonth() + 1,
+          day: nativeDate.getDate(),
+          hour: nativeDate.getHours(),
+          minute: nativeDate.getMinutes(),
+          second: nativeDate.getSeconds(),
+          ms: nativeDate.getMilliseconds(),
+          hasTime: true,
+          timeOnly: false,
+        };
+      }
+    }
     const year = parseInt(iso[1], 10);
     const month = parseInt(iso[2], 10);
     const day = parseInt(iso[3], 10);
@@ -291,6 +315,102 @@ export function parseDateString(raw: string): ParsedDate | null {
   }
 
   return null;
+}
+
+export function unixTimestampToParsedDate(num: number): ParsedDate | null {
+  if (!Number.isFinite(num)) return null;
+  let ms: number | null = null;
+  // 12–14 digits: Unix epoch milliseconds (e.g. 1766413805000)
+  if (num >= 100_000_000_000 && num <= 9_999_999_999_999) {
+    ms = Math.round(num);
+  } else if (num >= 1_000_000_000 && num <= 9_999_999_999) {
+    // 10 digits: Unix epoch seconds (e.g. 1766413805)
+    ms = Math.round(num * 1000);
+  }
+  if (ms === null) return null;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  return {
+    year: d.getFullYear(),
+    month: d.getMonth() + 1,
+    day: d.getDate(),
+    hour: d.getHours(),
+    minute: d.getMinutes(),
+    second: d.getSeconds(),
+    ms: d.getMilliseconds(),
+    hasTime: true,
+    timeOnly: false,
+  };
+}
+
+export function parseDateOrTimestamp(val: EvalValue): ParsedDate | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'boolean') return null;
+  if (typeof val === 'number') {
+    return unixTimestampToParsedDate(val) ?? serialToParsedDate(val);
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (/^\d{9,14}(\.\d+)?$/.test(trimmed)) {
+      const fromUnix = unixTimestampToParsedDate(Number(trimmed));
+      if (fromUnix) return fromUnix;
+    }
+    return parseDateString(trimmed);
+  }
+  return null;
+}
+
+export function formatDateByStyle(pd: ParsedDate, fmt: TemporalFormatType): string {
+  const monthShort = MONTH_ABBR[pd.month - 1];
+  const datePart = `${monthShort} ${pd.day}, ${pd.year}`;
+  const hour12 = pd.hour % 12 || 12;
+  const ampm = pd.hour < 12 ? 'AM' : 'PM';
+  const minPad = String(pd.minute).padStart(2, '0');
+  const secPad = String(pd.second).padStart(2, '0');
+
+  if (fmt === 'date') {
+    return datePart;
+  }
+  if (fmt === 'time') {
+    return pd.second > 0 ? `${hour12}:${minPad}:${secPad} ${ampm}` : `${hour12}:${minPad} ${ampm}`;
+  }
+  if (fmt === 'datetime') {
+    return `${datePart} ${hour12}:${minPad} ${ampm}`;
+  }
+  // 'timestamp' -> unambiguous sortable ISO-style timestamp
+  return `${formatIsoDate(pd.year, pd.month, pd.day)} ${formatIsoTime(pd.hour, pd.minute, pd.second)}`;
+}
+
+export function toDateInputValue(val: EvalValue, mode: TemporalFormatType): string {
+  const pd = parseDateOrTimestamp(val);
+  if (!pd) return '';
+  if (mode === 'date') {
+    return formatIsoDate(pd.year, pd.month, pd.day);
+  }
+  if (mode === 'time') {
+    return formatIsoTime(pd.hour, pd.minute, pd.second);
+  }
+  if (mode === 'datetime') {
+    const dateStr = formatIsoDate(pd.year, pd.month, pd.day);
+    const hh = String(pd.hour).padStart(2, '0');
+    const mm = String(pd.minute).padStart(2, '0');
+    return `${dateStr}T${hh}:${mm}`;
+  }
+  // 'timestamp'
+  return `${formatIsoDate(pd.year, pd.month, pd.day)}T${formatIsoTime(pd.hour, pd.minute, pd.second)}`;
+}
+
+export function fromDateInputValue(inputVal: string, mode: TemporalFormatType): string {
+  const trimmed = inputVal.trim();
+  if (!trimmed) return '';
+  if (mode === 'date') return trimmed;
+  if (mode === 'time') return trimmed.length === 5 ? `${trimmed}:00` : trimmed;
+  // Convert HTML datetime-local ("YYYY-MM-DDTHH:mm[:ss]") to clean spreadsheet timestamp
+  const normalized = trimmed.replace('T', ' ');
+  if (mode === 'timestamp' && normalized.length === 16) {
+    return `${normalized}:00`;
+  }
+  return normalized;
 }
 
 export function parseSpreadsheetDate(val: EvalValue): ParsedDate | null {
