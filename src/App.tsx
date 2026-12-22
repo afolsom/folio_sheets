@@ -6,8 +6,10 @@ import {
   BookOpen,
   Calendar,
   Check,
+  ChevronDown,
   ChevronRight,
   ClipboardPaste,
+  Code2,
   Columns3,
   Copy,
   Database,
@@ -36,6 +38,7 @@ import {
   Split,
   Table2,
   Trash2,
+  Unlink2,
   X,
 } from 'lucide-react';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -71,6 +74,9 @@ const SqliteExplorerModal = React.lazy(() =>
 );
 const SqlNewColumnsModal = React.lazy(() =>
   import('./components/SqlNewColumnsModal').then((m) => ({ default: m.SqlNewColumnsModal })),
+);
+const SqlQueryInspectorModal = React.lazy(() =>
+  import('./components/SqlQueryInspectorModal').then((m) => ({ default: m.SqlQueryInspectorModal })),
 );
 const TableModal = React.lazy(() =>
   import('./components/TableModal').then((m) => ({ default: m.TableModal })),
@@ -321,6 +327,14 @@ export default function App() {
   const [sqliteError, setSqliteError] = useState<string | null>(null);
   const [sqliteDirty, setSqliteDirty] = useState(false);
   const [sqlRefreshing, setSqlRefreshing] = useState(false);
+  const [sqlMenuOpen, setSqlMenuOpen] = useState(false);
+  const [sqlInspectorState, setSqlInspectorState] = useState<{
+    sheetId: string;
+    tableId: string | null;
+    targetLabel: string;
+    source: SheetSqlSource;
+  } | null>(null);
+  const sqlMenuRef = useRef<HTMLDivElement>(null);
   const [pendingSqlNewColumns, setPendingSqlNewColumns] = useState<{
     sheetId: string;
     tableId: string;
@@ -3382,6 +3396,77 @@ export default function App() {
     [applySqlRefreshFromSession, showToast],
   );
 
+  const handleUnlinkSqlQuery = useCallback(
+    (sheetId: string, tableId: string | null) => {
+      const targetSheet = docRef.current?.workbook.sheets.find((s) => s.id === sheetId);
+      if (!targetSheet) return;
+      const targetTable = tableId
+        ? targetSheet.tables?.find((t) => t.id === tableId)
+        : undefined;
+      const targetSource = targetTable?.sqlSource ?? targetSheet.sqlSource;
+      if (!targetSource) return;
+
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId) return s;
+          if (targetTable) {
+            const nextTables = (s.tables ?? []).map((t) => {
+              if (t.id !== targetTable.id || !t.sqlSource) return t;
+              const { sqlSource: _omit, ...rest } = t;
+              return rest;
+            });
+            const clearSheetSql = Boolean(
+              s.sqlSource &&
+                (s.sqlSource.tableId === targetTable.id ||
+                  (!s.sqlSource.tableId &&
+                    s.sqlSource.tableName?.toLowerCase() === targetTable.name.toLowerCase()) ||
+                  (s.sqlSource.query === targetSource.query &&
+                    s.sqlSource.fileName === targetSource.fileName)),
+            );
+            const { sqlSource: _sheetOmit, ...sheetRest } = s;
+            return {
+              ...sheetRest,
+              ...(clearSheetSql || !s.sqlSource ? {} : { sqlSource: s.sqlSource }),
+              tables: nextTables,
+            };
+          }
+          const { sqlSource: _omit, ...sheetRest } = s;
+          return sheetRest;
+        }),
+      }));
+
+      setSqlMenuOpen(false);
+      setSqlInspectorState((prev) =>
+        prev && prev.sheetId === sheetId && prev.tableId === tableId ? null : prev,
+      );
+      showToast(
+        targetTable
+          ? `Unlinked SQL query from "${targetTable.name}" — table data kept`
+          : `Unlinked SQL query from "${targetSheet.name}" — sheet data kept`,
+      );
+    },
+    [updateWorkbook, showToast],
+  );
+
+  useEffect(() => {
+    if (!sqlMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (sqlMenuRef.current && !sqlMenuRef.current.contains(e.target as Node)) {
+        setSqlMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSqlMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sqlMenuOpen]);
+
   const historyRef = useRef(history);
   historyRef.current = history;
   const futureRef = useRef(future);
@@ -5783,18 +5868,100 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {doc && (activeTable?.sqlSource || activeSheet?.sqlSource) && (
-            <button
-              type="button"
-              onClick={() => void handleRefreshSqlSheet(activeTable?.sqlSource ? activeTable.id : undefined)}
-              disabled={sqlRefreshing}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0D6E52]/30 bg-[#ECFDF5] px-2.5 py-1.5 text-xs font-medium text-[#065F46] hover:border-[#0D6E52]/60 hover:bg-[#D1FAE5] disabled:opacity-60 whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
-              title={`Re-run SQL query on ${(activeTable?.sqlSource ?? activeSheet?.sqlSource)?.fileName} (Last refreshed ${(activeTable?.sqlSource ?? activeSheet?.sqlSource)?.lastRefreshedAt})\n${(activeTable?.sqlSource ?? activeSheet?.sqlSource)?.query}`}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${sqlRefreshing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{sqlRefreshing ? 'Refreshing…' : 'Refresh SQL'}</span>
-            </button>
-          )}
+          {doc && activeSheet && (activeTable?.sqlSource || activeSheet?.sqlSource) && (() => {
+            const linkedSqlTable = activeTable?.sqlSource ? activeTable : null;
+            const activeSqlSource = linkedSqlTable?.sqlSource ?? activeSheet.sqlSource;
+            if (!activeSqlSource) return null;
+            const targetLabel = linkedSqlTable
+              ? `Table: ${linkedSqlTable.name}`
+              : `Sheet: ${activeSheet.name}`;
+            return (
+              <div ref={sqlMenuRef} className="relative shrink-0">
+                <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-[#0D6E52]/30 bg-[#ECFDF5] min-h-[34px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSqlMenuOpen(false);
+                      void handleRefreshSqlSheet(linkedSqlTable?.id);
+                    }}
+                    disabled={sqlRefreshing}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#065F46] hover:bg-[#D1FAE5] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                    title={`Re-run SQL query on ${activeSqlSource.fileName} (Last refreshed ${activeSqlSource.lastRefreshedAt})\n${activeSqlSource.query}`}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${sqlRefreshing ? 'animate-spin' : ''}`} />
+                    <span className="hidden sm:inline">
+                      {sqlRefreshing ? 'Refreshing…' : 'Refresh SQL'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSqlMenuOpen((o) => !o)}
+                    aria-haspopup="menu"
+                    aria-expanded={sqlMenuOpen}
+                    aria-label="SQL query options"
+                    title="SQL query options"
+                    className="inline-flex items-center justify-center border-l border-[#0D6E52]/25 px-1.5 text-[#065F46] hover:bg-[#D1FAE5] cursor-pointer"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {sqlMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="SQL query options"
+                    className="absolute right-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+                  >
+                    <div className="border-b border-slate-100 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wide text-slate-400 truncate">
+                      {targetLabel}
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={sqlRefreshing}
+                      onClick={() => {
+                        setSqlMenuOpen(false);
+                        void handleRefreshSqlSheet(linkedSqlTable?.id);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-[#ECFDF5] hover:text-[#065F46] disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${sqlRefreshing ? 'animate-spin' : ''}`} />
+                      <span>Refresh SQL query</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setSqlMenuOpen(false);
+                        setSqlInspectorState({
+                          sheetId: activeSheet.id,
+                          tableId: linkedSqlTable?.id ?? null,
+                          targetLabel,
+                          source: activeSqlSource,
+                        });
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+                    >
+                      <Code2 className="h-3.5 w-3.5 text-slate-500" />
+                      <span>Inspect saved query…</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() =>
+                        handleUnlinkSqlQuery(activeSheet.id, linkedSqlTable?.id ?? null)
+                      }
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-600 hover:bg-red-50 cursor-pointer"
+                    >
+                      <Unlink2 className="h-3.5 w-3.5" />
+                      <span>Unlink query</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           {doc && (
             <button
               type="button"
@@ -7030,6 +7197,21 @@ export default function App() {
                 selectedQIndices,
               );
             }}
+          />
+        )}
+        {sqlInspectorState && (
+          <SqlQueryInspectorModal
+            open={Boolean(sqlInspectorState)}
+            targetLabel={sqlInspectorState.targetLabel}
+            source={sqlInspectorState.source}
+            refreshing={sqlRefreshing}
+            onClose={() => setSqlInspectorState(null)}
+            onRefresh={() =>
+              void handleRefreshSqlSheet(sqlInspectorState.tableId ?? undefined)
+            }
+            onUnlink={() =>
+              handleUnlinkSqlQuery(sqlInspectorState.sheetId, sqlInspectorState.tableId)
+            }
           />
         )}
         {sqliteOpen && (
