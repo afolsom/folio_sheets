@@ -17,6 +17,7 @@ import {
 } from '../spreadsheet/mergeUtils';
 import {
   findTableByName,
+  getTableDataBounds,
   getTableTheme,
   isTableColumnCalculated,
   resolveStructuredReference,
@@ -2030,7 +2031,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         </span>
                       )}
 
-                      {/* Desktop Fill Handle (Drag bottom-right corner to autofill / shift formulas) */}
+                      {/* Desktop Fill Handle (Drag to fill, or double-click to auto-fill down) */}
                       {!isTouch && isRangeCorner && (
                         <span
                           onMouseDown={(e) => {
@@ -2039,8 +2040,105 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                             setIsDraggingFill(true);
                             setFillTarget(norm);
                           }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            setIsDraggingFill(false);
+                            setFillTarget(null);
+
+                            // Require at least one cell with content or formatting to fill from
+                            let hasSourceData = false;
+                            for (let sr = norm.minRow; sr <= norm.maxRow && !hasSourceData; sr++) {
+                              for (let sc = norm.minCol; sc <= norm.maxCol && !hasSourceData; sc++) {
+                                const srcCell = sheet.cells[cellKey(sr, sc)];
+                                if (srcCell && (srcCell.raw.trim() !== '' || srcCell.style)) {
+                                  hasSourceData = true;
+                                }
+                              }
+                            }
+                            if (!hasSourceData) return;
+
+                            const isNonEmpty = (rr: number, cc: number): boolean => {
+                              if (rr < 0 || cc < 0 || rr >= sheet.rowCount || cc >= sheet.colCount) {
+                                return false;
+                              }
+                              const raw = sheet.cells[cellKey(rr, cc)]?.raw;
+                              return raw !== undefined && raw.trim() !== '';
+                            };
+
+                            let endRow = norm.maxRow;
+
+                            // 1) Inside a structured table's data rows, fill to the last data row
+                            //    (never overwriting the Totals row or header row).
+                            const containingTable = sheet.tables?.find(
+                              (t) =>
+                                norm.minCol >= t.range.minCol &&
+                                norm.maxCol <= t.range.maxCol &&
+                                norm.minRow >= t.range.minRow &&
+                                norm.maxRow <= t.range.maxRow,
+                            );
+                            if (containingTable) {
+                              const bounds = getTableDataBounds(containingTable);
+                              if (
+                                bounds.hasDataRows &&
+                                norm.maxRow >= bounds.minRow &&
+                                norm.maxRow < bounds.maxRow
+                              ) {
+                                endRow = bounds.maxRow;
+                              }
+                            }
+
+                            // 2) Otherwise, match Excel / Google Sheets: scan contiguous data
+                            //    immediately to the left first, then immediately to the right.
+                            if (endRow <= norm.maxRow) {
+                              const walkAdjacentCol = (adjCol: number): number => {
+                                if (adjCol < 0 || adjCol >= sheet.colCount) return norm.maxRow;
+                                let rr = norm.maxRow + 1;
+                                while (rr < sheet.rowCount && isNonEmpty(rr, adjCol)) {
+                                  rr++;
+                                }
+                                return rr - 1;
+                              };
+
+                              const leftEnd = walkAdjacentCol(norm.minCol - 1);
+                              if (leftEnd > norm.maxRow) {
+                                endRow = leftEnd;
+                              } else {
+                                const rightEnd = walkAdjacentCol(norm.maxCol + 1);
+                                if (rightEnd > norm.maxRow) {
+                                  endRow = rightEnd;
+                                }
+                              }
+                            }
+
+                            // 3) Stop before overwriting any non-empty cell in the vertical fill set
+                            if (endRow > norm.maxRow) {
+                              let clampedEnd = norm.maxRow;
+                              for (let rr = norm.maxRow + 1; rr <= endRow; rr++) {
+                                let blocked = false;
+                                for (let cc = norm.minCol; cc <= norm.maxCol; cc++) {
+                                  if (isNonEmpty(rr, cc)) {
+                                    blocked = true;
+                                    break;
+                                  }
+                                }
+                                if (blocked) break;
+                                clampedEnd = rr;
+                              }
+                              endRow = clampedEnd;
+                            }
+
+                            if (endRow > norm.maxRow) {
+                              onFillRange(norm, {
+                                minRow: norm.minRow,
+                                maxRow: endRow,
+                                minCol: norm.minCol,
+                                maxCol: norm.maxCol,
+                              });
+                            }
+                          }}
                           className="absolute -bottom-[4px] -right-[4px] z-20 h-[9px] w-[9px] cursor-crosshair border border-white bg-[#0D6E52] rounded-[1px]"
-                          title="Drag to fill values or formulas"
+                          title="Drag to fill, or double-click to auto-fill down"
                         />
                       )}
                     </td>
