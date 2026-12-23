@@ -1519,10 +1519,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         ? tableTheme.headerBorder
                         : tableTheme.headerBg
                       : isTableTotalsCell
-                        ? tableTheme.totalsBg
+                        ? `var(--fs-tbl-${tableTheme.id}-totals, ${tableTheme.totalsBg})`
                         : isTableStripedRow
-                          ? tableTheme.stripeBg
-                          : '#FFFFFF'
+                          ? `var(--fs-tbl-${tableTheme.id}-stripe, ${tableTheme.stripeBg})`
+                          : 'var(--fs-cell-bg, #FFFFFF)'
                     : undefined;
                   const tableDefaultText = cellTable && tableTheme
                     ? isTableHeaderCell
@@ -1533,7 +1533,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const effectiveBg = style?.bg || tableDefaultBg;
                   const resolvedBg =
                     (isActive && !isMulti) || isSingleMergedSelection
-                      ? effectiveBg || '#FFFFFF'
+                      ? effectiveBg || 'var(--fs-cell-bg, #FFFFFF)'
                       : selected && !isEditing
                         ? style?.bg
                           ? style.bg
@@ -1541,8 +1541,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                             ? isTableCalcHeaderCell
                               ? tableTheme.headerBorder
                               : tableTheme.headerBg
-                            : '#ECFDF5'
-                        : effectiveBg || '#FFFFFF';
+                            : 'var(--fs-cell-sel-bg, #ECFDF5)'
+                        : effectiveBg || 'var(--fs-cell-bg, #FFFFFF)';
 
                   const tdStyle: React.CSSProperties = {
                     backgroundColor: resolvedBg,
@@ -1556,10 +1556,16 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     color: isErr
                       ? isTableHeaderCell
                         ? '#FECACA'
-                        : '#DC2626'
+                        : style?.bg
+                          ? '#DC2626'
+                          : 'var(--fs-cell-err-text, #DC2626)'
                       : style?.color ||
                         tableDefaultText ||
-                        (isSpillChild ? '#334155' : '#0F172A'),
+                        (style?.bg
+                          ? '#0F172A'
+                          : isSpillChild
+                            ? 'var(--fs-cell-spill-text, #334155)'
+                            : 'var(--fs-cell-text, #0F172A)'),
                     textAlign: align,
                     fontWeight:
                       style?.bold !== undefined
@@ -1586,7 +1592,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     borderRightWidth:
                       style?.borders?.right || isTableRightEdge ? '1px' : undefined,
                     borderBottomColor: isFrozenRow
-                      ? '#94A3B8'
+                      ? 'var(--fs-freeze-border, #94A3B8)'
                       : style?.borders?.bottom ||
                         (isTableBottomEdge && tableTheme
                           ? tableTheme.outerBorder

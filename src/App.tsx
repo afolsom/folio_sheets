@@ -20,6 +20,7 @@ import {
   HelpCircle,
   Menu,
   Merge,
+  Moon,
   PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
@@ -36,6 +37,7 @@ import {
   Scissors,
   Share2,
   Split,
+  Sun,
   Table2,
   Trash2,
   Unlink2,
@@ -282,6 +284,26 @@ export default function App() {
     timer: number | null;
     target: { sheetId: string; side: 'before' | 'after' } | null;
   } | null>(null);
+
+  // Theme
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('foliosheets-theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem('foliosheets-theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // Storage unavailable
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', darkMode ? '#0F172A' : '#0D6E52');
+  }, [darkMode]);
 
   // Modals & Toast
   const [modal, setModal] = useState<ModalState>({ type: 'none' });
@@ -6120,6 +6142,16 @@ export default function App() {
               <span className="hidden sm:inline">Save as</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setDarkMode((d) => !d)}
+            className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] shrink-0 cursor-pointer"
+            title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-pressed={darkMode}
+          >
+            {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          </button>
           <PWAInstallButton />
         </div>
       </header>

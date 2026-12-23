@@ -176,7 +176,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
         aria-label={chart.title || `${chart.type} chart`}
         style={{ fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif' }}
       >
-        <rect x={0} y={0} width={VB_W} height={VB_H} fill="#FFFFFF" />
+        <rect x={0} y={0} width={VB_W} height={VB_H} fill="var(--fs-chart-bg, #FFFFFF)" />
 
         {/* Title */}
         {chart.title.trim() && (
@@ -186,7 +186,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
             textAnchor="middle"
             fontSize={15}
             fontWeight={600}
-            fill="#0F172A"
+            fill="var(--fs-chart-title, #0F172A)"
           >
             {truncateLabel(chart.title.trim(), 56)}
           </text>
@@ -196,7 +196,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
         {isPie && (() => {
           if (pieData.total <= 0) {
             return (
-              <text x={VB_W / 2} y={VB_H / 2} textAnchor="middle" fontSize={13} fill="#64748B">
+              <text x={VB_W / 2} y={VB_H / 2} textAnchor="middle" fontSize={13} fill="var(--fs-chart-muted, #64748B)">
                 Pie charts require positive numeric values.
               </text>
             );
@@ -254,7 +254,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                       <path
                         d={describeArcSlice(cx, cy, outerR, innerR, start, end)}
                         fill={slice.color}
-                        stroke="#FFFFFF"
+                        stroke="var(--fs-chart-bg, #FFFFFF)"
                         strokeWidth={2}
                         className="cursor-pointer transition-opacity hover:opacity-85"
                         onMouseMove={() =>
@@ -292,7 +292,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                     y={cy - 2}
                     textAnchor="middle"
                     fontSize={11}
-                    fill="#64748B"
+                    fill="var(--fs-chart-muted, #64748B)"
                   >
                     Total
                   </text>
@@ -302,7 +302,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                     textAnchor="middle"
                     fontSize={16}
                     fontWeight={700}
-                    fill="#0F172A"
+                    fill="var(--fs-chart-title, #0F172A)"
                   >
                     {formatAxisTick(pieData.total)}
                   </text>
@@ -327,7 +327,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                       y1={y}
                       x2={padLeft + plotW}
                       y2={y}
-                      stroke={isZero ? '#94A3B8' : '#E2E8F0'}
+                      stroke={isZero ? 'var(--fs-chart-zero, #94A3B8)' : 'var(--fs-chart-grid, #E2E8F0)'}
                       strokeWidth={isZero ? 1.2 : 1}
                     />
                   )}
@@ -336,7 +336,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                     y={y + 4}
                     textAnchor="end"
                     fontSize={11}
-                    fill="#64748B"
+                    fill="var(--fs-chart-muted, #64748B)"
                   >
                     {formatAxisTick(tick)}
                   </text>
@@ -355,7 +355,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                   y={padTop + plotH + 18}
                   textAnchor="middle"
                   fontSize={11}
-                  fill="#475569"
+                  fill="var(--fs-chart-label, #475569)"
                 >
                   {truncateLabel(cat, numCats > 8 ? 10 : 14)}
                 </text>
@@ -370,7 +370,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                 textAnchor="middle"
                 fontSize={11}
                 fontWeight={500}
-                fill="#475569"
+                fill="var(--fs-chart-label, #475569)"
                 transform={`rotate(-90 16 ${padTop + plotH / 2})`}
               >
                 {truncateLabel(chart.yLabel, 32)}
@@ -383,7 +383,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                 textAnchor="middle"
                 fontSize={11}
                 fontWeight={500}
-                fill="#475569"
+                fill="var(--fs-chart-label, #475569)"
               >
                 {truncateLabel(chart.xLabel, 48)}
               </text>
@@ -432,7 +432,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                             textAnchor="middle"
                             fontSize={10}
                             fontWeight={500}
-                            fill="#334155"
+                            fill="var(--fs-chart-value, #334155)"
                             pointerEvents="none"
                           >
                             {formatAxisTick(val)}
@@ -489,7 +489,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                           cx={p.x}
                           cy={p.y}
                           r={4}
-                          fill="#FFFFFF"
+                          fill="var(--fs-chart-bg, #FFFFFF)"
                           stroke={series.color}
                           strokeWidth={2.2}
                           className="cursor-pointer"
@@ -511,7 +511,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                             textAnchor="middle"
                             fontSize={10}
                             fontWeight={500}
-                            fill="#334155"
+                            fill="var(--fs-chart-value, #334155)"
                             pointerEvents="none"
                           >
                             {formatAxisTick(p.val)}
@@ -540,7 +540,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                       y1={padTop}
                       x2={x}
                       y2={padTop + plotH}
-                      stroke={isZero ? '#94A3B8' : '#E2E8F0'}
+                      stroke={isZero ? 'var(--fs-chart-zero, #94A3B8)' : 'var(--fs-chart-grid, #E2E8F0)'}
                       strokeWidth={isZero ? 1.2 : 1}
                     />
                   )}
@@ -549,7 +549,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                     y={padTop + plotH + 17}
                     textAnchor="middle"
                     fontSize={11}
-                    fill="#64748B"
+                    fill="var(--fs-chart-muted, #64748B)"
                   >
                     {formatAxisTick(tick)}
                   </text>
@@ -564,7 +564,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                 textAnchor="middle"
                 fontSize={11}
                 fontWeight={500}
-                fill="#475569"
+                fill="var(--fs-chart-label, #475569)"
               >
                 {truncateLabel(chart.xLabel, 48)}
               </text>
@@ -586,7 +586,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                       y={centerY + 4}
                       textAnchor="end"
                       fontSize={11}
-                      fill="#475569"
+                      fill="var(--fs-chart-label, #475569)"
                     >
                       {truncateLabel(cat, 15)}
                     </text>
@@ -626,7 +626,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                             textAnchor={val >= 0 ? 'start' : 'end'}
                             fontSize={10}
                             fontWeight={500}
-                            fill="#334155"
+                            fill="var(--fs-chart-value, #334155)"
                             pointerEvents="none"
                           >
                             {formatAxisTick(val)}
@@ -655,7 +655,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                 return (
                   <g key={`${item.label}-${idx}`}>
                     <rect x={x} y={y - 8} width={10} height={10} rx={2} fill={item.color} />
-                    <text x={x + 14} y={y} fontSize={10.5} fill="#475569">
+                    <text x={x + 14} y={y} fontSize={10.5} fill="var(--fs-chart-label, #475569)">
                       {truncateLabel(item.label, 12)}
                     </text>
                   </g>
