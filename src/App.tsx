@@ -18,6 +18,7 @@ import {
   FolderOpen,
   FunctionSquare,
   HelpCircle,
+  LayoutDashboard,
   Menu,
   Merge,
   Moon,
@@ -90,6 +91,9 @@ const PivotTableModal = React.lazy(() =>
 const PivotEditorDrawer = React.lazy(() =>
   import('./components/PivotEditorDrawer').then((m) => ({ default: m.PivotEditorDrawer })),
 );
+const DashboardView = React.lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView })),
+);
 
 const EMPTY_HIDDEN_ROWS = new Set<number>();
 import {
@@ -130,6 +134,8 @@ import type {
   CellData,
   CellStyle,
   ChartLayout,
+  DashboardConfig,
+  DashboardWidgetRef,
   HorizontalAlign,
   NormalizedRange,
   NumberFormatType,
@@ -6027,6 +6033,75 @@ export default function App() {
     }));
   };
 
+  const handleAddDashboard = useCallback(() => {
+    if (!doc) return;
+    const existingNames = new Set(doc.workbook.sheets.map((s) => s.name.toLowerCase()));
+    let nextName = 'Dashboard';
+    if (existingNames.has(nextName.toLowerCase())) {
+      let i = 2;
+      while (existingNames.has(`dashboard ${i}`)) i++;
+      nextName = `Dashboard ${i}`;
+    }
+    const sheet = createEmptySheet(nextName);
+    sheet.dashboard = {
+      layout: '2x2',
+      slots: [null, null, null, null],
+    };
+    updateWorkbook((wb) => ({
+      ...wb,
+      sheets: [...wb.sheets, sheet],
+      activeSheetId: sheet.id,
+    }));
+    setPivotEditorId(null);
+    setSelectedChartId(null);
+    showToast(`Added "${nextName}" tab`);
+  }, [doc, updateWorkbook, showToast]);
+
+  const handleUpdateDashboard = useCallback(
+    (updater: (prev: DashboardConfig) => DashboardConfig) => {
+      updateActiveSheet((s) => {
+        if (!s.dashboard) return s;
+        return { ...s, dashboard: updater(s.dashboard) };
+      });
+    },
+    [updateActiveSheet],
+  );
+
+  const handleJumpToDashboardWidget = useCallback(
+    (ref: DashboardWidgetRef) => {
+      if (!doc) return;
+      if (ref.kind === 'chart') {
+        const owner = doc.workbook.sheets.find((s) =>
+          s.charts?.some((c) => c.id === ref.chartId),
+        );
+        const chart = owner?.charts?.find((c) => c.id === ref.chartId);
+        if (owner && chart) {
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: owner.id }), false);
+          setSelectedChartId(chart.id);
+          setSelection({
+            start: { row: chart.range.minRow, col: chart.range.minCol },
+            end: { row: chart.range.maxRow, col: chart.range.maxCol },
+          });
+        }
+      } else {
+        const owner = doc.workbook.sheets.find((s) =>
+          s.pivots?.some((p) => p.id === ref.pivotId),
+        );
+        const pivot = owner?.pivots?.find((p) => p.id === ref.pivotId);
+        if (owner && pivot) {
+          const b = getPivotBounds(pivot);
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: owner.id }), false);
+          setSelection({
+            start: { row: b.minRow, col: b.minCol },
+            end: { row: b.maxRow, col: b.maxCol },
+          });
+          setPivotEditorId(pivot.id);
+        }
+      }
+    },
+    [doc, updateWorkbook],
+  );
+
   const handleReorderSheet = useCallback(
     (dragId: string, targetId: string, side: 'before' | 'after') => {
       if (dragId === targetId) return;
@@ -6707,6 +6782,24 @@ export default function App() {
             </div>
           ) : (
             <>
+              {activeSheet.dashboard ? (
+                <Suspense
+                  fallback={
+                    <div className="flex flex-1 items-center justify-center bg-slate-50 text-xs text-slate-500">
+                      Loading dashboard…
+                    </div>
+                  }
+                >
+                  <DashboardView
+                    sheet={activeSheet}
+                    dashboard={activeSheet.dashboard}
+                    workbook={doc.workbook}
+                    onUpdateDashboard={handleUpdateDashboard}
+                    onJumpToWidget={handleJumpToDashboardWidget}
+                  />
+                </Suspense>
+              ) : (
+                <>
               {/* Formatting Toolbar */}
               <FormatToolbar
                 activeStyle={activeStyle}
@@ -7301,6 +7394,8 @@ export default function App() {
                   </div>
                 );
               })()}
+                </>
+              )}
 
               {/* Bottom Sheet Tabs & Selection Summary Bar */}
               <footer className="flex h-auto min-h-[44px] sm:min-h-0 sm:h-9 shrink-0 items-center justify-between border-t border-slate-200 bg-slate-50 px-2 py-1 sm:py-0 pb-[max(0.25rem,env(safe-area-inset-bottom))] sm:pb-0 gap-2">
@@ -7316,6 +7411,16 @@ export default function App() {
                     aria-label="Add sheet"
                   >
                     <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddDashboard}
+                    className="inline-flex h-8 sm:h-6 shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer mr-0.5"
+                    title="Add a Dashboard tab for charts and pivot tables"
+                    aria-label="Add Dashboard tab"
+                  >
+                    <LayoutDashboard className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+                    <span className="hidden sm:inline">Dashboard</span>
                   </button>
 
                   {doc.workbook.sheets.map((s) => {
@@ -7443,12 +7548,16 @@ export default function App() {
                             }}
                             className="inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                             title={
-                              s.pivots?.length
-                                ? 'Pivot table sheet (double-click to rename)'
-                                : 'Double-click to rename sheet'
+                              s.dashboard
+                                ? 'Dashboard tab (double-click to rename)'
+                                : s.pivots?.length
+                                  ? 'Contains pivot table (double-click to rename)'
+                                  : 'Double-click to rename sheet'
                             }
                           >
-                            {s.pivots?.length ? (
+                            {s.dashboard ? (
+                              <LayoutDashboard className="h-3 w-3 shrink-0 opacity-85" />
+                            ) : s.pivots?.length ? (
                               <TableProperties className="h-3 w-3 shrink-0 opacity-80" />
                             ) : null}
                             {s.name}
@@ -7471,7 +7580,7 @@ export default function App() {
                 </div>
 
                 {/* Live Selection Numeric Summary */}
-                {selectionStats && selectionStats.count > 1 && (
+                {!activeSheet.dashboard && selectionStats && selectionStats.count > 1 && (
                   <div className="hidden sm:flex items-center gap-3 shrink-0 pr-2 text-[11px] text-slate-600 font-mono tabular-nums whitespace-nowrap">
                     <span>Count: {selectionStats.count}</span>
                     {selectionStats.numericCount > 0 && (
@@ -8499,6 +8608,12 @@ export default function App() {
               label: 'Add new sheet',
               icon: <Plus className="h-3.5 w-3.5" />,
               onSelect: handleAddSheet,
+            },
+            {
+              id: 'new-dashboard',
+              label: 'Add new Dashboard tab',
+              icon: <LayoutDashboard className="h-3.5 w-3.5" />,
+              onSelect: handleAddDashboard,
             },
             { type: 'separator', id: 'sep-sh' },
             {

@@ -183,6 +183,25 @@ export interface SheetPivotTable {
   sortCols?: PivotColSort;
 }
 
+export type DashboardLayoutMode = '2-vertical' | '2-horizontal' | '2x2';
+
+export type DashboardWidgetRef =
+  | {
+      kind: 'chart';
+      sheetId: string;
+      chartId: string;
+    }
+  | {
+      kind: 'pivot';
+      sheetId: string;
+      pivotId: string;
+    };
+
+export interface DashboardConfig {
+  layout: DashboardLayoutMode;
+  slots: (DashboardWidgetRef | null)[];
+}
+
 export interface SheetData {
   id: string;
   name: string;
@@ -198,6 +217,7 @@ export interface SheetData {
   merges?: NormalizedRange[];
   tables?: SheetTable[];
   pivots?: SheetPivotTable[];
+  dashboard?: DashboardConfig;
 }
 
 export interface WorkbookData {
