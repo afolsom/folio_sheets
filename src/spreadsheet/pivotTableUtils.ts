@@ -1,0 +1,1542 @@
+import {
+  cellKey,
+  colIndexToLetter,
+  evaluateSheetWithSpills,
+  formatDisplayValue,
+  isErrorValue,
+  rowsToSheet,
+} from './formulaEngine';
+import {
+  formatRangeA1,
+  getTableColumnFields,
+  getTableDataBounds,
+} from './tableUtils';
+import type {
+  CellAddress,
+  CellData,
+  CellStyle,
+  EvalValue,
+  NormalizedRange,
+  NumberFormatType,
+  PivotAggFn,
+  PivotColSort,
+  PivotRowSort,
+  PivotShowAs,
+  PivotSource,
+  PivotValueField,
+  SheetData,
+  SheetPivotTable,
+  SheetTable,
+  WorkbookData,
+} from './types';
+
+export const PIVOT_AGG_OPTIONS: { value: PivotAggFn; label: string; shortLabel: string }[] = [
+  { value: 'sum', label: 'Sum', shortLabel: 'SUM' },
+  { value: 'count', label: 'Count (numbers)', shortLabel: 'COUNT' },
+  { value: 'counta', label: 'Count (non-empty)', shortLabel: 'COUNTA' },
+  { value: 'average', label: 'Average', shortLabel: 'AVG' },
+  { value: 'min', label: 'Min', shortLabel: 'MIN' },
+  { value: 'max', label: 'Max', shortLabel: 'MAX' },
+  { value: 'median', label: 'Median', shortLabel: 'MEDIAN' },
+  { value: 'product', label: 'Product', shortLabel: 'PRODUCT' },
+  { value: 'distinct', label: 'Count unique', shortLabel: 'DISTINCT' },
+];
+
+export const PIVOT_SHOW_AS_OPTIONS: { value: PivotShowAs; label: string }[] = [
+  { value: 'value', label: 'Value' },
+  { value: 'pct_total', label: '% of grand total' },
+  { value: 'pct_row', label: '% of row total' },
+  { value: 'pct_col', label: '% of column total' },
+];
+
+export const PIVOT_FORMAT_OPTIONS: { value: NumberFormatType; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'number', label: 'Number (0.00)' },
+  { value: 'integer', label: 'Integer (0)' },
+  { value: 'currency', label: 'Currency ($)' },
+  { value: 'percent', label: 'Percent (%)' },
+];
+
+export function createPivotId(): string {
+  return `piv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function createPivotValueId(): string {
+  return `pval_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function getAggLabel(agg: PivotAggFn): string {
+  return PIVOT_AGG_OPTIONS.find((o) => o.value === agg)?.label ?? agg.toUpperCase();
+}
+
+export function getAggShortLabel(agg: PivotAggFn): string {
+  return PIVOT_AGG_OPTIONS.find((o) => o.value === agg)?.shortLabel ?? agg.toUpperCase();
+}
+
+export function getDefaultValueLabel(vf: PivotValueField): string {
+  const custom = vf.label?.trim();
+  if (custom) return custom;
+  const base = `${getAggLabel(vf.agg)} of ${vf.field}`;
+  if (vf.showAs === 'pct_total') return `${base} (% total)`;
+  if (vf.showAs === 'pct_row') return `${base} (% row)`;
+  if (vf.showAs === 'pct_col') return `${base} (% col)`;
+  return base;
+}
+
+export interface PivotRawCell {
+  raw: EvalValue;
+  display: string;
+  num: number | null;
+  isEmpty: boolean;
+}
+
+export interface ResolvedPivotSource {
+  isMissing: boolean;
+  missingReason?: string;
+  isTable: boolean;
+  sourceSheet: SheetData | null;
+  table: SheetTable | null;
+  range: NormalizedRange | null;
+  label: string;
+  fields: string[];
+  /** Each entry maps field index -> cell info for that source row */
+  rows: PivotRawCell[][];
+  totalRowCount: number;
+  fieldIndexByName: Map<string, number>;
+}
+
+const KEY_SEP = '\u001f';
+const BLANK_LABEL = '(Blank)';
+
+function toNumber(val: EvalValue): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'boolean') return null;
+  if (typeof val === 'object') return null;
+  const cleaned = String(val).trim().replace(/,/g, '').replace(/^\$/, '');
+  if (!cleaned) return null;
+  if (cleaned.endsWith('%')) {
+    const n = Number(cleaned.slice(0, -1));
+    return Number.isFinite(n) ? n / 100 : null;
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+function readCell(
+  sheet: SheetData,
+  evaluated: Record<string, EvalValue>,
+  row: number,
+  col: number,
+): PivotRawCell {
+  const key = cellKey(row, col);
+  const cell = sheet.cells[key];
+  const ev = evaluated[key];
+  if (ev !== undefined && ev !== null && ev !== '') {
+    if (isErrorValue(ev)) {
+      return { raw: ev, display: ev.error, num: null, isEmpty: false };
+    }
+    const display = formatDisplayValue(ev, cell?.style).trim();
+    const num = toNumber(ev);
+    return { raw: ev, display, num, isEmpty: display === '' };
+  }
+  const rawStr = cell?.raw ?? '';
+  if (rawStr === '' || rawStr.startsWith('=')) {
+    return { raw: null, display: '', num: null, isEmpty: true };
+  }
+  const num = toNumber(rawStr);
+  const display = num !== null && cell?.style ? formatDisplayValue(num, cell.style).trim() : rawStr.trim();
+  return { raw: num !== null ? num : rawStr, display, num, isEmpty: display === '' };
+}
+
+function makeUniqueFieldNames(rawNames: string[]): string[] {
+  const seen = new Map<string, number>();
+  return rawNames.map((raw, idx) => {
+    const base = raw.trim() || `Column ${idx + 1}`;
+    const lower = base.toLowerCase();
+    const count = seen.get(lower) ?? 0;
+    seen.set(lower, count + 1);
+    if (count === 0) return base;
+    let suffix = count + 1;
+    while (seen.has(`${lower}_${suffix}`)) suffix++;
+    const next = `${base}_${suffix}`;
+    seen.set(next.toLowerCase(), 1);
+    return next;
+  });
+}
+
+function locateTableForSource(
+  source: Extract<PivotSource, { kind: 'table' }>,
+  workbook: WorkbookData,
+): { sheet: SheetData; table: SheetTable } | null {
+  const preferredSheet = workbook.sheets.find((s) => s.id === source.sheetId);
+  if (preferredSheet) {
+    const exact = preferredSheet.tables?.find((t) => t.id === source.tableId);
+    if (exact) return { sheet: preferredSheet, table: exact };
+  }
+  for (const s of workbook.sheets) {
+    const exact = s.tables?.find((t) => t.id === source.tableId);
+    if (exact) return { sheet: s, table: exact };
+  }
+  if (source.tableName) {
+    const lower = source.tableName.toLowerCase();
+    for (const s of workbook.sheets) {
+      const byName = s.tables?.find((t) => t.name.toLowerCase() === lower);
+      if (byName) return { sheet: s, table: byName };
+    }
+  }
+  return null;
+}
+
+export function resolvePivotSource(
+  source: PivotSource,
+  workbook: WorkbookData,
+  evalCache?: Map<string, Record<string, EvalValue>>,
+): ResolvedPivotSource {
+  const getEval = (sheet: SheetData): Record<string, EvalValue> => {
+    const hit = evalCache?.get(sheet.id);
+    if (hit) return hit;
+    const vals = evaluateSheetWithSpills(sheet, workbook).values;
+    evalCache?.set(sheet.id, vals);
+    return vals;
+  };
+
+  if (source.kind === 'table') {
+    const found = locateTableForSource(source, workbook);
+    if (!found) {
+      return {
+        isMissing: true,
+        missingReason: source.tableName
+          ? `Linked table "${source.tableName}" was deleted or converted to a range.`
+          : 'Linked table was deleted or converted to a range.',
+        isTable: true,
+        sourceSheet: null,
+        table: null,
+        range: null,
+        label: source.tableName ? `Table: ${source.tableName} (missing)` : 'Missing table',
+        fields: [],
+        rows: [],
+        totalRowCount: 0,
+        fieldIndexByName: new Map(),
+      };
+    }
+
+    const { sheet, table } = found;
+    const evaluated = getEval(sheet);
+    const colFields = getTableColumnFields(table, sheet, evaluated);
+    const fields = colFields.map((f) => f.name);
+    const bounds = getTableDataBounds(table);
+    const rows: PivotRawCell[][] = [];
+
+    if (bounds.hasDataRows) {
+      for (let r = bounds.minRow; r <= bounds.maxRow; r++) {
+        const rowCells: PivotRawCell[] = [];
+        let anyNonEmpty = false;
+        for (const f of colFields) {
+          const c = readCell(sheet, evaluated, r, f.col);
+          if (!c.isEmpty) anyNonEmpty = true;
+          rowCells.push(c);
+        }
+        // Skip completely blank trailing/spacer rows inside a table
+        if (anyNonEmpty) {
+          rows.push(rowCells);
+        }
+      }
+    }
+
+    const fieldIndexByName = new Map<string, number>();
+    fields.forEach((name, idx) => {
+      fieldIndexByName.set(name, idx);
+      if (!fieldIndexByName.has(name.toLowerCase())) {
+        fieldIndexByName.set(name.toLowerCase(), idx);
+      }
+    });
+
+    return {
+      isMissing: false,
+      isTable: true,
+      sourceSheet: sheet,
+      table,
+      range: table.range,
+      label: `Table: ${table.name}`,
+      fields,
+      rows,
+      totalRowCount: rows.length,
+      fieldIndexByName,
+    };
+  }
+
+  // Range source
+  const sheet = workbook.sheets.find((s) => s.id === source.sheetId);
+  if (!sheet) {
+    return {
+      isMissing: true,
+      missingReason: 'The source sheet no longer exists.',
+      isTable: false,
+      sourceSheet: null,
+      table: null,
+      range: source.range,
+      label: 'Missing sheet',
+      fields: [],
+      rows: [],
+      totalRowCount: 0,
+      fieldIndexByName: new Map(),
+    };
+  }
+
+  const evaluated = getEval(sheet);
+  const rNorm: NormalizedRange = {
+    minRow: Math.max(0, Math.min(source.range.minRow, source.range.maxRow)),
+    maxRow: Math.max(0, Math.max(source.range.minRow, source.range.maxRow)),
+    minCol: Math.max(0, Math.min(source.range.minCol, source.range.maxCol)),
+    maxCol: Math.max(0, Math.max(source.range.minCol, source.range.maxCol)),
+  };
+
+  const rawFieldNames: string[] = [];
+  for (let c = rNorm.minCol; c <= rNorm.maxCol; c++) {
+    if (source.hasHeaders) {
+      const header = readCell(sheet, evaluated, rNorm.minRow, c);
+      rawFieldNames.push(header.display || colIndexToLetter(c));
+    } else {
+      rawFieldNames.push(`Column ${colIndexToLetter(c)}`);
+    }
+  }
+  const fields = makeUniqueFieldNames(rawFieldNames);
+
+  const dataStart = source.hasHeaders ? rNorm.minRow + 1 : rNorm.minRow;
+  const rows: PivotRawCell[][] = [];
+  for (let r = dataStart; r <= rNorm.maxRow; r++) {
+    const rowCells: PivotRawCell[] = [];
+    let anyNonEmpty = false;
+    for (let c = rNorm.minCol; c <= rNorm.maxCol; c++) {
+      const cell = readCell(sheet, evaluated, r, c);
+      if (!cell.isEmpty) anyNonEmpty = true;
+      rowCells.push(cell);
+    }
+    if (anyNonEmpty) {
+      rows.push(rowCells);
+    }
+  }
+
+  const fieldIndexByName = new Map<string, number>();
+  fields.forEach((name, idx) => {
+    fieldIndexByName.set(name, idx);
+    if (!fieldIndexByName.has(name.toLowerCase())) {
+      fieldIndexByName.set(name.toLowerCase(), idx);
+    }
+  });
+
+  return {
+    isMissing: false,
+    isTable: false,
+    sourceSheet: sheet,
+    table: null,
+    range: rNorm,
+    label: `${sheet.name}!${formatRangeA1(rNorm)}`,
+    fields,
+    rows,
+    totalRowCount: rows.length,
+    fieldIndexByName,
+  };
+}
+
+function getFieldIdx(resolved: ResolvedPivotSource, name: string): number {
+  const exact = resolved.fieldIndexByName.get(name);
+  if (exact !== undefined) return exact;
+  const ci = resolved.fieldIndexByName.get(name.toLowerCase());
+  return ci !== undefined ? ci : -1;
+}
+
+function compareLabelValues(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a === '') return 1;
+  if (b === '') return -1;
+  const na = Number(a.replace(/,/g, '').replace(/^\$/, ''));
+  const nb = Number(b.replace(/,/g, '').replace(/^\$/, ''));
+  if (Number.isFinite(na) && Number.isFinite(nb) && a.trim() !== '' && b.trim() !== '') {
+    return na - nb;
+  }
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function aggregateCells(cells: PivotRawCell[], agg: PivotAggFn): number | null {
+  if (agg === 'count') {
+    let n = 0;
+    for (const c of cells) if (c.num !== null) n++;
+    return n;
+  }
+  if (agg === 'counta') {
+    let n = 0;
+    for (const c of cells) if (!c.isEmpty) n++;
+    return n;
+  }
+  if (agg === 'distinct') {
+    const s = new Set<string>();
+    for (const c of cells) {
+      if (!c.isEmpty) s.add(c.display.toLowerCase());
+    }
+    return s.size;
+  }
+
+  const nums: number[] = [];
+  for (const c of cells) {
+    if (c.num !== null) nums.push(c.num);
+  }
+  if (nums.length === 0) return null;
+
+  if (agg === 'sum') {
+    let total = 0;
+    for (const n of nums) total += n;
+    return total;
+  }
+  if (agg === 'average') {
+    let total = 0;
+    for (const n of nums) total += n;
+    return total / nums.length;
+  }
+  if (agg === 'min') {
+    let m = nums[0];
+    for (let i = 1; i < nums.length; i++) if (nums[i] < m) m = nums[i];
+    return m;
+  }
+  if (agg === 'max') {
+    let m = nums[0];
+    for (let i = 1; i < nums.length; i++) if (nums[i] > m) m = nums[i];
+    return m;
+  }
+  if (agg === 'median') {
+    const sorted = [...nums].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+  }
+  if (agg === 'product') {
+    let prod = 1;
+    for (const n of nums) prod *= n;
+    return prod;
+  }
+  return null;
+}
+
+export interface PivotColHeaderCell {
+  label: string;
+  colSpan: number;
+  isTotal?: boolean;
+}
+
+export interface PivotColDescriptor {
+  key: string;
+  colValues: string[];
+  valueIndex: number;
+  valueField: PivotValueField;
+  isTotalCol: boolean;
+}
+
+export interface PivotComputedRow {
+  key: string;
+  rowValues: string[];
+  values: (number | null)[];
+  displayValues: string[];
+}
+
+export interface PivotComputationResult {
+  source: ResolvedPivotSource;
+  activeRowFields: string[];
+  activeColFields: string[];
+  activeValues: PivotValueField[];
+  missingFields: string[];
+  filteredRowCount: number;
+  filterOptions: Record<string, string[]>;
+  colHeaderRows: PivotColHeaderCell[][];
+  colDescriptors: PivotColDescriptor[];
+  dataRows: PivotComputedRow[];
+  grandTotalRow: PivotComputedRow | null;
+  hasAnyConfig: boolean;
+}
+
+export function formatPivotCellValue(val: number | null, vf: PivotValueField): string {
+  if (val === null || !Number.isFinite(val)) return '';
+  if (vf.showAs && vf.showAs !== 'value') {
+    return `${(val * 100).toFixed(1)}%`;
+  }
+  const fmt = vf.numFormat ?? 'auto';
+  if (fmt === 'integer') {
+    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(Math.round(val));
+  }
+  if (fmt === 'number') {
+    return new Intl.NumberFormat(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(val);
+  }
+  if (fmt === 'currency') {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(val);
+  }
+  if (fmt === 'percent') {
+    return new Intl.NumberFormat(undefined, {
+      style: 'percent',
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 2,
+    }).format(val);
+  }
+  // Auto
+  if (vf.agg === 'count' || vf.agg === 'counta' || vf.agg === 'distinct') {
+    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(val);
+  }
+  const rounded = Math.round(val * 1e6) / 1e6;
+  const isInt = Math.abs(rounded - Math.round(rounded)) < 1e-9;
+  return new Intl.NumberFormat(undefined, {
+    minimumFractionDigits: isInt ? 0 : 2,
+    maximumFractionDigits: isInt ? 0 : 2,
+  }).format(rounded);
+}
+
+export function formatPivotLabel(val: string): string {
+  return val === '' ? BLANK_LABEL : val;
+}
+
+export function computePivotTable(
+  pivot: SheetPivotTable,
+  workbook: WorkbookData,
+  evalCache?: Map<string, Record<string, EvalValue>>,
+): PivotComputationResult {
+  const source = resolvePivotSource(pivot.source, workbook, evalCache);
+  const missingFieldsSet = new Set<string>();
+
+  const filterOptions: Record<string, string[]> = {};
+  for (const flt of pivot.filters) {
+    const idx = getFieldIdx(source, flt.field);
+    if (idx < 0) {
+      missingFieldsSet.add(flt.field);
+      filterOptions[flt.field] = [];
+      continue;
+    }
+    const distinct = new Set<string>();
+    for (const row of source.rows) {
+      distinct.add(row[idx]?.display ?? '');
+    }
+    filterOptions[flt.field] = Array.from(distinct).sort(compareLabelValues);
+  }
+
+  const activeRowFields: string[] = [];
+  const rowFieldIndices: number[] = [];
+  for (const rf of pivot.rows) {
+    const idx = getFieldIdx(source, rf);
+    if (idx < 0) missingFieldsSet.add(rf);
+    else {
+      activeRowFields.push(source.fields[idx]);
+      rowFieldIndices.push(idx);
+    }
+  }
+
+  const activeColFields: string[] = [];
+  const colFieldIndices: number[] = [];
+  for (const cf of pivot.columns) {
+    const idx = getFieldIdx(source, cf);
+    if (idx < 0) missingFieldsSet.add(cf);
+    else {
+      activeColFields.push(source.fields[idx]);
+      colFieldIndices.push(idx);
+    }
+  }
+
+  const activeValues: PivotValueField[] = [];
+  const valueFieldIndices: number[] = [];
+  for (const vf of pivot.values) {
+    const idx = getFieldIdx(source, vf.field);
+    if (idx < 0) missingFieldsSet.add(vf.field);
+    else {
+      activeValues.push(vf);
+      valueFieldIndices.push(idx);
+    }
+  }
+
+  // Apply filters
+  const activeFilterChecks = pivot.filters
+    .map((f) => ({ idx: getFieldIdx(source, f.field), allowed: f.allowedValues }))
+    .filter((f) => f.idx >= 0 && f.allowed !== null)
+    .map((f) => ({ idx: f.idx, allowedSet: new Set(f.allowed!) }));
+
+  const filteredRows =
+    activeFilterChecks.length === 0
+      ? source.rows
+      : source.rows.filter((row) =>
+          activeFilterChecks.every((chk) => chk.allowedSet.has(row[chk.idx]?.display ?? '')),
+        );
+
+  const hasAnyConfig =
+    activeRowFields.length > 0 || activeColFields.length > 0 || activeValues.length > 0;
+
+  if (source.isMissing || !hasAnyConfig) {
+    return {
+      source,
+      activeRowFields,
+      activeColFields,
+      activeValues,
+      missingFields: Array.from(missingFieldsSet),
+      filteredRowCount: filteredRows.length,
+      filterOptions,
+      colHeaderRows: [],
+      colDescriptors: [],
+      dataRows: [],
+      grandTotalRow: null,
+      hasAnyConfig,
+    };
+  }
+
+  // Collect unique row tuples and column tuples
+  const rowTupleMap = new Map<string, string[]>();
+  const colTupleMap = new Map<string, string[]>();
+  // Bucket: rowKey -> colKey -> row indices inside filteredRows
+  const buckets = new Map<string, Map<string, number[]>>();
+  const rowBuckets = new Map<string, number[]>();
+  const colBuckets = new Map<string, number[]>();
+
+  const hasRows = rowFieldIndices.length > 0;
+  const hasCols = colFieldIndices.length > 0;
+
+  for (let ri = 0; ri < filteredRows.length; ri++) {
+    const row = filteredRows[ri];
+    const rTuple = hasRows ? rowFieldIndices.map((idx) => row[idx]?.display ?? '') : ['All'];
+    const rKey = hasRows ? rTuple.join(KEY_SEP) : '__all__';
+    if (!rowTupleMap.has(rKey)) rowTupleMap.set(rKey, rTuple);
+
+    const cTuple = hasCols ? colFieldIndices.map((idx) => row[idx]?.display ?? '') : [];
+    const cKey = hasCols ? cTuple.join(KEY_SEP) : '__all__';
+    if (!colTupleMap.has(cKey)) colTupleMap.set(cKey, cTuple);
+
+    let rMap = buckets.get(rKey);
+    if (!rMap) {
+      rMap = new Map();
+      buckets.set(rKey, rMap);
+    }
+    let list = rMap.get(cKey);
+    if (!list) {
+      list = [];
+      rMap.set(cKey, list);
+    }
+    list.push(ri);
+
+    let rb = rowBuckets.get(rKey);
+    if (!rb) {
+      rb = [];
+      rowBuckets.set(rKey, rb);
+    }
+    rb.push(ri);
+
+    let cb = colBuckets.get(cKey);
+    if (!cb) {
+      cb = [];
+      colBuckets.set(cKey, cb);
+    }
+    cb.push(ri);
+  }
+
+  // Sort helper for tuples
+  const compareTuples = (a: string[], b: string[], dir: 'asc' | 'desc') => {
+    const mult = dir === 'desc' ? -1 : 1;
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      const cmp = compareLabelValues(a[i], b[i]);
+      if (cmp !== 0) return cmp * mult;
+    }
+    return 0;
+  };
+
+  const colSort: PivotColSort = pivot.sortCols ?? 'asc';
+  const colKeys = Array.from(colTupleMap.keys()).sort((a, b) =>
+    compareTuples(colTupleMap.get(a)!, colTupleMap.get(b)!, colSort),
+  );
+
+  // If no values configured yet, count distinct rows cleanly (or show row/col structure with no value cols)
+  const effectiveValues: PivotValueField[] = activeValues;
+  const includeRowTotals = pivot.showRowTotals && hasCols && effectiveValues.length > 0;
+  const includeColTotals = pivot.showColTotals && hasRows && effectiveValues.length > 0;
+
+  // Build column descriptors
+  const colDescriptors: PivotColDescriptor[] = [];
+  if (effectiveValues.length > 0) {
+    for (const cKey of colKeys) {
+      const cVals = colTupleMap.get(cKey)!;
+      for (let vi = 0; vi < effectiveValues.length; vi++) {
+        colDescriptors.push({
+          key: `${cKey}::v${vi}`,
+          colValues: cVals,
+          valueIndex: vi,
+          valueField: effectiveValues[vi],
+          isTotalCol: false,
+        });
+      }
+    }
+    if (includeRowTotals) {
+      for (let vi = 0; vi < effectiveValues.length; vi++) {
+        colDescriptors.push({
+          key: `__total__::v${vi}`,
+          colValues: hasCols ? ['Grand Total'] : [],
+          valueIndex: vi,
+          valueField: effectiveValues[vi],
+          isTotalCol: true,
+        });
+      }
+    }
+  }
+
+  // Build stacked multi-level column header rows
+  const colHeaderRows: PivotColHeaderCell[][] = [];
+  if (effectiveValues.length > 0) {
+    const depth = activeColFields.length;
+    for (let level = 0; level < depth; level++) {
+      const headerRow: PivotColHeaderCell[] = [];
+      for (let i = 0; i < colKeys.length; i++) {
+        const tuple = colTupleMap.get(colKeys[i])!;
+        const label = formatPivotLabel(tuple[level] ?? '');
+        const prev = headerRow[headerRow.length - 1];
+        const canMerge =
+          prev &&
+          !prev.isTotal &&
+          i > 0 &&
+          (() => {
+            const prevTuple = colTupleMap.get(colKeys[i - 1])!;
+            for (let k = 0; k <= level; k++) {
+              if ((prevTuple[k] ?? '') !== (tuple[k] ?? '')) return false;
+            }
+            return true;
+          })();
+        if (canMerge) {
+          prev.colSpan += effectiveValues.length;
+        } else {
+          headerRow.push({ label, colSpan: effectiveValues.length });
+        }
+      }
+      if (includeRowTotals && level === 0) {
+        headerRow.push({
+          label: 'Grand Total',
+          colSpan: effectiveValues.length,
+          isTotal: true,
+        });
+      } else if (includeRowTotals) {
+        headerRow.push({
+          label: '',
+          colSpan: effectiveValues.length,
+          isTotal: true,
+        });
+      }
+      colHeaderRows.push(headerRow);
+    }
+
+    // Bottom value header row (always shown if multiple values OR no col fields OR multiple col levels)
+    if (effectiveValues.length > 1 || depth === 0) {
+      const valHeaderRow: PivotColHeaderCell[] = colDescriptors.map((cd) => ({
+        label: getDefaultValueLabel(cd.valueField),
+        colSpan: 1,
+        isTotal: cd.isTotalCol,
+      }));
+      colHeaderRows.push(valHeaderRow);
+    }
+  }
+
+  // Helper to aggregate a given set of row indices for a value field
+  const computeAgg = (indices: number[] | undefined, valueIdx: number): number | null => {
+    if (!indices || indices.length === 0) {
+      const agg = effectiveValues[valueIdx].agg;
+      return agg === 'count' || agg === 'counta' || agg === 'distinct' ? 0 : null;
+    }
+    const colIdx = valueFieldIndices[valueIdx];
+    const cells = indices.map((ri) => filteredRows[ri][colIdx]);
+    return aggregateCells(cells, effectiveValues[valueIdx].agg);
+  };
+
+  // Compute raw matrix values
+  const allIndices = filteredRows.map((_, i) => i);
+  const grandTotalsByValue = effectiveValues.map((_, vi) => computeAgg(allIndices, vi));
+
+  const rowSort: PivotRowSort = pivot.sortRows ?? 'asc';
+  let rowKeys = Array.from(rowTupleMap.keys());
+  if (rowSort === 'asc' || rowSort === 'desc') {
+    rowKeys.sort((a, b) => compareTuples(rowTupleMap.get(a)!, rowTupleMap.get(b)!, rowSort));
+  } else if (effectiveValues.length > 0) {
+    // Sort by first value field's row total
+    const dir = rowSort === 'value_desc' ? -1 : 1;
+    rowKeys.sort((a, b) => {
+      const va = computeAgg(rowBuckets.get(a), 0);
+      const vb = computeAgg(rowBuckets.get(b), 0);
+      if (va === null && vb === null) return 0;
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      return (va - vb) * dir;
+    });
+  }
+
+  const colTotalsRaw = colKeys.map((cKey) =>
+    effectiveValues.map((_, vi) => computeAgg(colBuckets.get(cKey), vi)),
+  );
+
+  const colKeyIndexMap = new Map<string, number>();
+  colKeys.forEach((ck, i) => colKeyIndexMap.set(ck, i));
+
+  const applyShowAs = (
+    rawVal: number | null,
+    vf: PivotValueField,
+    rowTotalForVal: number | null,
+    colTotalForVal: number | null,
+    grandTotalForVal: number | null,
+  ): number | null => {
+    if (rawVal === null) return null;
+    const mode = vf.showAs ?? 'value';
+    if (mode === 'value') return rawVal;
+    const denom =
+      mode === 'pct_total'
+        ? grandTotalForVal
+        : mode === 'pct_row'
+          ? rowTotalForVal
+          : colTotalForVal;
+    if (denom === null || denom === 0) return null;
+    return rawVal / denom;
+  };
+
+  const dataRows: PivotComputedRow[] = rowKeys.map((rKey) => {
+    const rTuple = rowTupleMap.get(rKey)!;
+    const rMap = buckets.get(rKey);
+    const rowTotalsForVal = effectiveValues.map((_, vi) => computeAgg(rowBuckets.get(rKey), vi));
+
+    const values: (number | null)[] = [];
+    const displayValues: string[] = [];
+
+    for (const cd of colDescriptors) {
+      const vi = cd.valueIndex;
+      const vf = cd.valueField;
+      if (cd.isTotalCol) {
+        const raw = rowTotalsForVal[vi];
+        const finalVal = applyShowAs(
+          raw,
+          vf,
+          rowTotalsForVal[vi],
+          grandTotalsByValue[vi],
+          grandTotalsByValue[vi],
+        );
+        values.push(finalVal);
+        displayValues.push(formatPivotCellValue(finalVal, vf));
+      } else {
+        const cKey = hasCols ? cd.colValues.join(KEY_SEP) : '__all__';
+        const cIdx = colKeyIndexMap.get(cKey) ?? 0;
+        const raw = computeAgg(rMap?.get(cKey), vi);
+        const finalVal = applyShowAs(
+          raw,
+          vf,
+          rowTotalsForVal[vi],
+          colTotalsRaw[cIdx]?.[vi] ?? null,
+          grandTotalsByValue[vi],
+        );
+        values.push(finalVal);
+        displayValues.push(formatPivotCellValue(finalVal, vf));
+      }
+    }
+
+    return {
+      key: rKey,
+      rowValues: rTuple.map(formatPivotLabel),
+      values,
+      displayValues,
+    };
+  });
+
+  // Grand total row
+  let grandTotalRow: PivotComputedRow | null = null;
+  if (includeColTotals) {
+    const values: (number | null)[] = [];
+    const displayValues: string[] = [];
+    for (const cd of colDescriptors) {
+      const vi = cd.valueIndex;
+      const vf = cd.valueField;
+      if (cd.isTotalCol) {
+        const raw = grandTotalsByValue[vi];
+        const finalVal = applyShowAs(
+          raw,
+          vf,
+          grandTotalsByValue[vi],
+          grandTotalsByValue[vi],
+          grandTotalsByValue[vi],
+        );
+        values.push(finalVal);
+        displayValues.push(formatPivotCellValue(finalVal, vf));
+      } else {
+        const cKey = hasCols ? cd.colValues.join(KEY_SEP) : '__all__';
+        const cIdx = colKeyIndexMap.get(cKey) ?? 0;
+        const raw = colTotalsRaw[cIdx]?.[vi] ?? null;
+        const finalVal = applyShowAs(
+          raw,
+          vf,
+          grandTotalsByValue[vi],
+          colTotalsRaw[cIdx]?.[vi] ?? null,
+          grandTotalsByValue[vi],
+        );
+        values.push(finalVal);
+        displayValues.push(formatPivotCellValue(finalVal, vf));
+      }
+    }
+    grandTotalRow = {
+      key: '__grand_total__',
+      rowValues: activeRowFields.map((_, i) => (i === 0 ? 'Grand Total' : '')),
+      values,
+      displayValues,
+    };
+  }
+
+  return {
+    source,
+    activeRowFields,
+    activeColFields,
+    activeValues: effectiveValues,
+    missingFields: Array.from(missingFieldsSet),
+    filteredRowCount: filteredRows.length,
+    filterOptions,
+    colHeaderRows,
+    colDescriptors,
+    dataRows,
+    grandTotalRow,
+    hasAnyConfig,
+  };
+}
+
+/**
+ * Converts a computed pivot table into a standalone matrix of strings (for CSV export or copying to a new sheet).
+ */
+export function pivotResultToMatrix(result: PivotComputationResult): string[][] {
+  const rows: string[][] = [];
+  const rowLabelCount = Math.max(result.activeRowFields.length, result.dataRows.length > 0 ? 1 : 0);
+
+  if (result.colHeaderRows.length === 0) {
+    if (result.activeRowFields.length > 0) {
+      rows.push([...result.activeRowFields]);
+      for (const dr of result.dataRows) {
+        rows.push([...dr.rowValues]);
+      }
+    }
+    return rows;
+  }
+
+  result.colHeaderRows.forEach((hRow, level) => {
+    const out: string[] = [];
+    for (let i = 0; i < rowLabelCount; i++) {
+      out.push(
+        level === result.colHeaderRows.length - 1
+          ? result.activeRowFields[i] ?? ''
+          : '',
+      );
+    }
+    for (const cell of hRow) {
+      out.push(cell.label);
+      for (let s = 1; s < cell.colSpan; s++) {
+        out.push('');
+      }
+    }
+    rows.push(out);
+  });
+
+  for (const dr of result.dataRows) {
+    rows.push([...dr.rowValues, ...dr.displayValues]);
+  }
+  if (result.grandTotalRow) {
+    rows.push([...result.grandTotalRow.rowValues, ...result.grandTotalRow.displayValues]);
+  }
+  return rows;
+}
+
+export function pivotResultToSheet(result: PivotComputationResult, name: string): SheetData {
+  const matrix = pivotResultToMatrix(result);
+  const sheet = rowsToSheet(matrix.length > 0 ? matrix : [['']], name);
+  const headerRowCount = Math.max(0, result.colHeaderRows.length);
+  const colWidths: Record<number, number> = {};
+
+  for (let r = 0; r < headerRowCount; r++) {
+    const len = matrix[r]?.length ?? 0;
+    for (let c = 0; c < len; c++) {
+      const k = cellKey(r, c);
+      const existing = sheet.cells[k];
+      sheet.cells[k] = {
+        raw: existing?.raw ?? '',
+        style: {
+          bold: true,
+          bg: '#ECFDF5',
+          color: '#065F46',
+          ...(r === headerRowCount - 1 ? { borders: { bottom: '#0D6E52' } } : {}),
+        },
+      };
+    }
+  }
+
+  if (result.grandTotalRow && matrix.length > 0) {
+    const totR = matrix.length - 1;
+    const len = matrix[totR]?.length ?? 0;
+    for (let c = 0; c < len; c++) {
+      const k = cellKey(totR, c);
+      const existing: CellData | undefined = sheet.cells[k];
+      sheet.cells[k] = {
+        raw: existing?.raw ?? '',
+        style: {
+          bold: true,
+          bg: '#F1F5F9',
+          borders: { top: '#64748B' },
+        },
+      };
+    }
+  }
+
+  // Fit column widths
+  const maxCols = matrix.reduce((m, row) => Math.max(m, row.length), 0);
+  for (let c = 0; c < maxCols; c++) {
+    let maxLen = 8;
+    for (let r = 0; r < Math.min(matrix.length, 60); r++) {
+      maxLen = Math.max(maxLen, (matrix[r]?.[c] ?? '').length);
+    }
+    colWidths[c] = Math.min(240, Math.max(96, Math.round(maxLen * 7.8 + 24)));
+  }
+  sheet.colWidths = colWidths;
+  sheet.frozenRows = headerRowCount;
+  return sheet;
+}
+
+export function getPivotBounds(pivot: SheetPivotTable): NormalizedRange {
+  if (pivot.lastBounds) return pivot.lastBounds;
+  return {
+    minRow: pivot.anchor.row,
+    maxRow: pivot.anchor.row,
+    minCol: pivot.anchor.col,
+    maxCol: pivot.anchor.col,
+  };
+}
+
+export function pivotRangesOverlap(a: NormalizedRange, b: NormalizedRange): boolean {
+  return a.minRow <= b.maxRow && a.maxRow >= b.minRow && a.minCol <= b.maxCol && a.maxCol >= b.minCol;
+}
+
+export function findPivotAt(
+  pivots: SheetPivotTable[] | undefined,
+  row: number,
+  col: number,
+): SheetPivotTable | undefined {
+  if (!pivots || pivots.length === 0) return undefined;
+  return pivots.find((p) => {
+    const b = getPivotBounds(p);
+    return row >= b.minRow && row <= b.maxRow && col >= b.minCol && col <= b.maxCol;
+  });
+}
+
+export function suggestPivotAnchor(
+  sheet: SheetData,
+  selection: NormalizedRange | null,
+  preferredTable?: SheetTable | null,
+): CellAddress {
+  // If user clicked a single empty cell outside tables and other pivots, prefer it
+  if (
+    selection &&
+    selection.minRow === selection.maxRow &&
+    selection.minCol === selection.maxCol
+  ) {
+    const k = cellKey(selection.minRow, selection.minCol);
+    const cellEmpty = !sheet.cells[k]?.raw?.trim();
+    const inTable = sheet.tables?.some(
+      (t) =>
+        selection.minRow >= t.range.minRow &&
+        selection.minRow <= t.range.maxRow &&
+        selection.minCol >= t.range.minCol &&
+        selection.minCol <= t.range.maxCol,
+    );
+    const inPivot = Boolean(findPivotAt(sheet.pivots, selection.minRow, selection.minCol));
+    if (cellEmpty && !inTable && !inPivot) {
+      return { row: selection.minRow, col: selection.minCol };
+    }
+  }
+
+  // Otherwise suggest 2 columns to the right of the rightmost used content/table/pivot on row 0
+  let maxUsedCol = -1;
+  if (preferredTable) {
+    maxUsedCol = Math.max(maxUsedCol, preferredTable.range.maxCol);
+  }
+  for (const t of sheet.tables ?? []) {
+    maxUsedCol = Math.max(maxUsedCol, t.range.maxCol);
+  }
+  for (const p of sheet.pivots ?? []) {
+    maxUsedCol = Math.max(maxUsedCol, getPivotBounds(p).maxCol);
+  }
+  for (const k of Object.keys(sheet.cells)) {
+    const raw = sheet.cells[k]?.raw;
+    if (!raw || raw.trim() === '') continue;
+    const m = k.match(/^([A-Za-z]+)(\d+)$/);
+    if (!m) continue;
+    let c = 0;
+    const upper = m[1].toUpperCase();
+    for (let i = 0; i < upper.length; i++) c = c * 26 + (upper.charCodeAt(i) - 64);
+    maxUsedCol = Math.max(maxUsedCol, c - 1);
+  }
+
+  if (maxUsedCol < 0) return { row: 0, col: 0 };
+  return { row: 0, col: maxUsedCol + 2 };
+}
+
+export function checkPivotDestinationOverlap(
+  sheet: SheetData,
+  anchor: CellAddress,
+  excludePivotId?: string,
+  bounds?: NormalizedRange,
+): { overlapsPivot?: SheetPivotTable; hasExistingData: boolean } {
+  const target: NormalizedRange = bounds ?? {
+    minRow: anchor.row,
+    maxRow: anchor.row,
+    minCol: anchor.col,
+    maxCol: anchor.col,
+  };
+
+  const overlapsPivot = (sheet.pivots ?? []).find(
+    (p) => p.id !== excludePivotId && pivotRangesOverlap(getPivotBounds(p), target),
+  );
+
+  // Exclude cells currently owned by the pivot being moved
+  const selfBounds = excludePivotId
+    ? sheet.pivots?.find((p) => p.id === excludePivotId)?.lastBounds
+    : undefined;
+
+  let hasExistingData = false;
+  for (let r = target.minRow; r <= target.maxRow && !hasExistingData; r++) {
+    for (let c = target.minCol; c <= target.maxCol; c++) {
+      if (
+        selfBounds &&
+        r >= selfBounds.minRow &&
+        r <= selfBounds.maxRow &&
+        c >= selfBounds.minCol &&
+        c <= selfBounds.maxCol
+      ) {
+        continue;
+      }
+      const raw = sheet.cells[cellKey(r, c)]?.raw;
+      if (raw && raw.trim() !== '') {
+        hasExistingData = true;
+        break;
+      }
+    }
+  }
+
+  return { overlapsPivot, hasExistingData };
+}
+
+function getStyleForPivotValue(vf: PivotValueField): CellStyle {
+  const base: CellStyle = { align: 'right' };
+  if (vf.showAs && vf.showAs !== 'value') {
+    return { ...base, numFormat: 'percent', decimals: 1 };
+  }
+  const fmt = vf.numFormat ?? 'auto';
+  if (fmt === 'currency') return { ...base, numFormat: 'currency', decimals: 2 };
+  if (fmt === 'percent') return { ...base, numFormat: 'percent', decimals: 1 };
+  if (fmt === 'integer') return { ...base, numFormat: 'integer' };
+  if (fmt === 'number') return { ...base, numFormat: 'number', decimals: 2 };
+  if (vf.agg === 'count' || vf.agg === 'counta' || vf.agg === 'distinct') {
+    return { ...base, numFormat: 'integer' };
+  }
+  return { ...base, numFormat: 'auto' };
+}
+
+function numericRawString(val: number | null): string {
+  if (val === null || !Number.isFinite(val)) return '';
+  const rounded = Math.round(val * 1e10) / 1e10;
+  return String(rounded);
+}
+
+/**
+ * Builds the exact worksheet cell matrix (real numbers + CellStyle formatting) for a pivot table.
+ * Real numeric cell values allow charts and formulas to reference pivot output natively.
+ */
+export function buildPivotCellDataMatrix(
+  pivot: SheetPivotTable,
+  result: PivotComputationResult,
+): CellData[][] {
+  if (result.source.isMissing) {
+    return [
+      [
+        {
+          raw: `⚠ ${pivot.name}: Source missing`,
+          style: {
+            italic: true,
+            bold: true,
+            bg: '#FEF2F2',
+            color: '#991B1B',
+            borders: {
+              top: '#EF4444',
+              bottom: '#EF4444',
+              left: '#EF4444',
+              right: '#EF4444',
+            },
+          },
+        },
+      ],
+    ];
+  }
+
+  if (!result.hasAnyConfig) {
+    return [
+      [
+        {
+          raw: `Pivot: ${pivot.name} (click to configure)`,
+          style: {
+            italic: true,
+            bold: true,
+            bg: '#ECFDF5',
+            color: '#065F46',
+            borders: {
+              top: '#0D6E52',
+              bottom: '#0D6E52',
+              left: '#0D6E52',
+              right: '#0D6E52',
+            },
+          },
+        },
+      ],
+    ];
+  }
+
+  const rows: CellData[][] = [];
+  const rowLabelCount = Math.max(
+    result.activeRowFields.length,
+    result.dataRows.length > 0 && result.activeColFields.length === 0 && result.activeValues.length > 0
+      ? 1
+      : 0,
+  );
+  const rowHeaders =
+    result.activeRowFields.length > 0
+      ? result.activeRowFields
+      : rowLabelCount === 1
+        ? ['Summary']
+        : [];
+
+  // Header rows
+  if (result.colHeaderRows.length > 0) {
+    result.colHeaderRows.forEach((hRow, level) => {
+      const isBottomHeader = level === result.colHeaderRows.length - 1;
+      const out: CellData[] = [];
+      for (let i = 0; i < rowLabelCount; i++) {
+        out.push({
+          raw: isBottomHeader ? rowHeaders[i] ?? '' : '',
+          style: {
+            bold: true,
+            bg: '#ECFDF5',
+            color: '#065F46',
+            align: 'left',
+            ...(isBottomHeader ? { borders: { bottom: '#0D6E52' } } : {}),
+            ...(i === rowLabelCount - 1
+              ? {
+                  borders: {
+                    ...(isBottomHeader ? { bottom: '#0D6E52' } : {}),
+                    right: '#A7F3D0',
+                  },
+                }
+              : {}),
+          },
+        });
+      }
+      for (const cell of hRow) {
+        for (let s = 0; s < cell.colSpan; s++) {
+          const isTotal = Boolean(cell.isTotal);
+          out.push({
+            raw: s === 0 ? cell.label : '',
+            style: {
+              bold: true,
+              bg: isTotal ? '#F1F5F9' : '#ECFDF5',
+              color: isTotal ? '#1E293B' : '#065F46',
+              align: cell.colSpan > 1 ? 'center' : 'right',
+              borders: {
+                ...(isBottomHeader ? { bottom: isTotal ? '#475569' : '#0D6E52' } : {}),
+                ...(s === 0 && isTotal ? { left: '#94A3B8' } : {}),
+              },
+            },
+          });
+        }
+      }
+      rows.push(out);
+    });
+  } else if (rowHeaders.length > 0) {
+    rows.push(
+      rowHeaders.map((rh) => ({
+        raw: rh,
+        style: {
+          bold: true,
+          bg: '#ECFDF5',
+          color: '#065F46',
+          align: 'left',
+          borders: { bottom: '#0D6E52' },
+        },
+      })),
+    );
+  }
+
+  // Handle empty filtered data rows cleanly
+  if (result.dataRows.length === 0) {
+    const colCount = Math.max(1, rowLabelCount + result.colDescriptors.length);
+    const emptyRow: CellData[] = [];
+    for (let i = 0; i < colCount; i++) {
+      emptyRow.push({
+        raw: i === 0 ? '(No matching rows)' : '',
+        style: { italic: true, color: '#64748B', bg: '#F8FAFC' },
+      });
+    }
+    rows.push(emptyRow);
+    return rows;
+  }
+
+  // Data rows
+  result.dataRows.forEach((dr, ri) => {
+    const isStripe = ri % 2 === 1;
+    const out: CellData[] = [];
+    for (let ci = 0; ci < rowLabelCount; ci++) {
+      const label = dr.rowValues[ci] ?? '';
+      out.push({
+        raw: label,
+        style: {
+          bg: isStripe ? '#F8FAFC' : '#FFFFFF',
+          color: label === '(Blank)' ? '#94A3B8' : '#0F172A',
+          italic: label === '(Blank)',
+          align: 'left',
+          ...(ci === rowLabelCount - 1 ? { borders: { right: '#E2E8F0' } } : {}),
+        },
+      });
+    }
+    for (let vi = 0; vi < result.colDescriptors.length; vi++) {
+      const cd = result.colDescriptors[vi];
+      const valStyle = getStyleForPivotValue(cd.valueField);
+      const isTotal = cd.isTotalCol;
+      out.push({
+        raw: numericRawString(dr.values[vi]),
+        style: {
+          ...valStyle,
+          bold: isTotal,
+          bg: isTotal ? '#F1F5F9' : isStripe ? '#F8FAFC' : '#FFFFFF',
+          color: isTotal ? '#0F172A' : '#1E293B',
+          ...(isTotal ? { borders: { left: '#94A3B8' } } : {}),
+        },
+      });
+    }
+    rows.push(out);
+  });
+
+  // Grand total row
+  if (result.grandTotalRow) {
+    const out: CellData[] = [];
+    for (let ci = 0; ci < rowLabelCount; ci++) {
+      out.push({
+        raw: result.grandTotalRow.rowValues[ci] ?? '',
+        style: {
+          bold: true,
+          bg: '#F1F5F9',
+          color: '#0F172A',
+          align: 'left',
+          borders: {
+            top: '#475569',
+            ...(ci === rowLabelCount - 1 ? { right: '#94A3B8' } : {}),
+          },
+        },
+      });
+    }
+    for (let vi = 0; vi < result.colDescriptors.length; vi++) {
+      const cd = result.colDescriptors[vi];
+      const valStyle = getStyleForPivotValue(cd.valueField);
+      const isTotal = cd.isTotalCol;
+      out.push({
+        raw: numericRawString(result.grandTotalRow.values[vi]),
+        style: {
+          ...valStyle,
+          bold: true,
+          bg: isTotal ? '#E2E8F0' : '#F1F5F9',
+          color: '#0F172A',
+          borders: {
+            top: '#475569',
+            ...(isTotal ? { left: '#94A3B8' } : {}),
+          },
+        },
+      });
+    }
+    rows.push(out);
+  }
+
+  return rows;
+}
+
+function cellDataEqual(a: CellData | undefined, b: CellData): boolean {
+  if (!a) return false;
+  if (a.raw !== b.raw) return false;
+  const sa = a.style;
+  const sb = b.style;
+  if (!sa && !sb) return true;
+  if (!sa || !sb) return false;
+  return (
+    sa.bold === sb.bold &&
+    sa.italic === sb.italic &&
+    sa.align === sb.align &&
+    sa.bg === sb.bg &&
+    sa.color === sb.color &&
+    sa.numFormat === sb.numFormat &&
+    sa.decimals === sb.decimals &&
+    sa.borders?.top === sb.borders?.top &&
+    sa.borders?.bottom === sb.borders?.bottom &&
+    sa.borders?.left === sb.borders?.left &&
+    sa.borders?.right === sb.borders?.right
+  );
+}
+
+function boundsEqual(a: NormalizedRange | undefined, b: NormalizedRange): boolean {
+  if (!a) return false;
+  return (
+    a.minRow === b.minRow &&
+    a.maxRow === b.maxRow &&
+    a.minCol === b.minCol &&
+    a.maxCol === b.maxCol
+  );
+}
+
+/**
+ * Removes a pivot table from its owning sheet and clears all cells it populated.
+ */
+export function clearPivotFromSheet(sheet: SheetData, pivotId: string): SheetData {
+  const target = sheet.pivots?.find((p) => p.id === pivotId);
+  if (!target) return sheet;
+  const remainingPivots = (sheet.pivots ?? []).filter((p) => p.id !== pivotId);
+  const nextCells = { ...sheet.cells };
+  if (target.lastBounds) {
+    const otherBounds = remainingPivots.map((p) => getPivotBounds(p));
+    for (let r = target.lastBounds.minRow; r <= target.lastBounds.maxRow; r++) {
+      for (let c = target.lastBounds.minCol; c <= target.lastBounds.maxCol; c++) {
+        const protectedByOther = otherBounds.some(
+          (b) => r >= b.minRow && r <= b.maxRow && c >= b.minCol && c <= b.maxCol,
+        );
+        if (!protectedByOther) {
+          delete nextCells[cellKey(r, c)];
+        }
+      }
+    }
+  }
+  return {
+    ...sheet,
+    cells: nextCells,
+    pivots: remainingPivots.length > 0 ? remainingPivots : undefined,
+  };
+}
+
+/**
+ * Recomputes and materializes every pivot table in the workbook directly into its worksheet cells.
+ * Pure and reference-stable: returns the exact same `wb` object if no pivot cells or bounds changed.
+ */
+export function syncAllPivotsInWorkbook(wb: WorkbookData): WorkbookData {
+  const hasAnyPivot = wb.sheets.some((s) => s.pivots && s.pivots.length > 0);
+  if (!hasAnyPivot) return wb;
+
+  const evalCache = new Map<string, Record<string, EvalValue>>();
+  let wbChanged = false;
+
+  const nextSheets = wb.sheets.map((sheet) => {
+    const pivots = sheet.pivots;
+    if (!pivots || pivots.length === 0) return sheet;
+
+    // Precompute all pivot matrices & new bounds first so we never erase another pivot's new cells
+    const plans = pivots.map((pivot) => {
+      const result = computePivotTable(pivot, wb, evalCache);
+      const matrix = buildPivotCellDataMatrix(pivot, result);
+      const numRows = Math.max(1, matrix.length);
+      const numCols = Math.max(
+        1,
+        matrix.reduce((m, row) => Math.max(m, row.length), 0),
+      );
+      const newBounds: NormalizedRange = {
+        minRow: pivot.anchor.row,
+        maxRow: pivot.anchor.row + numRows - 1,
+        minCol: pivot.anchor.col,
+        maxCol: pivot.anchor.col + numCols - 1,
+      };
+      return { pivot, matrix, newBounds };
+    });
+
+    // Check if anything actually changed before cloning sheet.cells
+    let sheetDirty = false;
+    for (const { pivot, matrix, newBounds } of plans) {
+      if (!boundsEqual(pivot.lastBounds, newBounds)) {
+        sheetDirty = true;
+        break;
+      }
+      for (let dr = 0; dr < matrix.length && !sheetDirty; dr++) {
+        const row = matrix[dr];
+        for (let dc = 0; dc < row.length; dc++) {
+          const k = cellKey(newBounds.minRow + dr, newBounds.minCol + dc);
+          if (!cellDataEqual(sheet.cells[k], row[dc])) {
+            sheetDirty = true;
+            break;
+          }
+        }
+      }
+      if (sheetDirty) break;
+    }
+
+    if (!sheetDirty) return sheet;
+
+    wbChanged = true;
+    const nextCells: Record<string, CellData> = { ...sheet.cells };
+    const nextColWidths: Record<number, number> = { ...sheet.colWidths };
+    let nextRowCount = sheet.rowCount;
+    let nextColCount = sheet.colCount;
+    const claimedKeys = new Set<string>();
+
+    // First clear stale cells from old bounds that are NOT inside any pivot's new bounds
+    const allNewBounds = plans.map((pl) => pl.newBounds);
+    for (const { pivot } of plans) {
+      const old = pivot.lastBounds;
+      if (!old) continue;
+      for (let r = old.minRow; r <= old.maxRow; r++) {
+        for (let c = old.minCol; c <= old.maxCol; c++) {
+          const insideAnyNew = allNewBounds.some(
+            (nb) => r >= nb.minRow && r <= nb.maxRow && c >= nb.minCol && c <= nb.maxCol,
+          );
+          if (!insideAnyNew) {
+            delete nextCells[cellKey(r, c)];
+          }
+        }
+      }
+    }
+
+    // Write each pivot table matrix (skip cells already claimed by an earlier pivot to prevent corruption)
+    const nextPivots: SheetPivotTable[] = plans.map(({ pivot, matrix, newBounds }) => {
+      nextRowCount = Math.max(nextRowCount, newBounds.maxRow + 5);
+      nextColCount = Math.max(nextColCount, newBounds.maxCol + 3);
+
+      for (let dr = 0; dr < matrix.length; dr++) {
+        const row = matrix[dr];
+        for (let dc = 0; dc < row.length; dc++) {
+          const r = newBounds.minRow + dr;
+          const c = newBounds.minCol + dc;
+          const k = cellKey(r, c);
+          if (claimedKeys.has(k)) continue;
+          claimedKeys.add(k);
+          nextCells[k] = row[dc];
+          // Gently ensure readable column width without shrinking manual widths
+          const textLen = Math.max(row[dc].raw.length, 6);
+          const minNeeded = Math.min(220, Math.max(92, Math.round(textLen * 7.5 + 24)));
+          if ((nextColWidths[c] ?? 0) < minNeeded && !boundsEqual(pivot.lastBounds, newBounds)) {
+            nextColWidths[c] = minNeeded;
+          }
+        }
+      }
+
+      return { ...pivot, lastBounds: newBounds };
+    });
+
+    return {
+      ...sheet,
+      rowCount: nextRowCount,
+      colCount: nextColCount,
+      cells: nextCells,
+      colWidths: nextColWidths,
+      pivots: nextPivots,
+    };
+  });
+
+  if (!wbChanged) return wb;
+  return { ...wb, sheets: nextSheets };
+}
+

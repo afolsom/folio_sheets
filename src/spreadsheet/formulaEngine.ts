@@ -3175,6 +3175,32 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                   }),
               }
             : {}),
+          ...(Array.isArray(s.pivots) && s.pivots.length > 0
+            ? {
+                pivots: s.pivots
+                  .filter(
+                    (p) =>
+                      p &&
+                      typeof p.id === 'string' &&
+                      typeof p.name === 'string' &&
+                      p.source &&
+                      (p.source.kind === 'table' || p.source.kind === 'range') &&
+                      Array.isArray(p.rows) &&
+                      Array.isArray(p.columns) &&
+                      Array.isArray(p.filters) &&
+                      Array.isArray(p.values),
+                  )
+                  .map((p) => {
+                    const hasValidAnchor =
+                      p.anchor &&
+                      typeof p.anchor.row === 'number' &&
+                      p.anchor.row >= 0 &&
+                      typeof p.anchor.col === 'number' &&
+                      p.anchor.col >= 0;
+                    return hasValidAnchor ? p : { ...p, anchor: { row: 0, col: 0 } };
+                  }),
+              }
+            : {}),
         })),
         activeSheetId: parsed.activeSheetId || parsed.sheets[0].id,
         updatedAt: parsed.updatedAt || new Date().toISOString(),

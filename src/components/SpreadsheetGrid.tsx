@@ -252,6 +252,7 @@ interface SpreadsheetGridProps {
   onOpenFilterMenu?: (col: number, anchorRect: DOMRect) => void;
   selectedChartId?: string | null;
   selectedChartRange?: NormalizedRange | null;
+  selectedPivotRange?: NormalizedRange | null;
   onSelectChart?: (chartId: string | null) => void;
   onEditChart?: (chartId: string) => void;
   onDuplicateChart?: (chartId: string) => void;
@@ -342,6 +343,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onOpenFilterMenu,
   selectedChartId = null,
   selectedChartRange = null,
+  selectedPivotRange = null,
   onSelectChart,
   onEditChart,
   onDuplicateChart,
@@ -1657,6 +1659,16 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     c <= selectedChartRange.maxCol &&
                     mergeEndCol >= selectedChartRange.minCol;
 
+                  // Subtle boundary outline for active/selected worksheet pivot table
+                  const inSelectedPivotRange =
+                    !isEditing &&
+                    !isFormulaMode &&
+                    selectedPivotRange !== null &&
+                    r <= selectedPivotRange.maxRow &&
+                    mergeEndRow >= selectedPivotRange.minRow &&
+                    c <= selectedPivotRange.maxCol &&
+                    mergeEndCol >= selectedPivotRange.minCol;
+
                   const display = formatDisplayValue(val, style);
                   const temporalHint =
                     temporalFmt && !cell?.raw?.startsWith('=')
@@ -1980,6 +1992,31 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                             borderRight:
                               mergeEndCol === selectedChartRange.maxCol
                                 ? '2px dashed #0D6E52'
+                                : undefined,
+                          }}
+                        />
+                      )}
+
+                      {/* Active Pivot Table Range Outline */}
+                      {inSelectedPivotRange && selectedPivotRange && !matchedRef && !inSelectedChartRange && (
+                        <span
+                          className="pointer-events-none absolute inset-0 z-[10]"
+                          style={{
+                            borderTop:
+                              r === selectedPivotRange.minRow
+                                ? '1.5px dashed rgba(13, 110, 82, 0.65)'
+                                : undefined,
+                            borderBottom:
+                              mergeEndRow === selectedPivotRange.maxRow
+                                ? '1.5px dashed rgba(13, 110, 82, 0.65)'
+                                : undefined,
+                            borderLeft:
+                              c === selectedPivotRange.minCol
+                                ? '1.5px dashed rgba(13, 110, 82, 0.65)'
+                                : undefined,
+                            borderRight:
+                              mergeEndCol === selectedPivotRange.maxCol
+                                ? '1.5px dashed rgba(13, 110, 82, 0.65)'
                                 : undefined,
                           }}
                         />

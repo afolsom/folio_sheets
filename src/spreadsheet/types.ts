@@ -118,6 +118,71 @@ export interface SheetTable {
   calculatedFields?: Record<number, TableCalculatedField>;
 }
 
+export type PivotAggFn =
+  | 'sum'
+  | 'count'
+  | 'counta'
+  | 'average'
+  | 'min'
+  | 'max'
+  | 'median'
+  | 'product'
+  | 'distinct';
+
+export type PivotShowAs = 'value' | 'pct_total' | 'pct_row' | 'pct_col';
+
+export type PivotRowSort = 'asc' | 'desc' | 'value_asc' | 'value_desc';
+
+export type PivotColSort = 'asc' | 'desc';
+
+export type PivotSource =
+  | {
+      kind: 'table';
+      sheetId: string;
+      tableId: string;
+      /** Fallback table name in case the table ID changes */
+      tableName?: string;
+    }
+  | {
+      kind: 'range';
+      sheetId: string;
+      range: NormalizedRange;
+      hasHeaders: boolean;
+    };
+
+export interface PivotValueField {
+  id: string;
+  field: string;
+  agg: PivotAggFn;
+  label?: string;
+  showAs?: PivotShowAs;
+  numFormat?: NumberFormatType;
+}
+
+export interface PivotFilterField {
+  field: string;
+  /** null means all values allowed; string[] restricts to matching formatted values ('' = blank) */
+  allowedValues: string[] | null;
+}
+
+export interface SheetPivotTable {
+  id: string;
+  name: string;
+  /** Top-left worksheet cell where the pivot table results start */
+  anchor: CellAddress;
+  /** Bounding box of cells currently owned/populated by this pivot table */
+  lastBounds?: NormalizedRange;
+  source: PivotSource;
+  rows: string[];
+  columns: string[];
+  filters: PivotFilterField[];
+  values: PivotValueField[];
+  showRowTotals: boolean;
+  showColTotals: boolean;
+  sortRows?: PivotRowSort;
+  sortCols?: PivotColSort;
+}
+
 export interface SheetData {
   id: string;
   name: string;
@@ -132,6 +197,7 @@ export interface SheetData {
   charts?: SheetChart[];
   merges?: NormalizedRange[];
   tables?: SheetTable[];
+  pivots?: SheetPivotTable[];
 }
 
 export interface WorkbookData {

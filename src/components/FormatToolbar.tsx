@@ -24,6 +24,7 @@ import {
   Table2,
   TableCellsMerge,
   TableCellsSplit,
+  TableProperties,
   Trash2,
   Type,
   Underline,
@@ -68,6 +69,9 @@ interface FormatToolbarProps {
   onOpenFind: () => void;
   chartCount: number;
   onOpenCharts: () => void;
+  activePivotName?: string | null;
+  pivotCount?: number;
+  onOpenPivot: () => void;
   onOpenFunctionDocs: () => void;
   onOpenSqlite: () => void;
   onImportCsv: () => void;
@@ -416,6 +420,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   onOpenFind,
   chartCount,
   onOpenCharts,
+  activePivotName = null,
+  pivotCount = 0,
+  onOpenPivot,
   onOpenFunctionDocs,
   onOpenSqlite,
   onImportCsv,
@@ -796,6 +803,33 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
         <BarChart3 className="h-3.5 w-3.5" />
         <span className="hidden sm:inline">
           {chartCount > 0 ? `Charts (${chartCount})` : 'Charts'}
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={onOpenPivot}
+        className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap cursor-pointer mr-1 ${
+          activePivotName
+            ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
+            : pivotCount > 0
+              ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+              : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+        }`}
+        title={
+          activePivotName
+            ? `Open settings for pivot table "${activePivotName}"`
+            : 'Create a live pivot table from a structured table or cell range'
+        }
+        aria-label="Pivot table"
+        aria-pressed={Boolean(activePivotName)}
+      >
+        <TableProperties className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline max-w-[140px] truncate">
+          {activePivotName
+            ? activePivotName
+            : pivotCount > 0
+              ? `Pivot (${pivotCount})`
+              : 'Pivot'}
         </span>
       </button>
       <button

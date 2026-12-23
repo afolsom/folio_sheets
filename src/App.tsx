@@ -39,6 +39,7 @@ import {
   Split,
   Sun,
   Table2,
+  TableProperties,
   Trash2,
   Unlink2,
   X,
@@ -82,6 +83,12 @@ const SqlQueryInspectorModal = React.lazy(() =>
 );
 const TableModal = React.lazy(() =>
   import('./components/TableModal').then((m) => ({ default: m.TableModal })),
+);
+const PivotTableModal = React.lazy(() =>
+  import('./components/PivotTableModal').then((m) => ({ default: m.PivotTableModal })),
+);
+const PivotEditorDrawer = React.lazy(() =>
+  import('./components/PivotEditorDrawer').then((m) => ({ default: m.PivotEditorDrawer })),
 );
 
 const EMPTY_HIDDEN_ROWS = new Set<number>();
@@ -127,9 +134,11 @@ import type {
   NormalizedRange,
   NumberFormatType,
   OpenDocument,
+  PivotSource,
   SelectionRange,
   SheetChart,
   SheetData,
+  SheetPivotTable,
   SheetSqlSource,
   SheetTable,
   StorageBackend,
@@ -138,6 +147,16 @@ import type {
   WorkbookData,
   WorkspaceEntry,
 } from './spreadsheet/types';
+import {
+  clearPivotFromSheet,
+  createPivotId,
+  findPivotAt,
+  getPivotBounds,
+  pivotResultToMatrix,
+  syncAllPivotsInWorkbook,
+  type PivotComputationResult,
+} from './spreadsheet/pivotTableUtils';
+import { NEW_SHEET_DEST_ID } from './components/PivotTableModal';
 import {
   TABLE_THEME_LIST,
   buildDefaultTotalFormula,
@@ -315,6 +334,14 @@ export default function App() {
     mode: 'create' | 'add-row' | 'add-field' | 'manage';
     tableId?: string | null;
   }>({ open: false, mode: 'create', tableId: null });
+  const [pivotModalState, setPivotModalState] = useState<{
+    open: boolean;
+    mode: 'create' | 'change-source' | 'move';
+    defaultTableId?: string | null;
+    editingPivot?: SheetPivotTable | null;
+    editingPivotSheetId?: string | null;
+  }>({ open: false, mode: 'create', defaultTableId: null, editingPivot: null, editingPivotSheetId: null });
+  const [pivotEditorId, setPivotEditorId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -519,6 +546,32 @@ export default function App() {
     () => (doc?.workbook.sheets ?? []).reduce((sum, s) => sum + (s.tables?.length ?? 0), 0),
     [doc?.workbook.sheets],
   );
+  const workbookPivotCount = useMemo(
+    () => (doc?.workbook.sheets ?? []).reduce((sum, s) => sum + (s.pivots?.length ?? 0), 0),
+    [doc?.workbook.sheets],
+  );
+  const selectedCellPivot: SheetPivotTable | null = useMemo(
+    () =>
+      activeSheet
+        ? findPivotAt(activeSheet.pivots, selection.start.row, selection.start.col) ?? null
+        : null,
+    [activeSheet, selection.start.row, selection.start.col],
+  );
+  const editorPivotLocation = useMemo(() => {
+    if (!pivotEditorId || !doc) return null;
+    for (const s of doc.workbook.sheets) {
+      const p = s.pivots?.find((item) => item.id === pivotEditorId);
+      if (p) return { pivot: p, sheet: s };
+    }
+    return null;
+  }, [pivotEditorId, doc]);
+  const selectedPivotRange: NormalizedRange | null = useMemo(() => {
+    if (selectedCellPivot) return getPivotBounds(selectedCellPivot);
+    if (editorPivotLocation && activeSheet && editorPivotLocation.sheet.id === activeSheet.id) {
+      return getPivotBounds(editorPivotLocation.pivot);
+    }
+    return null;
+  }, [selectedCellPivot, editorPivotLocation, activeSheet]);
   const tableHintsCacheRef = useRef<{
     evalRef: typeof evaluated;
     deps: Array<{ id: string; name: string; cells: SheetData['cells']; tables: SheetData['tables'] }>;
@@ -1627,12 +1680,28 @@ export default function App() {
           setHistory((h) => [...h.slice(-MAX_HISTORY + 1), prev.workbook]);
           setFuture([]);
         }
-        const nextWb = updater(prev.workbook);
+        const rawNext = updater(prev.workbook);
+        const nextWb = pushHistory ? syncAllPivotsInWorkbook(rawNext) : rawNext;
         return { ...prev, workbook: nextWb, isDirty: true };
       });
     },
     [],
   );
+
+  // Hydrate any legacy/unmaterialized pivot tables once on load
+  useEffect(() => {
+    if (!doc) return;
+    const needsHydration = doc.workbook.sheets.some((s) =>
+      s.pivots?.some((p) => !p.lastBounds),
+    );
+    if (!needsHydration) return;
+    setDoc((prev) => {
+      if (!prev) return prev;
+      const synced = syncAllPivotsInWorkbook(prev.workbook);
+      if (synced === prev.workbook) return prev;
+      return { ...prev, workbook: synced };
+    });
+  }, [doc]);
 
   const updateActiveSheet = useCallback(
     (updater: (sheet: SheetData) => SheetData, pushHistory = true) => {
@@ -4220,6 +4289,288 @@ export default function App() {
     setEditingChartId(selectedChartId);
     setChartsOpen(true);
   }, [selectedChartId]);
+  const handleOpenPivotToolbar = useCallback(() => {
+    if (selectedCellPivot) {
+      setPivotEditorId((prev) => (prev === selectedCellPivot.id ? null : selectedCellPivot.id));
+      return;
+    }
+    setPivotModalState({
+      open: true,
+      mode: 'create',
+      defaultTableId: activeTable?.id ?? null,
+      editingPivot: null,
+      editingPivotSheetId: null,
+    });
+  }, [activeTable, selectedCellPivot]);
+  const handleCreatePivot = useCallback(
+    (name: string, source: PivotSource, destSheetId: string, anchor: CellAddress) => {
+      const pivot: SheetPivotTable = {
+        id: createPivotId(),
+        name: name.trim() || 'Pivot Table',
+        anchor,
+        source,
+        rows: [],
+        columns: [],
+        filters: [],
+        values: [],
+        showRowTotals: true,
+        showColTotals: true,
+        sortRows: 'asc',
+        sortCols: 'asc',
+      };
+
+      let targetSheetId = destSheetId;
+      updateWorkbook((wb) => {
+        if (destSheetId === NEW_SHEET_DEST_ID) {
+          const existingNames = new Set(wb.sheets.map((s) => s.name.toLowerCase()));
+          let tabName = (name.trim().slice(0, 31) || 'Pivot');
+          if (existingNames.has(tabName.toLowerCase())) {
+            let i = 2;
+            while (existingNames.has(`${tabName.slice(0, 27)} ${i}`.toLowerCase())) i++;
+            tabName = `${tabName.slice(0, 27)} ${i}`;
+          }
+          const newSheet = createEmptySheet(tabName);
+          newSheet.pivots = [{ ...pivot, anchor: { row: 0, col: 0 } }];
+          targetSheetId = newSheet.id;
+          return {
+            ...wb,
+            sheets: [...wb.sheets, newSheet],
+            activeSheetId: newSheet.id,
+          };
+        }
+        return {
+          ...wb,
+          activeSheetId: destSheetId,
+          sheets: wb.sheets.map((s) =>
+            s.id === destSheetId ? { ...s, pivots: [...(s.pivots ?? []), pivot] } : s,
+          ),
+        };
+      });
+      const destAddr = destSheetId === NEW_SHEET_DEST_ID ? { row: 0, col: 0 } : anchor;
+      setSelection({ start: destAddr, end: destAddr });
+      setPivotEditorId(pivot.id);
+      void targetSheetId;
+      showToast(`Placed pivot table "${pivot.name}" at ${colIndexToLetter(destAddr.col)}${destAddr.row + 1}`);
+    },
+    [updateWorkbook, showToast],
+  );
+  const handleUpdatePivot = useCallback(
+    (pivotId: string, updater: (prev: SheetPivotTable) => SheetPivotTable) => {
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) =>
+          s.pivots?.some((p) => p.id === pivotId)
+            ? {
+                ...s,
+                pivots: s.pivots.map((p) => (p.id === pivotId ? updater(p) : p)),
+              }
+            : s,
+        ),
+      }));
+    },
+    [updateWorkbook],
+  );
+  const handleChangePivotSource = useCallback(
+    (pivotId: string, source: PivotSource) => {
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) =>
+          s.pivots?.some((p) => p.id === pivotId)
+            ? {
+                ...s,
+                pivots: s.pivots.map((p) => (p.id === pivotId ? { ...p, source } : p)),
+              }
+            : s,
+        ),
+      }));
+      showToast('Pivot data source updated');
+    },
+    [updateWorkbook, showToast],
+  );
+  const handleMovePivot = useCallback(
+    (pivotId: string, destSheetId: string, anchor: CellAddress) => {
+      updateWorkbook((wb) => {
+        let moving: SheetPivotTable | null = null;
+        let sourceSheetId: string | null = null;
+        for (const s of wb.sheets) {
+          const found = s.pivots?.find((p) => p.id === pivotId);
+          if (found) {
+            moving = found;
+            sourceSheetId = s.id;
+            break;
+          }
+        }
+        if (!moving || !sourceSheetId) return wb;
+
+        // Clear cells on original sheet first
+        let nextSheets = wb.sheets.map((s) =>
+          s.id === sourceSheetId ? clearPivotFromSheet(s, pivotId) : s,
+        );
+
+        let actualDestSheetId = destSheetId;
+        let actualAnchor = anchor;
+        if (destSheetId === NEW_SHEET_DEST_ID) {
+          const existingNames = new Set(nextSheets.map((s) => s.name.toLowerCase()));
+          let tabName = moving.name.trim().slice(0, 31) || 'Pivot';
+          if (existingNames.has(tabName.toLowerCase())) {
+            let i = 2;
+            while (existingNames.has(`${tabName.slice(0, 27)} ${i}`.toLowerCase())) i++;
+            tabName = `${tabName.slice(0, 27)} ${i}`;
+          }
+          const newSheet = createEmptySheet(tabName);
+          actualDestSheetId = newSheet.id;
+          actualAnchor = { row: 0, col: 0 };
+          newSheet.pivots = [{ ...moving, anchor: actualAnchor, lastBounds: undefined }];
+          nextSheets = [...nextSheets, newSheet];
+        } else {
+          nextSheets = nextSheets.map((s) =>
+            s.id === actualDestSheetId
+              ? {
+                  ...s,
+                  pivots: [
+                    ...(s.pivots ?? []),
+                    { ...moving!, anchor: actualAnchor, lastBounds: undefined },
+                  ],
+                }
+              : s,
+          );
+        }
+
+        return {
+          ...wb,
+          sheets: nextSheets,
+          activeSheetId: actualDestSheetId,
+        };
+      });
+      const destAddr = destSheetId === NEW_SHEET_DEST_ID ? { row: 0, col: 0 } : anchor;
+      setSelection({ start: destAddr, end: destAddr });
+      showToast(`Moved pivot table to ${colIndexToLetter(destAddr.col)}${destAddr.row + 1}`);
+    },
+    [updateWorkbook, showToast],
+  );
+  const handleOpenChangePivotSource = useCallback((pivot: SheetPivotTable) => {
+    setPivotModalState({
+      open: true,
+      mode: 'change-source',
+      defaultTableId: pivot.source.kind === 'table' ? pivot.source.tableId : null,
+      editingPivot: pivot,
+      editingPivotSheetId: null,
+    });
+  }, []);
+  const handleOpenMovePivot = useCallback((pivot: SheetPivotTable, ownerSheetId: string) => {
+    setPivotModalState({
+      open: true,
+      mode: 'move',
+      defaultTableId: null,
+      editingPivot: pivot,
+      editingPivotSheetId: ownerSheetId,
+    });
+  }, []);
+  const handleGoToPivotSource = useCallback(
+    (pivot: SheetPivotTable) => {
+      if (!doc) return;
+      if (pivot.source.kind === 'table') {
+        const src = pivot.source;
+        const foundSheet = doc.workbook.sheets.find((s) =>
+          s.tables?.some((t) => t.id === src.tableId),
+        );
+        const foundTable = foundSheet?.tables?.find((t) => t.id === src.tableId);
+        if (foundSheet && foundTable) {
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: foundSheet.id }), false);
+          setSelection({
+            start: { row: foundTable.range.minRow, col: foundTable.range.minCol },
+            end: { row: foundTable.range.maxRow, col: foundTable.range.maxCol },
+          });
+        }
+      } else {
+        const src = pivot.source;
+        const foundSheet = doc.workbook.sheets.find((s) => s.id === src.sheetId);
+        if (foundSheet) {
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: foundSheet.id }), false);
+          setSelection({
+            start: { row: src.range.minRow, col: src.range.minCol },
+            end: { row: src.range.maxRow, col: src.range.maxCol },
+          });
+        }
+      }
+    },
+    [doc, updateWorkbook],
+  );
+  const handleSelectPivotBounds = useCallback(
+    (pivot: SheetPivotTable) => {
+      const b = getPivotBounds(pivot);
+      if (doc) {
+        const owner = doc.workbook.sheets.find((s) => s.pivots?.some((p) => p.id === pivot.id));
+        if (owner && owner.id !== doc.workbook.activeSheetId) {
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: owner.id }), false);
+        }
+      }
+      setSelection({
+        start: { row: b.minRow, col: b.minCol },
+        end: { row: b.maxRow, col: b.maxCol },
+      });
+    },
+    [doc, updateWorkbook],
+  );
+  const handleChartPivot = useCallback(
+    (pivot: SheetPivotTable) => {
+      const b = getPivotBounds(pivot);
+      if (doc) {
+        const owner = doc.workbook.sheets.find((s) => s.pivots?.some((p) => p.id === pivot.id));
+        if (owner && owner.id !== doc.workbook.activeSheetId) {
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: owner.id }), false);
+        }
+      }
+      // Exclude bottom grand total row if present so charts compare categories cleanly
+      const maxRow =
+        pivot.showColTotals && b.maxRow > b.minRow + 1 ? b.maxRow - 1 : b.maxRow;
+      // Exclude rightmost grand total column if present when column fields exist
+      const maxCol =
+        pivot.showRowTotals && pivot.columns.length > 0 && b.maxCol > b.minCol + 1
+          ? b.maxCol - 1
+          : b.maxCol;
+      setSelection({
+        start: { row: b.minRow, col: b.minCol },
+        end: { row: maxRow, col: maxCol },
+      });
+      setEditingChartId(null);
+      setChartsOpen(true);
+    },
+    [doc, updateWorkbook],
+  );
+  const handleExportPivotCsv = useCallback(
+    (result: PivotComputationResult, name: string) => {
+      const matrix = pivotResultToMatrix(result);
+      const escapeCell = (v: string) =>
+        /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+      const csv = matrix.map((row) => row.map(escapeCell).join(',')).join('\r\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeName = (name.trim() || 'pivot-table').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      a.download = `${safeName}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`Exported "${safeName}.csv"`);
+    },
+    [showToast],
+  );
+  const handleDeletePivot = useCallback(
+    (pivotId: string) => {
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) =>
+          s.pivots?.some((p) => p.id === pivotId) ? clearPivotFromSheet(s, pivotId) : s,
+        ),
+      }));
+      setPivotEditorId((prev) => (prev === pivotId ? null : prev));
+      showToast('Pivot table deleted');
+    },
+    [updateWorkbook, showToast],
+  );
   const handleOpenDocsToolbar = useCallback(
     () => setFunctionDocsState({ open: true, tab: 'functions', fnName: null }),
     [],
@@ -6391,6 +6742,9 @@ export default function App() {
                 onOpenFind={handleOpenFind}
                 chartCount={activeSheet.charts?.length ?? 0}
                 onOpenCharts={handleOpenChartsToolbar}
+                activePivotName={selectedCellPivot?.name ?? null}
+                pivotCount={workbookPivotCount}
+                onOpenPivot={handleOpenPivotToolbar}
                 onOpenFunctionDocs={handleOpenDocsToolbar}
                 onOpenSqlite={handleOpenSqliteToolbar}
                 onImportCsv={handleImportCsvToolbar}
@@ -6701,7 +7055,8 @@ export default function App() {
                 )}
               </div>
 
-              {/* Active Grid */}
+              {/* Active Grid + Optional Docked Pivot Editor Drawer */}
+              <div className="flex flex-1 min-h-0 overflow-hidden relative">
               <SpreadsheetGrid
                 sheet={activeSheet}
                 evaluated={evaluated}
@@ -6737,6 +7092,7 @@ export default function App() {
                 onRequestExpandCols={handleExpandCols}
                 selectedChartId={selectedChartId}
                 selectedChartRange={selectedChartRange}
+                selectedPivotRange={selectedPivotRange}
                 onSelectChart={handleSelectChart}
                 onEditChart={handleEditChart}
                 onDuplicateChart={handleDuplicateChart}
@@ -6750,6 +7106,25 @@ export default function App() {
                 onQuickAddTableColumn={handleQuickAddTableColumn}
                 editSelectAllSeq={editSelectAllSeq}
               />
+              {editorPivotLocation && (
+                <Suspense fallback={null}>
+                  <PivotEditorDrawer
+                    pivot={editorPivotLocation.pivot}
+                    ownerSheet={editorPivotLocation.sheet}
+                    workbook={doc.workbook}
+                    onUpdatePivot={handleUpdatePivot}
+                    onOpenChangeSource={handleOpenChangePivotSource}
+                    onOpenMove={handleOpenMovePivot}
+                    onGoToSource={handleGoToPivotSource}
+                    onSelectBounds={handleSelectPivotBounds}
+                    onChartPivot={handleChartPivot}
+                    onExportCsv={handleExportPivotCsv}
+                    onDeletePivot={handleDeletePivot}
+                    onClose={() => setPivotEditorId(null)}
+                  />
+                </Suspense>
+              )}
+              </div>
 
               {/* Mobile Formula Quick-Key Strip (visible while editing on narrow screens) */}
               {editingCell && (
@@ -7066,9 +7441,16 @@ export default function App() {
                               setRenamingSheetId(s.id);
                               setSheetRenameDraft(s.name);
                             }}
-                            className="whitespace-nowrap cursor-pointer"
-                            title="Double-click to rename sheet"
+                            className="inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                            title={
+                              s.pivots?.length
+                                ? 'Pivot table sheet (double-click to rename)'
+                                : 'Double-click to rename sheet'
+                            }
                           >
+                            {s.pivots?.length ? (
+                              <TableProperties className="h-3 w-3 shrink-0 opacity-80" />
+                            ) : null}
                             {s.name}
                           </button>
                         )}
@@ -7541,6 +7923,29 @@ export default function App() {
             onCopyText={handleCopyTableText}
           />
         )}
+        {pivotModalState.open && activeSheet && doc && (
+          <PivotTableModal
+            open={pivotModalState.open}
+            mode={pivotModalState.mode}
+            workbook={doc.workbook}
+            activeSheet={activeSheet}
+            defaultRange={(() => {
+              const selNorm = normalizeRange(selection);
+              if (selNorm.maxRow > selNorm.minRow || selNorm.maxCol > selNorm.minCol) {
+                return selNorm;
+              }
+              return findCurrentRegion(activeSheet, evaluated, selNorm.minRow, selNorm.minCol);
+            })()}
+            defaultSelection={normalizeRange(selection)}
+            defaultTableId={pivotModalState.defaultTableId}
+            editingPivot={pivotModalState.editingPivot}
+            editingPivotSheetId={pivotModalState.editingPivotSheetId}
+            onClose={() => setPivotModalState((prev) => ({ ...prev, open: false }))}
+            onCreatePivot={handleCreatePivot}
+            onChangeSource={handleChangePivotSource}
+            onMovePivot={handleMovePivot}
+          />
+        )}
       </Suspense>
 
       {/* Range Filter Column Popover */}
@@ -7687,6 +8092,44 @@ export default function App() {
             });
           }
 
+          const clickedPivot = findPivotAt(activeSheet.pivots, t.row, t.col);
+          if (clickedPivot) {
+            items.push(
+              { type: 'separator', id: 'sep-pivot' },
+              {
+                id: 'piv-edit',
+                label: `Edit pivot "${clickedPivot.name}"…`,
+                icon: <TableProperties className="h-3.5 w-3.5" />,
+                onSelect: () => setPivotEditorId(clickedPivot.id),
+              },
+              {
+                id: 'piv-chart',
+                label: 'Create chart from pivot…',
+                icon: <BarChart3 className="h-3.5 w-3.5" />,
+                onSelect: () => handleChartPivot(clickedPivot),
+              },
+              {
+                id: 'piv-source',
+                label: 'Change pivot data source…',
+                icon: <Database className="h-3.5 w-3.5" />,
+                onSelect: () => handleOpenChangePivotSource(clickedPivot),
+              },
+              {
+                id: 'piv-move',
+                label: 'Move pivot table…',
+                icon: <ArrowDownToLine className="h-3.5 w-3.5" />,
+                onSelect: () => handleOpenMovePivot(clickedPivot, activeSheet.id),
+              },
+              {
+                id: 'piv-delete',
+                label: 'Delete pivot table',
+                icon: <Trash2 className="h-3.5 w-3.5" />,
+                danger: true,
+                onSelect: () => handleDeletePivot(clickedPivot.id),
+              },
+            );
+          }
+
           if (clickedTable) {
             if (clickedTable.hasHeaders && t.row === clickedTable.range.minRow) {
               const isCalcField = isTableColumnCalculated(clickedTable, t.col);
@@ -7726,6 +8169,18 @@ export default function App() {
                 onSelect: () =>
                   setTableModalState({ open: true, mode: 'manage', tableId: clickedTable.id }),
               },
+              {
+                id: 'tbl-pivot',
+                label: 'Create pivot table…',
+                icon: <TableProperties className="h-3.5 w-3.5" />,
+                onSelect: () =>
+                  setPivotModalState({
+                    open: true,
+                    mode: 'create',
+                    defaultTableId: clickedTable.id,
+                    editingPivot: null,
+                  }),
+              },
             );
           } else if (!isSingle) {
             items.push(
@@ -7744,6 +8199,18 @@ export default function App() {
                   setEditingChartId(null);
                   setChartsOpen(true);
                 },
+              },
+              {
+                id: 'create-pivot',
+                label: 'Create pivot table from selection…',
+                icon: <TableProperties className="h-3.5 w-3.5" />,
+                onSelect: () =>
+                  setPivotModalState({
+                    open: true,
+                    mode: 'create',
+                    defaultTableId: null,
+                    editingPivot: null,
+                  }),
               },
             );
           }
