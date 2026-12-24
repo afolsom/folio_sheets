@@ -44,7 +44,10 @@ import {
   getTextareaCaretCoords,
 } from './SqlAutocompletePopup';
 import { SqliteEditTablePane } from './SqliteEditTablePane';
-import { SqliteRelationalMapPane } from './SqliteRelationalMapPane';
+
+const SqliteRelationalMapPane = React.lazy(() =>
+  import('./SqliteRelationalMapPane').then((m) => ({ default: m.SqliteRelationalMapPane })),
+);
 
 type RightPaneMode = 'query' | 'edit-table' | 'create-table' | 'add-row' | 'relational-map';
 
@@ -219,6 +222,15 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     coords: CaretCoords;
     containerWidth: number;
   } | null>(null);
+  const acBlurTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (acBlurTimerRef.current !== null) {
+        window.clearTimeout(acBlurTimerRef.current);
+      }
+    };
+  }, []);
 
   // GUI table builder state
   const [newTableName, setNewTableName] = useState('');
@@ -257,6 +269,9 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     setRowSuccess(null);
     setRowValues({});
     setRowNulls({});
+    setRowManualEntry({});
+    setSqlAc(null);
+    setConfirmDropView(null);
     setShowNewDbForm(false);
     setNewDbError(null);
     setCreateAsTable(true);
@@ -264,7 +279,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
 
     const activeEdit = editingLinkRef.current;
     if (session) {
-      const initialTables = session.listTables();
+      const initialTables = session.listTableSchemas();
       if (activeEdit) {
         setSql(activeEdit.source.query);
         setRightMode('query');
@@ -291,7 +306,10 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
         setRowTableName('');
         setRightMode('create-table');
       }
+      const firstEditable = initialTables.find((t) => t.type === 'table');
+      setEditTableName(firstEditable ? firstEditable.name : '');
     } else {
+      setEditTableName('');
       setSql(activeEdit ? activeEdit.source.query : '');
       setExpandedTable(null);
       setTabName('SQL Query');
@@ -549,6 +567,10 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
       sourceTable.columns.length > 0
         ? sourceTable.columns.map((col) => {
             const mappedType = mapToBuilderColumnType(col.type);
+            const validRef =
+              col.references && existingLower.has(col.references.table.toLowerCase())
+                ? col.references
+                : undefined;
             return {
               id: makeColumnId(),
               name: col.name,
@@ -557,6 +579,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
               autoIncrement: col.autoIncrement && col.pk && mappedType === 'INTEGER',
               notNull: col.notnull,
               defaultValue: col.defaultValue ?? '',
+              ...(validRef ? { references: validRef } : {}),
             };
           })
         : createStarterColumns();
@@ -1434,8 +1457,20 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                             );
                           }
                         }}
+                        onFocus={() => {
+                          if (acBlurTimerRef.current !== null) {
+                            window.clearTimeout(acBlurTimerRef.current);
+                            acBlurTimerRef.current = null;
+                          }
+                        }}
                         onBlur={() => {
-                          window.setTimeout(() => setSqlAc(null), 120);
+                          if (acBlurTimerRef.current !== null) {
+                            window.clearTimeout(acBlurTimerRef.current);
+                          }
+                          acBlurTimerRef.current = window.setTimeout(() => {
+                            acBlurTimerRef.current = null;
+                            setSqlAc(null);
+                          }, 120);
                         }}
                         onScroll={() => {
                           if (sqlAc && sqlTextareaRef.current) {
@@ -1734,11 +1769,19 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
 
               {/* MODE 1C: RELATIONAL MAP */}
               {rightMode === 'relational-map' && (
-                <SqliteRelationalMapPane
-                  tables={tables}
-                  onQueryTable={handleSelectTable}
-                  onEditTable={handleOpenEditTable}
-                />
+                <React.Suspense
+                  fallback={
+                    <div className="flex flex-1 items-center justify-center p-8 text-xs text-slate-500">
+                      Loading relational map…
+                    </div>
+                  }
+                >
+                  <SqliteRelationalMapPane
+                    tables={tables}
+                    onQueryTable={handleSelectTable}
+                    onEditTable={handleOpenEditTable}
+                  />
+                </React.Suspense>
               )}
 
               {/* MODE 2: GUI TABLE BUILDER */}

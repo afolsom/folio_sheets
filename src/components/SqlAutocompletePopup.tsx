@@ -20,10 +20,6 @@ const MIRROR_STYLE_PROPS: Array<keyof CSSStyleDeclaration> = [
   'paddingRight',
   'paddingBottom',
   'paddingLeft',
-  'borderTopWidth',
-  'borderRightWidth',
-  'borderBottomWidth',
-  'borderLeftWidth',
   'textIndent',
   'textTransform',
   'wordSpacing',
@@ -45,12 +41,14 @@ export function getTextareaCaretCoords(textarea: HTMLTextAreaElement, position: 
   mirror.style.whiteSpace = 'pre-wrap';
   mirror.style.wordWrap = 'break-word';
   mirror.style.overflowWrap = 'break-word';
+  mirror.style.border = '0';
   mirror.style.width = `${textarea.clientWidth}px`;
 
   for (const prop of MIRROR_STYLE_PROPS) {
     (mirror.style as unknown as Record<string, string>)[prop as string] =
       computed[prop as keyof CSSStyleDeclaration] as string;
   }
+  mirror.style.boxSizing = 'border-box';
 
   mirror.textContent = textarea.value.slice(0, position);
   const marker = document.createElement('span');

@@ -30,6 +30,8 @@ import type {
   WorkbookData,
 } from './types';
 
+export const NEW_SHEET_DEST_ID = '__new_sheet__';
+
 export const PIVOT_AGG_OPTIONS: { value: PivotAggFn; label: string; shortLabel: string }[] = [
   { value: 'sum', label: 'Sum', shortLabel: 'SUM' },
   { value: 'count', label: 'Count (numbers)', shortLabel: 'COUNT' },

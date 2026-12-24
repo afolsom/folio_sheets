@@ -97,7 +97,7 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
   const [success, setSuccess] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
 
-  // Reset drafts whenever target table or its columns change
+  // Full reset when switching to a different table
   useEffect(() => {
     setRenameDraft(table?.name ?? '');
     const nextDrafts: Record<string, ColumnDraft> = {};
@@ -107,7 +107,20 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
     setColumnDrafts(nextDrafts);
     setConfirmDropCol(null);
     setConfirmDropTable(false);
-  }, [table?.name, table?.columns]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [table?.name]);
+
+  // Keep columnDrafts synced with added/removed columns without clobbering unsaved edits on sibling columns
+  useEffect(() => {
+    if (!table) return;
+    setColumnDrafts((prev) => {
+      const next: Record<string, ColumnDraft> = {};
+      for (const col of table.columns) {
+        next[col.name] = prev[col.name] ?? draftFromColumn(col);
+      }
+      return next;
+    });
+  }, [table?.columns]);
 
   // Clear inline feedback when switching to a different table
   useEffect(() => {
@@ -161,10 +174,22 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
         notNull: draft.notNull,
         defaultValue: draft.defaultValue,
       });
+      const trimmedNewName = draft.name.trim();
+      setColumnDrafts((prev) => {
+        const next = { ...prev };
+        delete next[col.name];
+        next[trimmedNewName] = {
+          name: trimmedNewName,
+          type: draft.type.trim() || col.type || 'TEXT',
+          notNull: draft.notNull,
+          defaultValue: draft.defaultValue,
+        };
+        return next;
+      });
       void onSchemaChanged();
       setWarnings(res.warnings);
       const renamedNote =
-        draft.name.trim() !== col.name ? ` (renamed to "${draft.name.trim()}")` : '';
+        trimmedNewName !== col.name ? ` (renamed to "${trimmedNewName}")` : '';
       setSuccess(`Updated field "${col.name}"${renamedNote}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update field.');

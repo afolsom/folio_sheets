@@ -76,9 +76,22 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
     createDefaultChart({ minRow: 0, maxRow: 9, minCol: 0, maxCol: 2 }, 1),
   );
 
-  // Initialize form whenever modal opens
+  const wasOpenRef = React.useRef(false);
+  const initKeyRef = React.useRef<string>('');
+
+  // Initialize form only when modal opens or switches to a different chart target
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      initKeyRef.current = '';
+      return;
+    }
+    const nextKey = `${mode}:${initialChart?.id ?? ''}:${initialSourceSheetId ?? ''}:${initialSourceTableId ?? ''}`;
+    if (wasOpenRef.current && initKeyRef.current === nextKey) {
+      return;
+    }
+    wasOpenRef.current = true;
+    initKeyRef.current = nextKey;
     setRangeError(null);
 
     if (mode === 'edit' && initialChart) {

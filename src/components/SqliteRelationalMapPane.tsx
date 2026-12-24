@@ -177,6 +177,7 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
 
   const viewportRef = useRef<HTMLDivElement>(null);
+  const didDragRef = useRef(false);
   const dragRef = useRef<
     | {
         mode: 'node';
@@ -185,6 +186,7 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
         startClientY: number;
         originX: number;
         originY: number;
+        pointerId: number;
       }
     | {
         mode: 'pan';
@@ -192,6 +194,7 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
         startClientY: number;
         originX: number;
         originY: number;
+        pointerId: number;
       }
     | null
   >(null);
@@ -203,6 +206,7 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
     for (const t of realTables) byLowerName.set(t.name.toLowerCase(), t);
 
     const fkPairs = new Set<string>();
+    const seenEdgeIds = new Set<string>();
 
     for (const t of realTables) {
       for (const col of t.columns) {
@@ -215,6 +219,8 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
           ) ?? parent.columns[0];
         if (!parentCol) continue;
         const id = `fk:${t.name}.${col.name}->${parent.name}.${parentCol.name}`;
+        if (seenEdgeIds.has(id)) continue;
+        seenEdgeIds.add(id);
         out.push({
           id,
           fromTable: t.name,
@@ -286,6 +292,27 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
     });
   }, [realTables, allEdges]);
 
+  // Keep focus states valid if tables are renamed or deleted
+  useEffect(() => {
+    const names = new Set(realTables.map((t) => t.name));
+    setSelectedTable((cur) => (cur && names.has(cur) ? cur : null));
+    setHoveredTable((cur) => (cur && names.has(cur) ? cur : null));
+  }, [realTables]);
+
+  // Attach non-passive wheel listener so Ctrl/Cmd+scroll zooms the map instead of the page
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.08 : 0.92;
+      setZoom((z) => Math.max(0.45, Math.min(1.6, Number((z * factor).toFixed(2)))));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [realTables.length]);
+
   const handleAutoArrange = () => {
     setPositions(computeAutoLayout(realTables, allEdges));
     setZoom(1);
@@ -294,10 +321,15 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
 
   const handlePointerMove = (e: React.PointerEvent) => {
     const d = dragRef.current;
-    if (!d) return;
+    if (!d || e.pointerId !== d.pointerId) return;
+    const rawDx = e.clientX - d.startClientX;
+    const rawDy = e.clientY - d.startClientY;
+    if (Math.hypot(rawDx, rawDy) > 3) {
+      didDragRef.current = true;
+    }
     if (d.mode === 'node') {
-      const dx = (e.clientX - d.startClientX) / zoom;
-      const dy = (e.clientY - d.startClientY) / zoom;
+      const dx = rawDx / zoom;
+      const dy = rawDy / zoom;
       setPositions((prev) => ({
         ...prev,
         [d.tableName]: {
@@ -306,21 +338,20 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
         },
       }));
     } else {
-      const dx = e.clientX - d.startClientX;
-      const dy = e.clientY - d.startClientY;
-      setPan({ x: d.originX + dx, y: d.originY + dy });
+      setPan({ x: d.originX + rawDx, y: d.originY + rawDy });
     }
   };
 
-  const handlePointerUp = () => {
-    dragRef.current = null;
-  };
-
-  const handleWheel = (e: React.WheelEvent) => {
-    if (!e.ctrlKey && !e.metaKey) return;
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.08 : 0.92;
-    setZoom((z) => Math.max(0.45, Math.min(1.6, Number((z * factor).toFixed(2)))));
+  const handlePointerUp = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (d && e.pointerId === d.pointerId) {
+      try {
+        (e.currentTarget as HTMLElement).releasePointerCapture(d.pointerId);
+      } catch {
+        // Ignore if capture was already released
+      }
+      dragRef.current = null;
+    }
   };
 
   // Compute SVG canvas size to comfortably enclose all nodes + curves
@@ -475,17 +506,23 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
         ref={viewportRef}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerLeave={handlePointerUp}
-        onWheel={handleWheel}
+        onPointerCancel={handlePointerUp}
         onPointerDown={(e) => {
           if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.mapBg === 'true') {
             setSelectedTable(null);
+            didDragRef.current = false;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // Ignore pointer capture errors
+            }
             dragRef.current = {
               mode: 'pan',
               startClientX: e.clientX,
               startClientY: e.clientY,
               originX: pan.x,
               originY: pan.y,
+              pointerId: e.pointerId,
             };
           }
         }}
@@ -552,11 +589,13 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
               let endX = toPos.x;
 
               if (edge.fromTable === edge.toTable) {
-                // Self-referencing loop on the right side of the card
+                // Self-referencing loop on the right side of the card (handle identical column)
                 startX = fromPos.x + CARD_WIDTH;
                 endX = toPos.x + CARD_WIDTH;
-                const loopX = startX + 42;
-                path = `M ${startX} ${y1} C ${loopX} ${y1}, ${loopX} ${y2}, ${endX} ${y2}`;
+                const loopX = startX + 44;
+                const c1y = y1 === y2 ? y1 - 24 : y1;
+                const c2y = y1 === y2 ? y2 + 24 : y2;
+                path = `M ${startX} ${y1} C ${loopX} ${c1y}, ${loopX} ${c2y}, ${endX} ${y2}`;
               } else {
                 const fromCenterX = fromPos.x + CARD_WIDTH / 2;
                 const toCenterX = toPos.x + CARD_WIDTH / 2;
@@ -638,6 +677,10 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
                 onMouseLeave={() => setHoveredTable(null)}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (didDragRef.current) {
+                    didDragRef.current = false;
+                    return;
+                  }
                   setSelectedTable((cur) => (cur === table.name ? null : table.name));
                 }}
                 className={`group absolute rounded-lg border bg-white shadow-sm transition-shadow ${
@@ -651,6 +694,12 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
                   onPointerDown={(e) => {
                     if ((e.target as HTMLElement).closest('button')) return;
                     e.stopPropagation();
+                    didDragRef.current = false;
+                    try {
+                      viewportRef.current?.setPointerCapture(e.pointerId);
+                    } catch {
+                      // Ignore pointer capture errors
+                    }
                     dragRef.current = {
                       mode: 'node',
                       tableName: table.name,
@@ -658,6 +707,7 @@ export const SqliteRelationalMapPane: React.FC<SqliteRelationalMapPaneProps> = (
                       startClientY: e.clientY,
                       originX: pos.x,
                       originY: pos.y,
+                      pointerId: e.pointerId,
                     };
                   }}
                   style={{ height: CARD_HEADER_H }}

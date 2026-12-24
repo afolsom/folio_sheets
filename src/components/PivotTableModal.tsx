@@ -1,6 +1,7 @@
 import { AlertCircle, Check, Grid3x3, MapPin, Table2, TableProperties, X } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  NEW_SHEET_DEST_ID,
   checkPivotDestinationOverlap,
   resolvePivotSource,
   suggestPivotAnchor,
@@ -21,7 +22,7 @@ import type {
   WorkbookData,
 } from '../spreadsheet/types';
 
-export const NEW_SHEET_DEST_ID = '__new_sheet__';
+export { NEW_SHEET_DEST_ID };
 
 interface PivotTableModalProps {
   open: boolean;

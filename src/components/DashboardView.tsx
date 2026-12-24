@@ -119,13 +119,31 @@ function exportPivotCsv(result: PivotComputationResult, name: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const DashboardPivotCardBody: React.FC<{
+const EMPTY_EVAL: Record<string, EvalValue> = {};
+
+const DashboardChartCardBody = React.memo<{
+  chart: SheetChart;
+  sheet: SheetData;
+  evalValues: Record<string, EvalValue>;
+}>(({ chart, sheet, evalValues }) => {
+  const dataset = useMemo(
+    () => extractChartDataset(sheet, evalValues, chart),
+    [sheet, evalValues, chart],
+  );
+  return (
+    <div className="h-full w-full min-h-[160px]">
+      <ChartRenderer chart={chart} dataset={dataset} compact />
+    </div>
+  );
+});
+
+const DashboardPivotCardBody = React.memo<{
   pivot: SheetPivotTable;
   workbook: WorkbookData;
   evalCache: Map<string, Record<string, EvalValue>>;
   isInline?: boolean;
   onConfigure?: () => void;
-}> = ({ pivot, workbook, evalCache, isInline = false, onConfigure }) => {
+}>(({ pivot, workbook, evalCache, isInline = false, onConfigure }) => {
   const result = useMemo(
     () => computePivotTable(pivot, workbook, evalCache),
     [pivot, workbook, evalCache],
@@ -311,7 +329,7 @@ const DashboardPivotCardBody: React.FC<{
       </table>
     </div>
   );
-};
+});
 
 type ResolvedWidget =
   | {
@@ -368,6 +386,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Currently open right-side PivotEditorDrawer (tracked by inline widget ID so dragging/swapping slots stays attached!)
   const [editingInlinePivotId, setEditingInlinePivotId] = useState<string | null>(null);
+
+  // Reset dashboard-local UI state when switching to a different dashboard tab
+  useEffect(() => {
+    setChartModal(null);
+    setPivotModal(null);
+    setEditingInlinePivotId(null);
+    setPickerSlotIndex(null);
+    setDragOverSlot(null);
+    setDraggingFromSlot(null);
+  }, [sheet.id]);
 
   useEffect(() => {
     if (pickerSlotIndex === null) return;
@@ -444,8 +472,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [workbook.sheets]);
 
   const visibleCount = slotCountForLayout(dashboard.layout);
-  const paddedSlots = normalizeSlots(dashboard.slots, Math.max(4, visibleCount));
-  const visibleSlots = paddedSlots.slice(0, visibleCount);
+  const paddedSlots = useMemo(
+    () => normalizeSlots(dashboard.slots, Math.max(4, visibleCount)),
+    [dashboard.slots, visibleCount],
+  );
+  const visibleSlots = useMemo(
+    () => paddedSlots.slice(0, visibleCount),
+    [paddedSlots, visibleCount],
+  );
   const placedKeys = useMemo(
     () =>
       new Set(
@@ -1251,17 +1285,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </button>
                     </div>
                   ) : resolved.kind === 'chart' ? (
-                    <div className="h-full w-full min-h-[160px]">
-                      <ChartRenderer
-                        chart={resolved.chart}
-                        dataset={extractChartDataset(
-                          resolved.sheet,
-                          evalCache.get(resolved.sheet.id) ?? {},
-                          resolved.chart,
-                        )}
-                        compact
-                      />
-                    </div>
+                    <DashboardChartCardBody
+                      chart={resolved.chart}
+                      sheet={resolved.sheet}
+                      evalValues={evalCache.get(resolved.sheet.id) ?? EMPTY_EVAL}
+                    />
                   ) : (
                     <DashboardPivotCardBody
                       pivot={resolved.pivot}

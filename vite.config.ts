@@ -124,6 +124,31 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-icons',
+                test: /node_modules[\\/]lucide-react[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'spreadsheet-engine',
+                test: /[\\/]src[\\/]spreadsheet[\\/](formulaEngine|dateFunctions|formulaDocs|pivotBy|pivotTableUtils|tableUtils|chartUtils|filterUtils|mergeUtils|navigation|sampleData|shareLink)\.ts$/,
+                priority: 20,
+              },
+            ],
+          },
+        },
+      },
+    },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {

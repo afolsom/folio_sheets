@@ -392,6 +392,62 @@ function detectActiveClause(maskedBeforeCursor: string): string | null {
   return last;
 }
 
+function isCursorInStringOrComment(sql: string, cursor: number): boolean {
+  let i = 0;
+  const limit = Math.min(cursor, sql.length);
+  let inSingle = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  while (i < limit) {
+    const ch = sql[i];
+    const next = i + 1 < sql.length ? sql[i + 1] : '';
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'" && next === "'") {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      i++;
+      continue;
+    }
+
+    if (ch === '-' && next === '-') {
+      inLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      i++;
+      continue;
+    }
+    i++;
+  }
+
+  return inSingle || inLineComment || inBlockComment;
+}
+
 /**
  * Compute autocomplete suggestions at `cursor` inside `sql`.
  */
@@ -403,18 +459,12 @@ export function getSqlAutocomplete(
   if (tables.length === 0) return null;
 
   const { text: stmt, startOffset, localCursor } = getStatementAtCursor(sql, cursor);
+  if (isCursorInStringOrComment(stmt, localCursor)) {
+    return null;
+  }
+
   const maskedStmt = maskCommentsAndStrings(stmt);
   const maskedBefore = maskedStmt.slice(0, localCursor);
-
-  // If the cursor is inside a single-quoted string or comment, stay silent.
-  // We detect this simply: original slice has a comment/string marker that got masked at cursor-1.
-  if (localCursor > 0) {
-    const prevOrig = stmt[localCursor - 1];
-    const prevMasked = maskedStmt[localCursor - 1];
-    if (prevOrig !== prevMasked && prevOrig !== "'") {
-      return null;
-    }
-  }
 
   // ------------------------------------------------------------------
   // 1) FROM / JOIN -> suggest table & view names
@@ -651,11 +701,7 @@ export function getSqlAutocomplete(
   aliasItems.sort((a, b) => a.score - b.score || a.item.label.localeCompare(b.item.label));
   columnItems.sort((a, b) => a.score - b.score || a.item.label.localeCompare(b.item.label));
 
-  // When the user types a prefix that matches an alias directly (e.g. "c"), show alias first
-  const combined =
-    prefix.length > 0
-      ? [...aliasItems, ...columnItems]
-      : [...aliasItems, ...columnItems];
+  const combined = [...aliasItems, ...columnItems];
 
   if (combined.length === 0) return null;
 

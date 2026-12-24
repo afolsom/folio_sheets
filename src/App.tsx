@@ -154,6 +154,7 @@ import type {
   WorkspaceEntry,
 } from './spreadsheet/types';
 import {
+  NEW_SHEET_DEST_ID,
   clearPivotFromSheet,
   createPivotId,
   findPivotAt,
@@ -162,7 +163,6 @@ import {
   syncAllPivotsInWorkbook,
   type PivotComputationResult,
 } from './spreadsheet/pivotTableUtils';
-import { NEW_SHEET_DEST_ID } from './components/PivotTableModal';
 import {
   TABLE_THEME_LIST,
   buildDefaultTotalFormula,

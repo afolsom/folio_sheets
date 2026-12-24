@@ -84,13 +84,16 @@ function stripSqlCommentsAndStrings(sql: string): string {
   return sql
     .replace(/--[^\n]*/g, ' ')
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/'(?:''|[^'])*'/g, "''");
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/"(?:""|[^"])*"/g, '""')
+    .replace(/`(?:``|[^`])*`/g, '``')
+    .replace(/\[[^\]]*\]/g, '[]');
 }
 
 function detectMutationSql(sql: string): boolean {
   const cleaned = stripSqlCommentsAndStrings(sql);
   if (
-    /\b(create|alter|drop|insert|update|delete|replace|vacuum|attach|detach|reindex|analyze)\b/i.test(
+    /\b(create|alter|drop|insert|update|delete|vacuum|attach|detach|reindex|analyze)\b|\breplace\s+into\b/i.test(
       cleaned,
     )
   ) {
@@ -230,6 +233,17 @@ export class SqliteSession {
   }
 
   listTables(): SqliteTableInfo[] {
+    return this.readTables(true);
+  }
+
+  /**
+   * Lightweight schema listing without SELECT COUNT(*) scans on every table.
+   */
+  listTableSchemas(): SqliteTableInfo[] {
+    return this.readTables(false);
+  }
+
+  private readTables(includeRowCounts: boolean): SqliteTableInfo[] {
     const master = this.db.exec(
       "SELECT name, type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name COLLATE NOCASE;",
     );
@@ -242,13 +256,15 @@ export class SqliteSession {
       const hasAutoIncKeyword = /\bautoincrement\b/i.test(createSql);
 
       let rowCount: number | null = null;
-      try {
-        const countRes = this.db.exec(`SELECT COUNT(*) FROM ${escapeIdent(name)};`);
-        if (countRes.length > 0 && countRes[0].values.length > 0) {
-          rowCount = Number(countRes[0].values[0][0]);
+      if (includeRowCounts) {
+        try {
+          const countRes = this.db.exec(`SELECT COUNT(*) FROM ${escapeIdent(name)};`);
+          if (countRes.length > 0 && countRes[0].values.length > 0) {
+            rowCount = Number(countRes[0].values[0][0]);
+          }
+        } catch {
+          rowCount = null;
         }
-      } catch {
-        rowCount = null;
       }
 
       const rawColumns: Omit<SqliteColumnInfo, 'autoIncrement'>[] = [];
@@ -300,13 +316,26 @@ export class SqliteSession {
         const ref = fkByCol.get(col.name.toLowerCase());
         return {
           ...col,
-          autoIncrement: isIntPk || (hasAutoIncKeyword && col.pk && col.type.trim().toUpperCase().includes('INT')),
+          autoIncrement:
+            isIntPk || (hasAutoIncKeyword && col.pk && col.type.trim().toUpperCase().includes('INT')),
           ...(ref ? { references: ref } : {}),
         };
       });
 
       return { name, type, rowCount, columns };
     });
+  }
+
+  private getSingleTableRowCount(tableName: string): number | null {
+    try {
+      const countRes = this.db.exec(`SELECT COUNT(*) FROM ${escapeIdent(tableName)};`);
+      if (countRes.length > 0 && countRes[0].values.length > 0) {
+        return Number(countRes[0].values[0][0]);
+      }
+    } catch {
+      return null;
+    }
+    return null;
   }
 
   createTable(tableName: string, columns: NewColumnDef[]): string {
@@ -319,7 +348,9 @@ export class SqliteSession {
     tableName: string,
     values: Record<string, string | number | Uint8Array | null>,
   ): number {
-    const tableInfo = this.listTables().find((t) => t.name === tableName && t.type === 'table');
+    const tableInfo = this.listTableSchemas().find(
+      (t) => t.name === tableName && t.type === 'table',
+    );
     if (!tableInfo) {
       throw new Error(`Table "${tableName}" does not exist.`);
     }
@@ -350,7 +381,7 @@ export class SqliteSession {
     if (oldName === cleanNew) {
       return;
     }
-    const existing = this.listTables();
+    const existing = this.listTableSchemas();
     if (!existing.some((t) => t.name === oldName)) {
       throw new Error(`Table "${oldName}" does not exist.`);
     }
@@ -382,7 +413,9 @@ export class SqliteSession {
     if (!cleanCol) {
       throw new Error('Enter a column name.');
     }
-    const tableInfo = this.listTables().find((t) => t.name === tableName && t.type === 'table');
+    const tableInfo = this.listTableSchemas().find(
+      (t) => t.name === tableName && t.type === 'table',
+    );
     if (!tableInfo) {
       throw new Error(`Table "${tableName}" does not exist.`);
     }
@@ -394,7 +427,7 @@ export class SqliteSession {
     const parts: string[] = [escapeIdent(cleanCol), colType];
     const defSql = formatDefaultSql(col.defaultValue ?? '');
 
-    if (col.notNull && defSql === null && (tableInfo.rowCount ?? 0) > 0) {
+    if (col.notNull && defSql === null && (this.getSingleTableRowCount(tableName) ?? 0) > 0) {
       throw new Error(
         'SQLite requires a default value when adding a NOT NULL column to a table that already has rows.',
       );
@@ -419,7 +452,8 @@ export class SqliteSession {
     refHint?: SqliteForeignKeyRef,
     limit = 300,
   ): { values: string[]; sources: string[] } {
-    const allTables = this.listTables().filter((t) => t.type === 'table');
+    const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit) || 300));
+    const allTables = this.listTableSchemas().filter((t) => t.type === 'table');
     const seen = new Set<string>();
     const values: string[] = [];
     const sources: string[] = [];
@@ -427,11 +461,11 @@ export class SqliteSession {
 
     const collectFrom = (tblName: string, colName: string) => {
       const key = `${tblName.toLowerCase()}.${colName.toLowerCase()}`;
-      if (queriedTables.has(key) || values.length >= limit) return;
+      if (queriedTables.has(key) || values.length >= safeLimit) return;
       queriedTables.add(key);
       try {
         const res = this.db.exec(
-          `SELECT DISTINCT ${escapeIdent(colName)} FROM ${escapeIdent(tblName)} WHERE ${escapeIdent(colName)} IS NOT NULL LIMIT ${limit};`,
+          `SELECT DISTINCT ${escapeIdent(colName)} FROM ${escapeIdent(tblName)} WHERE ${escapeIdent(colName)} IS NOT NULL LIMIT ${safeLimit};`,
         );
         if (res.length > 0 && res[0].values.length > 0) {
           let addedAny = false;
@@ -444,7 +478,7 @@ export class SqliteSession {
               seen.add(str);
               values.push(str);
               addedAny = true;
-              if (values.length >= limit) break;
+              if (values.length >= safeLimit) break;
             }
           }
           if (addedAny) sources.push(`${tblName}.${colName}`);
@@ -479,7 +513,9 @@ export class SqliteSession {
   }
 
   dropColumn(tableName: string, columnName: string): { warnings: string[] } {
-    const tableInfo = this.listTables().find((t) => t.name === tableName && t.type === 'table');
+    const tableInfo = this.listTableSchemas().find(
+      (t) => t.name === tableName && t.type === 'table',
+    );
     if (!tableInfo) {
       throw new Error(`Table "${tableName}" does not exist.`);
     }
@@ -515,7 +551,9 @@ export class SqliteSession {
       defaultValue?: string | null;
     },
   ): { warnings: string[] } {
-    const tableInfo = this.listTables().find((t) => t.name === tableName && t.type === 'table');
+    const tableInfo = this.listTableSchemas().find(
+      (t) => t.name === tableName && t.type === 'table',
+    );
     if (!tableInfo) {
       throw new Error(`Table "${tableName}" does not exist.`);
     }
@@ -696,6 +734,16 @@ export class SqliteSession {
     const targetColList = nextCols.map((c) => escapeIdent(c.name)).join(', ');
     const sourceColList = nextCols.map((c) => escapeIdent(c.sourceName)).join(', ');
 
+    let prevForeignKeysOn = false;
+    try {
+      const fkState = this.db.exec('PRAGMA foreign_keys;');
+      if (fkState.length > 0 && fkState[0].values.length > 0) {
+        prevForeignKeysOn = Number(fkState[0].values[0][0]) === 1;
+      }
+    } catch {
+      prevForeignKeysOn = false;
+    }
+
     this.db.run('PRAGMA foreign_keys = OFF;');
     this.db.run('BEGIN TRANSACTION;');
     try {
@@ -725,7 +773,7 @@ export class SqliteSession {
       }
       throw err;
     } finally {
-      this.db.run('PRAGMA foreign_keys = ON;');
+      this.db.run(prevForeignKeysOn ? 'PRAGMA foreign_keys = ON;' : 'PRAGMA foreign_keys = OFF;');
     }
 
     return { warnings };
