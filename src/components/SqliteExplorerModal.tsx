@@ -44,8 +44,9 @@ import {
   getTextareaCaretCoords,
 } from './SqlAutocompletePopup';
 import { SqliteEditTablePane } from './SqliteEditTablePane';
+import { SqliteRelationalMapPane } from './SqliteRelationalMapPane';
 
-type RightPaneMode = 'query' | 'edit-table' | 'create-table' | 'add-row';
+type RightPaneMode = 'query' | 'edit-table' | 'create-table' | 'add-row' | 'relational-map';
 
 export interface EditingSqlLink {
   sheetId: string;
@@ -1256,12 +1257,12 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
             {/* Right Pane: Mode Switch + Content */}
             <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-white">
               {/* Right-pane mode bar */}
-              <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 bg-slate-50/40 shrink-0">
-                <div className="inline-flex items-center rounded-lg bg-slate-200/70 p-0.5 text-xs font-medium">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 bg-slate-50/40 shrink-0 overflow-x-auto">
+                <div className="inline-flex items-center rounded-lg bg-slate-200/70 p-0.5 text-xs font-medium shrink-0">
                   <button
                     type="button"
                     onClick={() => setRightMode('query')}
-                    className={`rounded-md px-2.5 py-1 transition-colors cursor-pointer ${
+                    className={`rounded-md px-2.5 py-1 transition-colors whitespace-nowrap cursor-pointer ${
                       rightMode === 'query'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1279,7 +1280,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                       }
                       setRightMode('edit-table');
                     }}
-                    className={`rounded-md px-2.5 py-1 transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${
+                    className={`rounded-md px-2.5 py-1 transition-colors whitespace-nowrap disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${
                       rightMode === 'edit-table'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1290,7 +1291,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                   <button
                     type="button"
                     onClick={handleOpenCreateTableMode}
-                    className={`rounded-md px-2.5 py-1 transition-colors cursor-pointer ${
+                    className={`rounded-md px-2.5 py-1 transition-colors whitespace-nowrap cursor-pointer ${
                       rightMode === 'create-table'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1309,13 +1310,28 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                       setRowError(null);
                       setRightMode('add-row');
                     }}
-                    className={`rounded-md px-2.5 py-1 transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${
+                    className={`rounded-md px-2.5 py-1 transition-colors whitespace-nowrap disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${
                       rightMode === 'add-row'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
                     Add Row
+                  </button>
+                  <button
+                    type="button"
+                    disabled={editableTables.length === 0}
+                    onClick={() => {
+                      if (editableTables.length === 0) return;
+                      setRightMode('relational-map');
+                    }}
+                    className={`rounded-md px-2.5 py-1 transition-colors whitespace-nowrap disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${
+                      rightMode === 'relational-map'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Relational Map
                   </button>
                 </div>
 
@@ -1713,6 +1729,15 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                       setRightMode('create-table');
                     }
                   }}
+                />
+              )}
+
+              {/* MODE 1C: RELATIONAL MAP */}
+              {rightMode === 'relational-map' && (
+                <SqliteRelationalMapPane
+                  tables={tables}
+                  onQueryTable={handleSelectTable}
+                  onEditTable={handleOpenEditTable}
                 />
               )}
 
