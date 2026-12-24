@@ -4,7 +4,10 @@ import {
   ChevronRight,
   Database,
   Download,
+  FileCode2,
   FilePlus,
+  FileText,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -28,8 +31,9 @@ import {
   inferSheetNameFromSql,
 } from '../spreadsheet/sqliteClient';
 import type { SheetSqlSource, WorkspaceEntry } from '../spreadsheet/types';
+import { SqliteEditTablePane } from './SqliteEditTablePane';
 
-type RightPaneMode = 'query' | 'create-table' | 'add-row';
+type RightPaneMode = 'query' | 'edit-table' | 'create-table' | 'add-row';
 
 export interface EditingSqlLink {
   sheetId: string;
@@ -53,6 +57,7 @@ interface SqliteExplorerModalProps {
   onOpenWorkspaceDb: (entry: WorkspaceEntry) => void;
   onCreateNewDb: (fileName: string) => Promise<void> | void;
   onDownloadDb: () => void;
+  onDownloadSqlDump?: (mode: 'full' | 'schema') => void;
   onDatabaseChanged: () => Promise<void> | void;
   onDisconnect: () => void;
   onInsertResult: (
@@ -139,6 +144,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   onOpenWorkspaceDb,
   onCreateNewDb,
   onDownloadDb,
+  onDownloadSqlDump,
   onDatabaseChanged,
   onDisconnect,
   onInsertResult,
@@ -149,11 +155,34 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const newDbInputRef = useRef<HTMLInputElement>(null);
   const tableNameInputRef = useRef<HTMLInputElement>(null);
+  const downloadMenuRef = useRef<HTMLDivElement>(null);
   const editingLinkRef = useRef<EditingSqlLink | null>(editingLink);
   editingLinkRef.current = editingLink;
 
   const [expandedTable, setExpandedTable] = useState<string | null>(null);
   const [rightMode, setRightMode] = useState<RightPaneMode>('query');
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!downloadMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(e.target as Node)) {
+        setDownloadMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setDownloadMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [downloadMenuOpen]);
 
   // Create new DB inline form
   const [showNewDbForm, setShowNewDbForm] = useState(false);
@@ -185,6 +214,10 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const [rowNulls, setRowNulls] = useState<Record<string, boolean>>({});
   const [rowError, setRowError] = useState<string | null>(null);
   const [rowSuccess, setRowSuccess] = useState<{ tableName: string; count: number } | null>(null);
+
+  // Edit table schema state
+  const [editTableName, setEditTableName] = useState('');
+  const [confirmDropView, setConfirmDropView] = useState<string | null>(null);
 
   const editableTables = useMemo(() => tables.filter((t) => t.type === 'table'), [tables]);
   const selectedRowTable = useMemo(
@@ -256,16 +289,20 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     setLastExecutedSql('');
   }, [open, editingLink]);
 
-  // Keep selectedRowTable valid if tables are dropped or added via SQL
+  // Keep selectedRowTable & editTableName valid if tables are dropped or added via SQL
   useEffect(() => {
     if (editableTables.length === 0) {
       setRowTableName('');
+      setEditTableName('');
       return;
     }
     if (!editableTables.some((t) => t.name === rowTableName)) {
       setRowTableName(editableTables[0].name);
     }
-  }, [editableTables, rowTableName]);
+    if (!editableTables.some((t) => t.name === editTableName)) {
+      setEditTableName(editableTables[0].name);
+    }
+  }, [editableTables, rowTableName, editTableName]);
 
   useEffect(() => {
     if (!hasActiveSheet) setInsertMode('new-sheet');
@@ -368,6 +405,26 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     resetRowInputs();
     setRowSuccess(null);
     setRightMode('add-row');
+  };
+
+  const handleOpenEditTable = (tableName: string) => {
+    setEditTableName(tableName);
+    setExpandedTable(tableName);
+    setConfirmDropView(null);
+    setRightMode('edit-table');
+  };
+
+  const handleDropView = (viewName: string) => {
+    if (!session) return;
+    try {
+      session.dropTable(viewName, 'view');
+      setConfirmDropView(null);
+      if (expandedTable === viewName) setExpandedTable(null);
+      void onDatabaseChanged();
+    } catch (err) {
+      setConfirmDropView(null);
+      setQueryError(err instanceof Error ? err.message : 'Failed to delete view.');
+    }
   };
 
   const handleOpenCreateTableMode = () => {
@@ -614,19 +671,115 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
               <span className="hidden sm:inline">{session ? 'Change' : 'Open .db'}</span>
             </button>
             {session && (
-              <button
-                type="button"
-                onClick={onDownloadDb}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                  !session.sourcePath && isDirty
-                    ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
-                    : 'border-slate-300 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52]'
-                }`}
-                title="Download .db file"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Download .db</span>
-              </button>
+              <div ref={downloadMenuRef} className="relative inline-flex">
+                <div
+                  className={`inline-flex items-stretch rounded-lg border overflow-hidden transition-colors ${
+                    !session.sourcePath && isDirty
+                      ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
+                      : 'border-slate-300 bg-white text-slate-700'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDownloadMenuOpen(false);
+                      onDownloadDb();
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                      !session.sourcePath && isDirty
+                        ? 'hover:bg-[#D1FAE5]'
+                        : 'hover:bg-slate-50 hover:text-[#0D6E52]'
+                    }`}
+                    title="Download .db file"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Download</span>
+                  </button>
+                  {onDownloadSqlDump && (
+                    <button
+                      type="button"
+                      onClick={() => setDownloadMenuOpen((o) => !o)}
+                      className={`inline-flex items-center justify-center border-l px-1.5 py-1.5 cursor-pointer transition-colors ${
+                        !session.sourcePath && isDirty
+                          ? 'border-[#0D6E52]/30 hover:bg-[#D1FAE5]'
+                          : 'border-slate-300 hover:bg-slate-50 hover:text-[#0D6E52]'
+                      }`}
+                      title="Download options (.db or .sql dump)"
+                      aria-label="Download options"
+                      aria-expanded={downloadMenuOpen}
+                      aria-haspopup="menu"
+                    >
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {downloadMenuOpen && onDownloadSqlDump && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full mt-1.5 z-50 w-64 rounded-lg border border-slate-200 bg-white p-1 shadow-xl"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDownloadMenuOpen(false);
+                        onDownloadDb();
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#0D6E52]" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900">
+                          Database file (.db)
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Binary SQLite database
+                        </div>
+                      </div>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDownloadMenuOpen(false);
+                        onDownloadSqlDump('full');
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                    >
+                      <FileText className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#0D6E52]" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900">
+                          Full SQL dump (.sql)
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Schema + all table data (INSERTs)
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDownloadMenuOpen(false);
+                        onDownloadSqlDump('schema');
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#0D6E52]" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900">
+                          Structure only (.sql)
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Tables, views, indexes &amp; triggers
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
             {session && (
               <button
@@ -870,9 +1023,49 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
 
                         {isOpen && (
                           <div className="ml-6 mt-0.5 mb-1.5 space-y-0.5 border-l border-slate-200 pl-2.5">
-                            <div className="text-[11px] text-slate-400 pb-0.5 tabular-nums">
-                              {t.type}
-                              {t.rowCount !== null ? ` · ${t.rowCount.toLocaleString()} rows` : ''}
+                            <div className="flex items-center justify-between gap-2 pr-1.5 pb-1">
+                              <span className="text-[11px] text-slate-400 tabular-nums truncate">
+                                {t.type}
+                                {t.rowCount !== null ? ` · ${t.rowCount.toLocaleString()} rows` : ''}
+                              </span>
+                              {t.type === 'table' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditTable(t.name)}
+                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#0D6E52] hover:bg-[#D1FAE5] shrink-0 cursor-pointer"
+                                  title={`Edit schema for ${t.name}`}
+                                >
+                                  <Pencil className="h-2.5 w-2.5" />
+                                  Edit
+                                </button>
+                              ) : confirmDropView === t.name ? (
+                                <span className="inline-flex items-center gap-1.5 text-[10px] shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDropView(t.name)}
+                                    className="font-semibold text-red-700 hover:underline cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDropView(null)}
+                                    className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDropView(t.name)}
+                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-red-600 hover:bg-red-50 shrink-0 cursor-pointer"
+                                  title={`Delete view ${t.name}`}
+                                >
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                  Delete
+                                </button>
+                              )}
                             </div>
                             {t.columns.map((col) => (
                               <div
@@ -912,6 +1105,24 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                     }`}
                   >
                     SQL Query
+                  </button>
+                  <button
+                    type="button"
+                    disabled={editableTables.length === 0}
+                    onClick={() => {
+                      if (editableTables.length === 0) return;
+                      if (!editableTables.some((t) => t.name === editTableName)) {
+                        setEditTableName(editableTables[0].name);
+                      }
+                      setRightMode('edit-table');
+                    }}
+                    className={`rounded-md px-2.5 py-1 transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${
+                      rightMode === 'edit-table'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Edit Table
                   </button>
                   <button
                     type="button"
@@ -1211,6 +1422,33 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                     </div>
                   )}
                 </>
+              )}
+
+              {/* MODE 1B: EDIT TABLE SCHEMA */}
+              {rightMode === 'edit-table' && (
+                <SqliteEditTablePane
+                  session={session}
+                  editableTables={editableTables}
+                  selectedTableName={editTableName}
+                  isDirty={isDirty}
+                  onSelectTableName={(name) => {
+                    setEditTableName(name);
+                    setExpandedTable(name);
+                  }}
+                  onSchemaChanged={onDatabaseChanged}
+                  onTableRenamed={(oldName, newName) => {
+                    setEditTableName(newName);
+                    if (expandedTable === oldName) setExpandedTable(newName);
+                    if (rowTableName === oldName) setRowTableName(newName);
+                  }}
+                  onTableDeleted={(deletedName) => {
+                    if (expandedTable === deletedName) setExpandedTable(null);
+                    if (rowTableName === deletedName) setRowTableName('');
+                    if (editableTables.length <= 1) {
+                      setRightMode('create-table');
+                    }
+                  }}
+                />
               )}
 
               {/* MODE 2: GUI TABLE BUILDER */}

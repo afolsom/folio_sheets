@@ -8,26 +8,37 @@ import {
   LayoutGrid,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Rows2,
+  SlidersHorizontal,
   TableProperties,
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { extractChartDataset } from '../spreadsheet/chartUtils';
 import { evaluateSheetWithSpills } from '../spreadsheet/formulaEngine';
-import { computePivotTable } from '../spreadsheet/pivotTableUtils';
+import {
+  computePivotTable,
+  createPivotId,
+  pivotResultToMatrix,
+  type PivotComputationResult,
+} from '../spreadsheet/pivotTableUtils';
 import type {
   DashboardConfig,
   DashboardLayoutMode,
   DashboardWidgetRef,
   EvalValue,
+  PivotSource,
   SheetChart,
   SheetData,
   SheetPivotTable,
   WorkbookData,
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
+import { DashboardChartModal } from './DashboardChartModal';
+import { PivotEditorDrawer } from './PivotEditorDrawer';
+import { PivotTableModal } from './PivotTableModal';
 
 interface DashboardViewProps {
   sheet: SheetData;
@@ -53,22 +64,68 @@ function slotCountForLayout(layout: DashboardLayoutMode): number {
 }
 
 function widgetRefKey(ref: DashboardWidgetRef): string {
-  return ref.kind === 'chart'
-    ? `chart:${ref.sheetId}:${ref.chartId}`
-    : `pivot:${ref.sheetId}:${ref.pivotId}`;
+  switch (ref.kind) {
+    case 'chart':
+      return `chart:${ref.sheetId}:${ref.chartId}`;
+    case 'pivot':
+      return `pivot:${ref.sheetId}:${ref.pivotId}`;
+    case 'inline-chart':
+      return `inline-chart:${ref.id}`;
+    case 'inline-pivot':
+      return `inline-pivot:${ref.id}`;
+  }
 }
 
-function normalizeSlots(slots: (DashboardWidgetRef | null)[], minLen = 4): (DashboardWidgetRef | null)[] {
+function createInlineWidgetId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function normalizeSlots(
+  slots: (DashboardWidgetRef | null)[],
+  minLen = 4,
+): (DashboardWidgetRef | null)[] {
   const out = [...slots];
   while (out.length < minLen) out.push(null);
   return out;
+}
+
+function exportPivotCsv(result: PivotComputationResult, name: string) {
+  const matrix = pivotResultToMatrix(result);
+  const csv = matrix
+    .map((row) =>
+      row
+        .map((cell) => {
+          const str = String(cell ?? '');
+          if (/[",\n\r]/.test(str)) {
+            return `"${str.replace(/"/g, '""')}"`;
+          }
+          return str;
+        })
+        .join(','),
+    )
+    .join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = (name.trim() || 'pivot-table')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  a.href = url;
+  a.download = `${safeName || 'pivot-table'}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const DashboardPivotCardBody: React.FC<{
   pivot: SheetPivotTable;
   workbook: WorkbookData;
   evalCache: Map<string, Record<string, EvalValue>>;
-}> = ({ pivot, workbook, evalCache }) => {
+  isInline?: boolean;
+  onConfigure?: () => void;
+}> = ({ pivot, workbook, evalCache, isInline = false, onConfigure }) => {
   const result = useMemo(
     () => computePivotTable(pivot, workbook, evalCache),
     [pivot, workbook, evalCache],
@@ -82,6 +139,16 @@ const DashboardPivotCardBody: React.FC<{
         <p className="text-[11px] text-slate-500 mt-0.5">
           {result.source.missingReason ?? 'Update the pivot table source.'}
         </p>
+        {isInline && onConfigure && (
+          <button
+            type="button"
+            onClick={onConfigure}
+            className="mt-2.5 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            Configure pivot
+          </button>
+        )}
       </div>
     );
   }
@@ -91,7 +158,21 @@ const DashboardPivotCardBody: React.FC<{
       <div className="flex h-full min-h-[120px] flex-col items-center justify-center p-4 text-center text-xs text-slate-500">
         <TableProperties className="h-6 w-6 mb-1.5 text-slate-300" />
         <p className="font-medium text-slate-700">Pivot table not configured</p>
-        <p className="text-[11px] mt-0.5">Open this pivot on its sheet to add rows, columns, or values.</p>
+        <p className="text-[11px] mt-0.5">
+          {isInline
+            ? 'Add rows, columns, filters, or values to populate this card.'
+            : 'Open this pivot on its sheet to add rows, columns, or values.'}
+        </p>
+        {isInline && onConfigure && (
+          <button
+            type="button"
+            onClick={onConfigure}
+            className="mt-2.5 inline-flex items-center gap-1 rounded-md bg-[#0D6E52] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0A5842] cursor-pointer"
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            Configure pivot
+          </button>
+        )}
       </div>
     );
   }
@@ -232,6 +313,26 @@ const DashboardPivotCardBody: React.FC<{
   );
 };
 
+type ResolvedWidget =
+  | {
+      ok: true;
+      kind: 'chart';
+      isInline: boolean;
+      inlineId?: string;
+      sourceTableId?: string;
+      sheet: SheetData;
+      chart: SheetChart;
+    }
+  | {
+      ok: true;
+      kind: 'pivot';
+      isInline: boolean;
+      inlineId?: string;
+      sheet: SheetData;
+      pivot: SheetPivotTable;
+    }
+  | { ok: false; label: string };
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   sheet,
   dashboard,
@@ -245,6 +346,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [pickerSlotIndex, setPickerSlotIndex] = useState<number | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
 
+  // Dashboard-owned chart create/edit modal
+  const [chartModal, setChartModal] = useState<{
+    open: boolean;
+    mode: 'create' | 'edit';
+    targetSlotIdx: number | null;
+    inlineId?: string;
+    sourceSheetId?: string;
+    sourceTableId?: string;
+    chart?: SheetChart;
+  } | null>(null);
+
+  // Dashboard-owned pivot create/change-source modal
+  const [pivotModal, setPivotModal] = useState<{
+    open: boolean;
+    mode: 'create' | 'change-source';
+    targetSlotIdx: number | null;
+    inlineId?: string;
+    editingPivot?: SheetPivotTable;
+  } | null>(null);
+
+  // Currently open right-side PivotEditorDrawer (tracked by inline widget ID so dragging/swapping slots stays attached!)
+  const [editingInlinePivotId, setEditingInlinePivotId] = useState<string | null>(null);
+
   useEffect(() => {
     if (pickerSlotIndex === null) return;
     const onDocDown = (e: MouseEvent) => {
@@ -256,18 +380,44 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return () => document.removeEventListener('mousedown', onDocDown);
   }, [pickerSlotIndex]);
 
-  // Evaluate referenced sheets once per render (memoized to workbook identity so edits auto-update every widget live!)
+  const dataSheets = useMemo(
+    () => workbook.sheets.filter((s) => !s.dashboard),
+    [workbook.sheets],
+  );
+
+  // Evaluate all referenced non-dashboard sheets (including sheets referenced by inline dashboard charts/pivots).
   const evalCache = useMemo(() => {
+    const needed = new Set<string>();
+    const includeAll = Boolean(chartModal?.open);
+    if (includeAll) {
+      for (const s of dataSheets) needed.add(s.id);
+    } else {
+      for (const s of dataSheets) {
+        if ((s.charts && s.charts.length > 0) || (s.pivots && s.pivots.length > 0)) {
+          needed.add(s.id);
+        }
+      }
+      for (const slot of dashboard.slots) {
+        if (!slot) continue;
+        if (slot.kind === 'chart' || slot.kind === 'pivot') {
+          needed.add(slot.sheetId);
+        } else if (slot.kind === 'inline-chart') {
+          needed.add(slot.sourceSheetId);
+        } else if (slot.kind === 'inline-pivot') {
+          needed.add(slot.pivot.source.sheetId);
+        }
+      }
+    }
     const cache = new Map<string, Record<string, EvalValue>>();
-    for (const s of workbook.sheets) {
-      if ((s.charts && s.charts.length > 0) || (s.pivots && s.pivots.length > 0)) {
+    for (const s of dataSheets) {
+      if (needed.has(s.id)) {
         cache.set(s.id, evaluateSheetWithSpills(s, workbook).values);
       }
     }
     return cache;
-  }, [workbook]);
+  }, [workbook, dataSheets, dashboard.slots, chartModal?.open]);
 
-  // Build live object catalog (all charts + pivot tables across workbook)
+  // Build live object catalog (existing charts + pivot tables on worksheets)
   const library = useMemo<LibraryItem[]>(() => {
     const items: LibraryItem[] = [];
     for (const s of workbook.sheets) {
@@ -304,6 +454,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [visibleSlots],
   );
 
+  // Resolve the inline pivot currently open in PivotEditorDrawer (if any)
+  const activeInlinePivotEntry = useMemo(() => {
+    if (!editingInlinePivotId) return null;
+    for (let i = 0; i < paddedSlots.length; i++) {
+      const s = paddedSlots[i];
+      if (s && s.kind === 'inline-pivot' && s.id === editingInlinePivotId) {
+        return { slotIdx: i, ref: s };
+      }
+    }
+    return null;
+  }, [editingInlinePivotId, paddedSlots]);
+
   const setLayout = (layout: DashboardLayoutMode) => {
     onUpdateDashboard((prev) => ({
       ...prev,
@@ -321,7 +483,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setPickerSlotIndex(null);
   };
 
+  const pickTargetSlotIndex = (preferredIdx: number | null): number => {
+    if (preferredIdx !== null && preferredIdx >= 0 && preferredIdx < visibleCount) {
+      return preferredIdx;
+    }
+    const openIdx = visibleSlots.findIndex((s) => s === null);
+    return openIdx >= 0 ? openIdx : visibleCount - 1;
+  };
+
   const clearSlot = (slotIdx: number) => {
+    const target = paddedSlots[slotIdx];
+    if (target && target.kind === 'inline-pivot' && target.id === editingInlinePivotId) {
+      setEditingInlinePivotId(null);
+    }
     onUpdateDashboard((prev) => {
       const next = normalizeSlots(prev.slots, 4);
       next[slotIdx] = null;
@@ -341,20 +515,174 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const addToNextOpenSlot = (ref: DashboardWidgetRef) => {
-    const openIdx = visibleSlots.findIndex((s) => s === null);
-    if (openIdx >= 0) {
-      assignWidgetToSlot(openIdx, ref);
+    assignWidgetToSlot(pickTargetSlotIndex(null), ref);
+  };
+
+  const openCreateChart = (slotIdx: number | null) => {
+    setPickerSlotIndex(null);
+    setChartModal({
+      open: true,
+      mode: 'create',
+      targetSlotIdx: slotIdx,
+    });
+  };
+
+  const openEditInlineChart = (
+    ref: Extract<DashboardWidgetRef, { kind: 'inline-chart' }>,
+    slotIdx: number,
+  ) => {
+    setChartModal({
+      open: true,
+      mode: 'edit',
+      targetSlotIdx: slotIdx,
+      inlineId: ref.id,
+      sourceSheetId: ref.sourceSheetId,
+      sourceTableId: ref.sourceTableId,
+      chart: ref.chart,
+    });
+  };
+
+  const handleSaveInlineChart = (
+    sourceSheetId: string,
+    chart: SheetChart,
+    sourceTableId?: string,
+  ) => {
+    if (!chartModal) return;
+    if (chartModal.mode === 'edit' && chartModal.inlineId) {
+      const targetId = chartModal.inlineId;
+      onUpdateDashboard((prev) => ({
+        ...prev,
+        slots: normalizeSlots(prev.slots, 4).map((s) =>
+          s && s.kind === 'inline-chart' && s.id === targetId
+            ? { ...s, sourceSheetId, sourceTableId, chart }
+            : s,
+        ),
+      }));
     } else {
-      assignWidgetToSlot(visibleCount - 1, ref);
+      const targetIdx = pickTargetSlotIndex(chartModal.targetSlotIdx);
+      assignWidgetToSlot(targetIdx, {
+        kind: 'inline-chart',
+        id: createInlineWidgetId('dchart'),
+        sourceSheetId,
+        sourceTableId,
+        chart,
+      });
     }
   };
 
-  const resolveWidget = (
-    ref: DashboardWidgetRef,
-  ):
-    | { ok: true; kind: 'chart'; sheet: SheetData; chart: SheetChart }
-    | { ok: true; kind: 'pivot'; sheet: SheetData; pivot: SheetPivotTable }
-    | { ok: false; label: string } => {
+  const openCreatePivot = (slotIdx: number | null) => {
+    setPickerSlotIndex(null);
+    setPivotModal({
+      open: true,
+      mode: 'create',
+      targetSlotIdx: slotIdx,
+    });
+  };
+
+  const handleCreateInlinePivot = (name: string, source: PivotSource) => {
+    if (!pivotModal) return;
+    const inlineId = createInlineWidgetId('dpivot');
+    const pivot: SheetPivotTable = {
+      id: createPivotId(),
+      name,
+      anchor: { row: 0, col: 0 },
+      source,
+      rows: [],
+      columns: [],
+      filters: [],
+      values: [],
+      showRowTotals: true,
+      showColTotals: true,
+      sortRows: 'asc',
+      sortCols: 'asc',
+    };
+    const targetIdx = pickTargetSlotIndex(pivotModal.targetSlotIdx);
+    assignWidgetToSlot(targetIdx, {
+      kind: 'inline-pivot',
+      id: inlineId,
+      pivot,
+    });
+    setEditingInlinePivotId(inlineId);
+  };
+
+  const handleUpdateInlinePivot = (
+    _pivotId: string,
+    updater: (prev: SheetPivotTable) => SheetPivotTable,
+  ) => {
+    if (!editingInlinePivotId) return;
+    const targetId = editingInlinePivotId;
+    onUpdateDashboard((prev) => ({
+      ...prev,
+      slots: normalizeSlots(prev.slots, 4).map((s) =>
+        s && s.kind === 'inline-pivot' && s.id === targetId
+          ? { ...s, pivot: updater(s.pivot) }
+          : s,
+      ),
+    }));
+  };
+
+  const handleChangeInlinePivotSource = (_pivotId: string, source: PivotSource) => {
+    if (!pivotModal?.inlineId) return;
+    const targetId = pivotModal.inlineId;
+    onUpdateDashboard((prev) => ({
+      ...prev,
+      slots: normalizeSlots(prev.slots, 4).map((s) =>
+        s && s.kind === 'inline-pivot' && s.id === targetId
+          ? { ...s, pivot: { ...s.pivot, source } }
+          : s,
+      ),
+    }));
+  };
+
+  const handleDeleteInlinePivot = () => {
+    if (!editingInlinePivotId) return;
+    const targetId = editingInlinePivotId;
+    setEditingInlinePivotId(null);
+    onUpdateDashboard((prev) => ({
+      ...prev,
+      slots: normalizeSlots(prev.slots, 4).map((s) =>
+        s && s.kind === 'inline-pivot' && s.id === targetId ? null : s,
+      ),
+    }));
+  };
+
+  const resolveWidget = (ref: DashboardWidgetRef): ResolvedWidget => {
+    if (ref.kind === 'inline-chart') {
+      const sourceSheet =
+        workbook.sheets.find((s) => s.id === ref.sourceSheetId) ??
+        dataSheets.find((s) => s.tables?.some((t) => t.id === ref.sourceTableId));
+      if (!sourceSheet) return { ok: false, label: 'Source sheet was deleted.' };
+      // If linked to a structured table, auto-expand the chart range to match the live table!
+      const liveTable = ref.sourceTableId
+        ? sourceSheet.tables?.find((t) => t.id === ref.sourceTableId)
+        : undefined;
+      const effectiveChart = liveTable
+        ? { ...ref.chart, range: { ...liveTable.range }, firstRowHeader: true }
+        : ref.chart;
+      return {
+        ok: true,
+        kind: 'chart',
+        isInline: true,
+        inlineId: ref.id,
+        sourceTableId: ref.sourceTableId,
+        sheet: sourceSheet,
+        chart: effectiveChart,
+      };
+    }
+
+    if (ref.kind === 'inline-pivot') {
+      const srcSheet =
+        workbook.sheets.find((s) => s.id === ref.pivot.source.sheetId) ?? dataSheets[0] ?? sheet;
+      return {
+        ok: true,
+        kind: 'pivot',
+        isInline: true,
+        inlineId: ref.id,
+        sheet: srcSheet,
+        pivot: ref.pivot,
+      };
+    }
+
     const ownerSheet = workbook.sheets.find((s) => s.id === ref.sheetId);
     if (ref.kind === 'chart') {
       const chart =
@@ -365,7 +693,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ? ownerSheet
           : workbook.sheets.find((s) => s.charts?.some((c) => c.id === ref.chartId));
       if (!chart || !actualSheet) return { ok: false, label: 'Chart was deleted or moved.' };
-      return { ok: true, kind: 'chart', sheet: actualSheet, chart };
+      return { ok: true, kind: 'chart', isInline: false, sheet: actualSheet, chart };
     }
     const pivot =
       ownerSheet?.pivots?.find((p) => p.id === ref.pivotId) ??
@@ -375,7 +703,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         ? ownerSheet
         : workbook.sheets.find((s) => s.pivots?.some((p) => p.id === ref.pivotId));
     if (!pivot || !actualSheet) return { ok: false, label: 'Pivot table was deleted.' };
-    return { ok: true, kind: 'pivot', sheet: actualSheet, pivot };
+    return { ok: true, kind: 'pivot', isInline: false, sheet: actualSheet, pivot };
   };
 
   const gridClass =
@@ -426,7 +754,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (widgetRaw) {
       try {
         const ref = JSON.parse(widgetRaw) as DashboardWidgetRef;
-        if (ref && (ref.kind === 'chart' || ref.kind === 'pivot')) {
+        if (
+          ref &&
+          (ref.kind === 'chart' ||
+            ref.kind === 'pivot' ||
+            ref.kind === 'inline-chart' ||
+            ref.kind === 'inline-pivot')
+        ) {
           assignWidgetToSlot(slotIdx, ref);
         }
       } catch {
@@ -438,6 +772,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const chartsList = library.filter((i) => i.ref.kind === 'chart');
   const pivotsList = library.filter((i) => i.ref.kind === 'pivot');
   const filledCount = visibleSlots.filter(Boolean).length;
+  const fallbackDataSheet = dataSheets[0] ?? sheet;
 
   return (
     <div className="flex flex-1 min-h-0 flex-col bg-slate-50 overflow-hidden">
@@ -470,42 +805,72 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        {/* Layout Mode Switcher */}
-        <div
-          className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0"
-          role="group"
-          aria-label="Dashboard grid layout"
-        >
-          {(
-            [
-              { id: '2-vertical', label: '2 Vertical', Icon: Columns2 },
-              { id: '2-horizontal', label: '2 Horizontal', Icon: Rows2 },
-              { id: '2x2', label: '2×2 Grid', Icon: LayoutGrid },
-            ] as const
-          ).map(({ id, label, Icon }) => {
-            const active = dashboard.layout === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setLayout(id)}
-                className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-white text-[#065F46] shadow-sm border border-slate-200'
-                    : 'text-slate-600 hover:text-slate-900 border border-transparent'
-                }`}
-                aria-pressed={active}
-                title={`Switch layout to ${label}`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{label}</span>
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Direct Create Actions */}
+          <div className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => openCreateChart(null)}
+              disabled={dataSheets.length === 0}
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-[#0D6E52] px-2.5 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              title="Create a new chart directly on this dashboard"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <BarChart3 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Chart</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreatePivot(null)}
+              disabled={dataSheets.length === 0}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#0D6E52] bg-[#ECFDF5] px-2.5 text-xs font-semibold text-[#065F46] hover:bg-[#D1FAE5] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              title="Create a new pivot table directly on this dashboard"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <TableProperties className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Pivot</span>
+            </button>
+          </div>
+
+          <span className="hidden sm:inline-block h-5 w-px bg-slate-200" aria-hidden="true" />
+
+          {/* Layout Mode Switcher */}
+          <div
+            className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0"
+            role="group"
+            aria-label="Dashboard grid layout"
+          >
+            {(
+              [
+                { id: '2-vertical', label: '2 Vertical', Icon: Columns2 },
+                { id: '2-horizontal', label: '2 Horizontal', Icon: Rows2 },
+                { id: '2x2', label: '2×2 Grid', Icon: LayoutGrid },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = dashboard.layout === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setLayout(id)}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-white text-[#065F46] shadow-sm border border-slate-200'
+                      : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                  }`}
+                  aria-pressed={active}
+                  title={`Switch layout to ${label}`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Main Split: Object Library + Snap Grid */}
+      {/* Main Split: Object Library + Snap Grid + Optional Inline Pivot Editor */}
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
         {libraryOpen && (
           <aside className="w-64 max-w-[85vw] shrink-0 border-r border-slate-200 bg-white flex flex-col min-h-0 overflow-hidden absolute inset-y-0 left-0 z-20 shadow-xl md:static md:shadow-none">
@@ -522,10 +887,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {/* Create Directly in Dashboard */}
+            <div className="grid grid-cols-2 gap-1.5 border-b border-slate-200 bg-slate-50 p-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => openCreateChart(null)}
+                disabled={dataSheets.length === 0}
+                className="inline-flex items-center justify-center gap-1 rounded-md bg-[#0D6E52] px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0A5842] disabled:opacity-45 cursor-pointer"
+              >
+                <Plus className="h-3 w-3" />
+                Chart
+              </button>
+              <button
+                type="button"
+                onClick={() => openCreatePivot(null)}
+                disabled={dataSheets.length === 0}
+                className="inline-flex items-center justify-center gap-1 rounded-md border border-[#0D6E52] bg-[#ECFDF5] px-2 py-1.5 text-[11px] font-semibold text-[#065F46] hover:bg-[#D1FAE5] disabled:opacity-45 cursor-pointer"
+              >
+                <Plus className="h-3 w-3" />
+                Pivot
+              </button>
+            </div>
+
             <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-4">
               {library.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-5 text-center text-xs text-slate-500">
-                  Create a chart or pivot table on any worksheet tab, then drag it here.
+                  Create a chart or pivot table right here with the buttons above, or make one on a
+                  worksheet and drag it in.
                 </div>
               ) : (
                 <>
@@ -533,10 +922,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       <BarChart3 className="h-3 w-3" />
-                      Charts ({chartsList.length})
+                      Worksheet Charts ({chartsList.length})
                     </div>
                     {chartsList.length === 0 ? (
-                      <div className="px-2 py-1.5 text-[11px] text-slate-400">No charts yet</div>
+                      <div className="px-2 py-1.5 text-[11px] text-slate-400">
+                        No worksheet charts
+                      </div>
                     ) : (
                       chartsList.map((item) => {
                         const placed = placedKeys.has(item.key);
@@ -560,7 +951,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               </div>
                             </div>
                             {placed && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-[#0D6E52] shrink-0" title="Placed on this dashboard" />
+                              <span
+                                className="h-1.5 w-1.5 rounded-full bg-[#0D6E52] shrink-0"
+                                title="Placed on this dashboard"
+                              />
                             )}
                           </div>
                         );
@@ -572,11 +966,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                       <TableProperties className="h-3 w-3" />
-                      Pivot Tables ({pivotsList.length})
+                      Worksheet Pivots ({pivotsList.length})
                     </div>
                     {pivotsList.length === 0 ? (
                       <div className="px-2 py-1.5 text-[11px] text-slate-400">
-                        No pivot tables yet
+                        No worksheet pivot tables
                       </div>
                     ) : (
                       pivotsList.map((item) => {
@@ -601,7 +995,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               </div>
                             </div>
                             {placed && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-[#0D6E52] shrink-0" title="Placed on this dashboard" />
+                              <span
+                                className="h-1.5 w-1.5 rounded-full bg-[#0D6E52] shrink-0"
+                                title="Placed on this dashboard"
+                              />
                             )}
                           </div>
                         );
@@ -641,55 +1038,88 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <LayoutGrid
                     className={`h-7 w-7 mb-2 ${isOver ? 'text-[#0D6E52]' : 'text-slate-300'}`}
                   />
-                  <p className={`text-xs font-semibold ${isOver ? 'text-[#065F46]' : 'text-slate-600'}`}>
-                    {isOver ? 'Drop to snap into slot' : 'Drop a chart or pivot table'}
+                  <p
+                    className={`text-xs font-semibold ${isOver ? 'text-[#065F46]' : 'text-slate-600'}`}
+                  >
+                    {isOver ? 'Drop to snap into slot' : 'Add a chart or pivot table'}
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Slot {idx + 1}</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Slot {idx + 1} · create here or drag from library
+                  </p>
 
-                  {library.length > 0 && (
-                    <div className="relative mt-3" ref={pickerSlotIndex === idx ? pickerRef : undefined}>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPickerSlotIndex((cur) => (cur === idx ? null : idx))
-                        }
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openCreateChart(idx)}
+                      disabled={dataSheets.length === 0}
+                      className="inline-flex items-center gap-1 rounded-md bg-[#0D6E52] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0A5842] disabled:opacity-45 cursor-pointer"
+                    >
+                      <BarChart3 className="h-3 w-3" />
+                      New chart
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openCreatePivot(idx)}
+                      disabled={dataSheets.length === 0}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#0D6E52] bg-[#ECFDF5] px-2.5 py-1.5 text-[11px] font-semibold text-[#065F46] hover:bg-[#D1FAE5] disabled:opacity-45 cursor-pointer"
+                    >
+                      <TableProperties className="h-3 w-3" />
+                      New pivot
+                    </button>
+
+                    {library.length > 0 && (
+                      <div
+                        className="relative"
+                        ref={pickerSlotIndex === idx ? pickerRef : undefined}
                       >
-                        <Plus className="h-3 w-3" />
-                        Add object
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPickerSlotIndex((cur) => (cur === idx ? null : idx))
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Add existing
+                        </button>
 
-                      {pickerSlotIndex === idx && (
-                        <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-30 w-56 rounded-lg border border-slate-200 bg-white p-1.5 shadow-xl text-left max-h-56 overflow-y-auto">
-                          {library.map((item) => (
-                            <button
-                              key={item.key}
-                              type="button"
-                              onClick={() => assignWidgetToSlot(idx, item.ref)}
-                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-slate-700 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
-                            >
-                              {item.ref.kind === 'chart' ? (
-                                <BarChart3 className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
-                              ) : (
-                                <TableProperties className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
-                              )}
-                              <div className="min-w-0">
-                                <div className="truncate font-medium">{item.title}</div>
-                                <div className="truncate text-[10px] text-slate-400">
-                                  {item.sheetName}
+                        {pickerSlotIndex === idx && (
+                          <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-30 w-56 rounded-lg border border-slate-200 bg-white p-1.5 shadow-xl text-left max-h-56 overflow-y-auto">
+                            {library.map((item) => (
+                              <button
+                                key={item.key}
+                                type="button"
+                                onClick={() => assignWidgetToSlot(idx, item.ref)}
+                                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-slate-700 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                              >
+                                {item.ref.kind === 'chart' ? (
+                                  <BarChart3 className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                                ) : (
+                                  <TableProperties className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="truncate font-medium">{item.title}</div>
+                                  <div className="truncate text-[10px] text-slate-400">
+                                    {item.sheetName}
+                                  </div>
                                 </div>
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               );
             }
 
             const resolved = resolveWidget(slotRef);
+            const isEditingThisPivot =
+              resolved.ok &&
+              resolved.kind === 'pivot' &&
+              resolved.isInline &&
+              resolved.inlineId === editingInlinePivotId;
 
             return (
               <div
@@ -708,14 +1138,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className={`flex min-h-[220px] flex-col rounded-xl border bg-white shadow-sm overflow-hidden transition-all ${
                   isOver
                     ? 'border-[#0D6E52] ring-4 ring-[#0D6E52]/20'
-                    : 'border-slate-200'
+                    : isEditingThisPivot
+                      ? 'border-[#0D6E52] ring-2 ring-[#0D6E52]/25'
+                      : 'border-slate-200'
                 } ${isDragging ? 'opacity-50' : ''}`}
               >
                 {/* Widget Card Header (drag handle to swap slots) */}
                 <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 shrink-0 cursor-grab active:cursor-grabbing">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <GripVertical className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    {slotRef.kind === 'chart' ? (
+                    {slotRef.kind === 'chart' || slotRef.kind === 'inline-chart' ? (
                       <BarChart3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     ) : (
                       <TableProperties className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
@@ -728,19 +1160,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         : 'Missing object'}
                     </span>
                     {resolved.ok && (
-                      <span className="hidden sm:inline-block rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 shrink-0">
+                      <span
+                        className={`hidden sm:inline-block rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
+                          resolved.isInline
+                            ? 'bg-[#ECFDF5] text-[#065F46]'
+                            : 'bg-slate-200/70 text-slate-600'
+                        }`}
+                        title={
+                          resolved.isInline
+                            ? `Dashboard-owned · source: ${resolved.sheet.name}`
+                            : `Linked from ${resolved.sheet.name}`
+                        }
+                      >
                         {resolved.sheet.name}
                       </span>
                     )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {resolved.ok &&
+                      resolved.isInline &&
+                      resolved.kind === 'chart' &&
+                      slotRef.kind === 'inline-chart' && (
+                        <button
+                          type="button"
+                          onClick={() => openEditInlineChart(slotRef, idx)}
+                          className="rounded p-1 text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                          title="Edit chart"
+                          aria-label="Edit chart"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    {resolved.ok &&
+                      resolved.isInline &&
+                      resolved.kind === 'pivot' &&
+                      slotRef.kind === 'inline-pivot' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingInlinePivotId((cur) =>
+                              cur === slotRef.id ? null : slotRef.id,
+                            )
+                          }
+                          className={`rounded p-1 cursor-pointer ${
+                            isEditingThisPivot
+                              ? 'bg-[#ECFDF5] text-[#065F46]'
+                              : 'text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46]'
+                          }`}
+                          title="Edit pivot table"
+                          aria-label="Edit pivot table"
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     {resolved.ok && (
                       <button
                         type="button"
                         onClick={() => onJumpToWidget(slotRef)}
                         className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-[#065F46] cursor-pointer"
-                        title={`Go to ${resolved.sheet.name}`}
-                        aria-label={`Go to ${resolved.sheet.name}`}
+                        title={`Go to source on ${resolved.sheet.name}`}
+                        aria-label={`Go to source on ${resolved.sheet.name}`}
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                       </button>
@@ -788,6 +1267,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       pivot={resolved.pivot}
                       workbook={workbook}
                       evalCache={evalCache}
+                      isInline={resolved.isInline}
+                      onConfigure={
+                        resolved.isInline && slotRef.kind === 'inline-pivot'
+                          ? () => setEditingInlinePivotId(slotRef.id)
+                          : undefined
+                      }
                     />
                   )}
                 </div>
@@ -795,7 +1280,60 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             );
           })}
         </div>
+
+        {/* Right-side Pivot Editor Drawer for dashboard-owned pivot tables */}
+        {activeInlinePivotEntry && (
+          <PivotEditorDrawer
+            pivot={activeInlinePivotEntry.ref.pivot}
+            ownerSheet={sheet}
+            workbook={workbook}
+            isDashboardInline
+            onUpdatePivot={handleUpdateInlinePivot}
+            onOpenChangeSource={(p) =>
+              setPivotModal({
+                open: true,
+                mode: 'change-source',
+                targetSlotIdx: activeInlinePivotEntry.slotIdx,
+                inlineId: activeInlinePivotEntry.ref.id,
+                editingPivot: p,
+              })
+            }
+            onGoToSource={() => onJumpToWidget(activeInlinePivotEntry.ref)}
+            onExportCsv={exportPivotCsv}
+            onDeletePivot={handleDeleteInlinePivot}
+            onClose={() => setEditingInlinePivotId(null)}
+          />
+        )}
       </div>
+
+      {/* Dashboard-owned Chart Modal */}
+      <DashboardChartModal
+        open={Boolean(chartModal?.open)}
+        mode={chartModal?.mode ?? 'create'}
+        workbook={workbook}
+        evalCache={evalCache}
+        initialSourceSheetId={chartModal?.sourceSheetId}
+        initialSourceTableId={chartModal?.sourceTableId}
+        initialChart={chartModal?.chart}
+        onSave={handleSaveInlineChart}
+        onClose={() => setChartModal(null)}
+      />
+
+      {/* Dashboard-owned Pivot Source Modal */}
+      <PivotTableModal
+        open={Boolean(pivotModal?.open)}
+        mode={pivotModal?.mode ?? 'create'}
+        workbook={workbook}
+        activeSheet={fallbackDataSheet}
+        defaultRange={null}
+        defaultSelection={null}
+        editingPivot={pivotModal?.editingPivot ?? null}
+        hideDestination
+        onClose={() => setPivotModal(null)}
+        onCreatePivot={handleCreateInlinePivot}
+        onChangeSource={handleChangeInlinePivotSource}
+        onMovePivot={() => {}}
+      />
     </div>
   );
 };

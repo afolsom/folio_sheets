@@ -43,12 +43,14 @@ interface PivotEditorDrawerProps {
   pivot: SheetPivotTable;
   ownerSheet: SheetData;
   workbook: WorkbookData;
+  /** True when editing a pivot table that lives directly on a Dashboard tab */
+  isDashboardInline?: boolean;
   onUpdatePivot: (pivotId: string, updater: (prev: SheetPivotTable) => SheetPivotTable) => void;
   onOpenChangeSource: (pivot: SheetPivotTable) => void;
-  onOpenMove: (pivot: SheetPivotTable, ownerSheetId: string) => void;
+  onOpenMove?: (pivot: SheetPivotTable, ownerSheetId: string) => void;
   onGoToSource: (pivot: SheetPivotTable) => void;
-  onSelectBounds: (pivot: SheetPivotTable) => void;
-  onChartPivot: (pivot: SheetPivotTable) => void;
+  onSelectBounds?: (pivot: SheetPivotTable) => void;
+  onChartPivot?: (pivot: SheetPivotTable) => void;
   onExportCsv: (result: PivotComputationResult, name: string) => void;
   onDeletePivot: (pivotId: string) => void;
   onClose: () => void;
@@ -191,6 +193,7 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
   pivot,
   ownerSheet,
   workbook,
+  isDashboardInline = false,
   onUpdatePivot,
   onOpenChangeSource,
   onOpenMove,
@@ -368,26 +371,41 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
 
       {/* Quick Actions */}
       <div className="flex items-center gap-1.5 border-b border-slate-200 bg-slate-50 px-3 py-2 shrink-0">
-        <button
-          type="button"
-          onClick={() => onChartPivot(pivot)}
-          disabled={!result.hasAnyConfig || result.source.isMissing}
-          className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[#0D6E52] px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0A5842] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-          title="Create a chart directly from this pivot table's cells"
-        >
-          <BarChart3 className="h-3 w-3" />
-          Chart pivot
-        </button>
-        <button
-          type="button"
-          onClick={() => onExportCsv(result, pivot.name)}
-          disabled={!result.hasAnyConfig || result.source.isMissing}
-          className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-45 cursor-pointer"
-          title="Export CSV"
-          aria-label="Export CSV"
-        >
-          <Download className="h-3.5 w-3.5" />
-        </button>
+        {!isDashboardInline && onChartPivot ? (
+          <button
+            type="button"
+            onClick={() => onChartPivot(pivot)}
+            disabled={!result.hasAnyConfig || result.source.isMissing}
+            className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[#0D6E52] px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0A5842] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+            title="Create a chart directly from this pivot table's cells"
+          >
+            <BarChart3 className="h-3 w-3" />
+            Chart pivot
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onExportCsv(result, pivot.name)}
+            disabled={!result.hasAnyConfig || result.source.isMissing}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-45 cursor-pointer"
+            title="Export CSV"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
+        )}
+        {!isDashboardInline && (
+          <button
+            type="button"
+            onClick={() => onExportCsv(result, pivot.name)}
+            disabled={!result.hasAnyConfig || result.source.isMissing}
+            className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-45 cursor-pointer"
+            title="Export CSV"
+            aria-label="Export CSV"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
+        )}
         {confirmDelete ? (
           <div className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[10px]">
             <button
@@ -395,7 +413,7 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
               onClick={() => onDeletePivot(pivot.id)}
               className="font-semibold text-red-700 hover:underline cursor-pointer"
             >
-              Delete
+              {isDashboardInline ? 'Remove' : 'Delete'}
             </button>
             <button
               type="button"
@@ -410,8 +428,12 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
             type="button"
             onClick={() => setConfirmDelete(true)}
             className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white px-2 py-1.5 text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 cursor-pointer"
-            title="Delete pivot table and clear its cells"
-            aria-label="Delete pivot table"
+            title={
+              isDashboardInline
+                ? 'Remove pivot table from dashboard'
+                : 'Delete pivot table and clear its cells'
+            }
+            aria-label={isDashboardInline ? 'Remove pivot table' : 'Delete pivot table'}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -472,26 +494,28 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
             )}
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => onSelectBounds(pivot)}
-              className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group"
-              title="Click to select pivot range on sheet"
-            >
-              <MapPin className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
-              <span className="text-[11px] font-mono text-slate-700 truncate group-hover:text-[#0D6E52]">
-                {boundsLabel}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenMove(pivot, ownerSheet.id)}
-              className="text-[11px] font-semibold text-[#0D6E52] hover:underline shrink-0 cursor-pointer"
-            >
-              Move
-            </button>
-          </div>
+          {!isDashboardInline && onSelectBounds && onOpenMove && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => onSelectBounds(pivot)}
+                className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group"
+                title="Click to select pivot range on sheet"
+              >
+                <MapPin className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                <span className="text-[11px] font-mono text-slate-700 truncate group-hover:text-[#0D6E52]">
+                  {boundsLabel}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenMove(pivot, ownerSheet.id)}
+                className="text-[11px] font-semibold text-[#0D6E52] hover:underline shrink-0 cursor-pointer"
+              >
+                Move
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Missing fields warning */}

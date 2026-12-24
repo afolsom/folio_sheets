@@ -191,6 +191,7 @@ import {
   getNextChartZIndex,
 } from './spreadsheet/chartUtils';
 import {
+  deriveSqlDumpFileName,
   type SqliteQueryResult,
   SqliteSession,
   type SqliteTableInfo,
@@ -867,6 +868,37 @@ export default function App() {
     }
     showToast(`Downloaded ${active.fileName}`);
   }, [showToast]);
+
+  const handleDownloadSqliteSqlDump = useCallback(
+    (mode: 'full' | 'schema') => {
+      const active = sqliteSessionRef.current;
+      if (!active) return;
+      try {
+        const includeData = mode === 'full';
+        const sql = active.exportSqlDump({ includeData });
+        const fileName = deriveSqlDumpFileName(active.fileName, includeData);
+        const blob = new Blob([sql], { type: 'application/sql;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(
+          includeData
+            ? `Downloaded full SQL dump: ${fileName}`
+            : `Downloaded SQL structure: ${fileName}`,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to export SQL dump.';
+        setSqliteError(msg);
+        showToast(msg, 'err');
+      }
+    },
+    [showToast],
+  );
 
   const handleDisconnectSqlite = useCallback(() => {
     sqliteSessionRef.current?.close();
@@ -6083,6 +6115,35 @@ export default function App() {
             end: { row: chart.range.maxRow, col: chart.range.maxCol },
           });
         }
+      } else if (ref.kind === 'inline-chart') {
+        const srcSheet = doc.workbook.sheets.find((s) => s.id === ref.sourceSheetId);
+        if (srcSheet) {
+          const liveTable = ref.sourceTableId
+            ? srcSheet.tables?.find((t) => t.id === ref.sourceTableId)
+            : undefined;
+          const r = liveTable?.range ?? ref.chart.range;
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: srcSheet.id }), false);
+          setSelection({
+            start: { row: r.minRow, col: r.minCol },
+            end: { row: r.maxRow, col: r.maxCol },
+          });
+        }
+      } else if (ref.kind === 'inline-pivot') {
+        const src = ref.pivot.source;
+        const srcSheet = doc.workbook.sheets.find((s) => s.id === src.sheetId);
+        if (srcSheet) {
+          const tableRange =
+            src.kind === 'table'
+              ? srcSheet.tables?.find((t) => t.id === src.tableId)?.range
+              : src.range;
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: srcSheet.id }), false);
+          if (tableRange) {
+            setSelection({
+              start: { row: tableRange.minRow, col: tableRange.minCol },
+              end: { row: tableRange.maxRow, col: tableRange.maxCol },
+            });
+          }
+        }
       } else {
         const owner = doc.workbook.sheets.find((s) =>
           s.pivots?.some((p) => p.id === ref.pivotId),
@@ -7881,6 +7942,7 @@ export default function App() {
             onOpenWorkspaceDb={(entry) => void openFile(entry.path)}
             onCreateNewDb={handleCreateSqliteDb}
             onDownloadDb={handleDownloadSqliteDb}
+            onDownloadSqlDump={handleDownloadSqliteSqlDump}
             onDatabaseChanged={handlePersistSqliteChanges}
             onDisconnect={handleDisconnectSqlite}
             onInsertResult={(result, tabName, mode, query, options) => {

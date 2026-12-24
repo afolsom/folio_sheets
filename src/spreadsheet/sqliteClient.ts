@@ -303,6 +303,293 @@ export class SqliteSession {
     return this.db.getRowsModified();
   }
 
+  renameTable(oldName: string, newName: string): void {
+    const cleanNew = newName.trim();
+    if (!cleanNew) {
+      throw new Error('Enter a new table name.');
+    }
+    if (/^sqlite_/i.test(cleanNew)) {
+      throw new Error('Table names starting with "sqlite_" are reserved by SQLite.');
+    }
+    if (oldName === cleanNew) {
+      return;
+    }
+    const existing = this.listTables();
+    if (!existing.some((t) => t.name === oldName)) {
+      throw new Error(`Table "${oldName}" does not exist.`);
+    }
+    if (
+      cleanNew.toLowerCase() !== oldName.toLowerCase() &&
+      existing.some((t) => t.name.toLowerCase() === cleanNew.toLowerCase())
+    ) {
+      throw new Error(`A table or view named "${cleanNew}" already exists.`);
+    }
+    this.db.run(`ALTER TABLE ${escapeIdent(oldName)} RENAME TO ${escapeIdent(cleanNew)};`);
+  }
+
+  dropTable(name: string, kind: 'table' | 'view' = 'table'): void {
+    const keyword = kind === 'view' ? 'VIEW' : 'TABLE';
+    this.db.run(`DROP ${keyword} IF EXISTS ${escapeIdent(name)};`);
+  }
+
+  addColumn(
+    tableName: string,
+    col: { name: string; type: SqliteColumnType; notNull?: boolean; defaultValue?: string },
+  ): void {
+    const cleanCol = col.name.trim();
+    if (!cleanCol) {
+      throw new Error('Enter a column name.');
+    }
+    const tableInfo = this.listTables().find((t) => t.name === tableName && t.type === 'table');
+    if (!tableInfo) {
+      throw new Error(`Table "${tableName}" does not exist.`);
+    }
+    if (tableInfo.columns.some((c) => c.name.toLowerCase() === cleanCol.toLowerCase())) {
+      throw new Error(`Column "${cleanCol}" already exists in "${tableName}".`);
+    }
+
+    const colType = SQLITE_COLUMN_TYPES.includes(col.type) ? col.type : 'TEXT';
+    const parts: string[] = [escapeIdent(cleanCol), colType];
+    const defSql = formatDefaultSql(col.defaultValue ?? '');
+
+    if (col.notNull && defSql === null && (tableInfo.rowCount ?? 0) > 0) {
+      throw new Error(
+        'SQLite requires a default value when adding a NOT NULL column to a table that already has rows.',
+      );
+    }
+    if (col.notNull) parts.push('NOT NULL');
+    if (defSql !== null) parts.push(`DEFAULT ${defSql}`);
+
+    this.db.run(`ALTER TABLE ${escapeIdent(tableName)} ADD COLUMN ${parts.join(' ')};`);
+  }
+
+  dropColumn(tableName: string, columnName: string): { warnings: string[] } {
+    const tableInfo = this.listTables().find((t) => t.name === tableName && t.type === 'table');
+    if (!tableInfo) {
+      throw new Error(`Table "${tableName}" does not exist.`);
+    }
+    if (!tableInfo.columns.some((c) => c.name === columnName)) {
+      throw new Error(`Column "${columnName}" does not exist in "${tableName}".`);
+    }
+    if (tableInfo.columns.length <= 1) {
+      throw new Error('Cannot delete the only remaining column in a table.');
+    }
+
+    try {
+      this.db.run(
+        `ALTER TABLE ${escapeIdent(tableName)} DROP COLUMN ${escapeIdent(columnName)};`,
+      );
+      return { warnings: [] };
+    } catch {
+      // Fall back to safe transactional table rebuild (handles PK/UNIQUE/indexed columns)
+      return this.rebuildTableSchema(tableName, (cols) =>
+        cols
+          .filter((c) => c.name !== columnName)
+          .map((c) => ({ ...c, sourceName: c.name })),
+      );
+    }
+  }
+
+  updateColumn(
+    tableName: string,
+    oldColumnName: string,
+    updates: {
+      newName?: string;
+      type?: string;
+      notNull?: boolean;
+      defaultValue?: string | null;
+    },
+  ): { warnings: string[] } {
+    const tableInfo = this.listTables().find((t) => t.name === tableName && t.type === 'table');
+    if (!tableInfo) {
+      throw new Error(`Table "${tableName}" does not exist.`);
+    }
+    const targetCol = tableInfo.columns.find((c) => c.name === oldColumnName);
+    if (!targetCol) {
+      throw new Error(`Column "${oldColumnName}" does not exist in "${tableName}".`);
+    }
+
+    const nextName = (updates.newName ?? oldColumnName).trim();
+    if (!nextName) {
+      throw new Error('Column name cannot be empty.');
+    }
+    if (
+      nextName.toLowerCase() !== oldColumnName.toLowerCase() &&
+      tableInfo.columns.some((c) => c.name.toLowerCase() === nextName.toLowerCase())
+    ) {
+      throw new Error(`Column "${nextName}" already exists in "${tableName}".`);
+    }
+
+    const nextType = (updates.type ?? targetCol.type).trim() || 'TEXT';
+    const nextNotNull = updates.notNull ?? targetCol.notnull;
+    const nextDefault =
+      updates.defaultValue !== undefined ? updates.defaultValue : targetCol.defaultValue;
+
+    return this.rebuildTableSchema(tableName, (cols) =>
+      cols.map((c) => {
+        if (c.name !== oldColumnName) {
+          return { ...c, sourceName: c.name };
+        }
+        const formattedDefault =
+          nextDefault === null || nextDefault.trim() === ''
+            ? null
+            : formatDefaultSql(nextDefault);
+        return {
+          ...c,
+          name: nextName,
+          type: nextType,
+          notnull: nextNotNull,
+          defaultValue: formattedDefault,
+          autoIncrement: c.autoIncrement && nextType.toUpperCase() === 'INTEGER',
+          sourceName: oldColumnName,
+        };
+      }),
+    );
+  }
+
+  private rebuildTableSchema(
+    tableName: string,
+    transform: (
+      cols: Array<{
+        name: string;
+        type: string;
+        notnull: boolean;
+        defaultValue: string | null;
+        pkOrder: number;
+        autoIncrement: boolean;
+      }>,
+    ) => Array<{
+      name: string;
+      type: string;
+      notnull: boolean;
+      defaultValue: string | null;
+      pkOrder: number;
+      autoIncrement: boolean;
+      sourceName: string;
+    }>,
+  ): { warnings: string[] } {
+    const warnings: string[] = [];
+
+    const masterStmt = this.db.prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?;",
+    );
+    let createSql = '';
+    try {
+      masterStmt.bind([tableName]);
+      if (masterStmt.step()) {
+        createSql = String(masterStmt.get()[0] ?? '');
+      }
+    } finally {
+      masterStmt.free();
+    }
+    const hasAutoIncKeyword = /\bautoincrement\b/i.test(createSql);
+
+    const infoRes = this.db.exec(`PRAGMA table_info(${escapeIdent(tableName)});`);
+    if (infoRes.length === 0 || infoRes[0].values.length === 0) {
+      throw new Error(`Could not inspect columns for "${tableName}".`);
+    }
+
+    const originalCols = infoRes[0].values.map((colRow) => {
+      const pkOrder = Number(colRow[5]);
+      const colType = String(colRow[2] || 'TEXT');
+      return {
+        name: String(colRow[1]),
+        type: colType,
+        notnull: Number(colRow[3]) === 1,
+        defaultValue:
+          colRow[4] === null || colRow[4] === undefined ? null : String(colRow[4]),
+        pkOrder,
+        autoIncrement: hasAutoIncKeyword && pkOrder > 0 && colType.toUpperCase() === 'INTEGER',
+      };
+    });
+
+    const nextCols = transform(originalCols);
+    if (nextCols.length === 0) {
+      throw new Error('A table must keep at least one column.');
+    }
+
+    // Save non-auto indexes & triggers attached to this table
+    const extrasStmt = this.db.prepare(
+      "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL;",
+    );
+    const savedExtras: Array<{ type: string; name: string; sql: string }> = [];
+    try {
+      extrasStmt.bind([tableName]);
+      while (extrasStmt.step()) {
+        const r = extrasStmt.get();
+        savedExtras.push({
+          type: String(r[0]),
+          name: String(r[1]),
+          sql: String(r[2]),
+        });
+      }
+    } finally {
+      extrasStmt.free();
+    }
+
+    const pkCols = nextCols
+      .filter((c) => c.pkOrder > 0)
+      .sort((a, b) => a.pkOrder - b.pkOrder);
+    const singlePk = pkCols.length === 1;
+
+    const ddlLines = nextCols.map((c) => {
+      const parts: string[] = [escapeIdent(c.name), c.type || 'TEXT'];
+      if (singlePk && c.pkOrder > 0) {
+        parts.push('PRIMARY KEY');
+        if (c.autoIncrement && c.type.toUpperCase() === 'INTEGER') {
+          parts.push('AUTOINCREMENT');
+        }
+      }
+      if (c.notnull) parts.push('NOT NULL');
+      if (c.defaultValue !== null && c.defaultValue.trim() !== '') {
+        parts.push(`DEFAULT ${c.defaultValue}`);
+      }
+      return `  ${parts.join(' ')}`;
+    });
+
+    if (pkCols.length > 1) {
+      ddlLines.push(`  PRIMARY KEY (${pkCols.map((c) => escapeIdent(c.name)).join(', ')})`);
+    }
+
+    const tmpName = `__foliosheets_tmp_${Date.now().toString(36)}`;
+    const targetColList = nextCols.map((c) => escapeIdent(c.name)).join(', ');
+    const sourceColList = nextCols.map((c) => escapeIdent(c.sourceName)).join(', ');
+
+    this.db.run('PRAGMA foreign_keys = OFF;');
+    this.db.run('BEGIN TRANSACTION;');
+    try {
+      this.db.run(`CREATE TABLE ${escapeIdent(tmpName)} (\n${ddlLines.join(',\n')}\n);`);
+      this.db.run(
+        `INSERT INTO ${escapeIdent(tmpName)} (${targetColList}) SELECT ${sourceColList} FROM ${escapeIdent(tableName)};`,
+      );
+      this.db.run(`DROP TABLE ${escapeIdent(tableName)};`);
+      this.db.run(`ALTER TABLE ${escapeIdent(tmpName)} RENAME TO ${escapeIdent(tableName)};`);
+
+      for (const extra of savedExtras) {
+        try {
+          this.db.run(ensureTrailingSemicolon(extra.sql));
+        } catch {
+          warnings.push(
+            `${extra.type === 'index' ? 'Index' : 'Trigger'} "${extra.name}" could not be recreated after schema change.`,
+          );
+        }
+      }
+
+      this.db.run('COMMIT;');
+    } catch (err) {
+      try {
+        this.db.run('ROLLBACK;');
+      } catch {
+        // Ignore rollback errors if transaction already aborted
+      }
+      throw err;
+    } finally {
+      this.db.run('PRAGMA foreign_keys = ON;');
+    }
+
+    return { warnings };
+  }
+
   runQuery(sql: string): SqliteQueryResult {
     const trimmed = sql.trim();
     if (!trimmed) {
@@ -356,6 +643,149 @@ export class SqliteSession {
     return `SELECT * FROM ${escapeIdent(tableName)} LIMIT ${limit};`;
   }
 
+  /**
+   * Generate a SQLite-compatible .sql dump of the entire database (schema + data)
+   * or structure only (tables, views, indexes, and triggers).
+   */
+  exportSqlDump(options: { includeData: boolean }): string {
+    const { includeData } = options;
+    const lines: string[] = [
+      `-- SQLite SQL Dump (${includeData ? 'Full database: structure and data' : 'Structure only: schema'})`,
+      `-- Database: ${this.fileName}`,
+      `-- Exported: ${new Date().toISOString()}`,
+      '',
+      'PRAGMA foreign_keys=OFF;',
+      'BEGIN TRANSACTION;',
+      '',
+    ];
+
+    const tableRes = this.db.exec(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY rowid;",
+    );
+    const tables: Array<{ name: string; sql: string }> =
+      tableRes.length > 0
+        ? tableRes[0].values.map((r) => ({
+            name: String(r[0]),
+            sql: String(r[1]),
+          }))
+        : [];
+
+    if (tables.length === 0) {
+      lines.push('-- (No user tables found in this database)');
+      lines.push('');
+    }
+
+    for (const tbl of tables) {
+      lines.push(`-- Table: ${tbl.name}`);
+      lines.push(ensureTrailingSemicolon(tbl.sql));
+
+      if (includeData) {
+        const colNames = this.getInsertableColumns(tbl.name);
+        if (colNames.length > 0) {
+          const colList = colNames.map(escapeIdent).join(', ');
+          const stmt = this.db.prepare(
+            `SELECT ${colList} FROM ${escapeIdent(tbl.name)};`,
+          );
+          try {
+            let rowCount = 0;
+            while (stmt.step()) {
+              const row = stmt.get();
+              const vals = row.map(formatSqlLiteral).join(', ');
+              lines.push(
+                `INSERT INTO ${escapeIdent(tbl.name)} (${colList}) VALUES (${vals});`,
+              );
+              rowCount += 1;
+            }
+            if (rowCount === 0) {
+              lines.push(`-- (0 rows)`);
+            }
+          } finally {
+            stmt.free();
+          }
+        }
+      }
+      lines.push('');
+    }
+
+    if (includeData) {
+      const seqCheck = this.db.exec(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence';",
+      );
+      if (seqCheck.length > 0 && seqCheck[0].values.length > 0) {
+        const seqRows = this.db.exec('SELECT name, seq FROM sqlite_sequence;');
+        if (seqRows.length > 0 && seqRows[0].values.length > 0) {
+          lines.push('-- AUTOINCREMENT sequences');
+          lines.push('DELETE FROM "sqlite_sequence";');
+          for (const r of seqRows[0].values) {
+            lines.push(
+              `INSERT INTO "sqlite_sequence" ("name", "seq") VALUES (${formatSqlLiteral(r[0])}, ${formatSqlLiteral(r[1])});`,
+            );
+          }
+          lines.push('');
+        }
+      }
+    }
+
+    // Views after tables so dependencies resolve cleanly
+    const viewRes = this.db.exec(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'view' AND sql IS NOT NULL ORDER BY rowid;",
+    );
+    if (viewRes.length > 0 && viewRes[0].values.length > 0) {
+      lines.push('-- Views');
+      for (const r of viewRes[0].values) {
+        lines.push(ensureTrailingSemicolon(String(r[1])));
+      }
+      lines.push('');
+    }
+
+    // Indexes after data inserts for fast bulk restore
+    const idxRes = this.db.exec(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY rowid;",
+    );
+    if (idxRes.length > 0 && idxRes[0].values.length > 0) {
+      lines.push('-- Indexes');
+      for (const r of idxRes[0].values) {
+        lines.push(ensureTrailingSemicolon(String(r[1])));
+      }
+      lines.push('');
+    }
+
+    // Triggers last so they don't fire during bulk INSERT restore
+    const trigRes = this.db.exec(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL ORDER BY rowid;",
+    );
+    if (trigRes.length > 0 && trigRes[0].values.length > 0) {
+      lines.push('-- Triggers');
+      for (const r of trigRes[0].values) {
+        lines.push(ensureTrailingSemicolon(String(r[1])));
+      }
+      lines.push('');
+    }
+
+    lines.push('COMMIT;');
+    lines.push('PRAGMA foreign_keys=ON;');
+    lines.push('');
+
+    return lines.join('\n');
+  }
+
+  private getInsertableColumns(tableName: string): string[] {
+    try {
+      // PRAGMA table_xinfo excludes virtual/stored generated columns (hidden !== 0)
+      const xinfo = this.db.exec(`PRAGMA table_xinfo(${escapeIdent(tableName)});`);
+      if (xinfo.length > 0 && xinfo[0].values.length > 0) {
+        return xinfo[0].values
+          .filter((row) => Number(row[6] ?? 0) === 0)
+          .map((row) => String(row[1]));
+      }
+    } catch {
+      // Fall back to PRAGMA table_info below
+    }
+    const info = this.db.exec(`PRAGMA table_info(${escapeIdent(tableName)});`);
+    if (info.length === 0) return [];
+    return info[0].values.map((row) => String(row[1]));
+  }
+
   close(): void {
     try {
       this.db.close();
@@ -363,6 +793,41 @@ export class SqliteSession {
       // Ignore double-close
     }
   }
+}
+
+function ensureTrailingSemicolon(sql: string): string {
+  const trimmed = sql.trim();
+  return trimmed.endsWith(';') ? trimmed : `${trimmed};`;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    out += bytes[i].toString(16).padStart(2, '0').toUpperCase();
+  }
+  return out;
+}
+
+function formatSqlLiteral(value: unknown): string {
+  if (value === null || value === undefined) return 'NULL';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : 'NULL';
+  }
+  if (typeof value === 'bigint') return String(value);
+  if (value instanceof Uint8Array) return `X'${bytesToHex(value)}'`;
+  const str = String(value);
+  if (str.includes('\0')) {
+    return str
+      .split('\0')
+      .map((part) => `'${part.replace(/'/g, "''")}'`)
+      .join(' || char(0) || ');
+  }
+  return `'${str.replace(/'/g, "''")}'`;
+}
+
+export function deriveSqlDumpFileName(dbFileName: string, includeData: boolean): string {
+  const base = dbFileName.replace(/\.(db|sqlite3?|s3db)$/i, '').trim() || 'database';
+  return includeData ? `${base}.sql` : `${base}-schema.sql`;
 }
 
 export function inferSheetNameFromSql(sql: string, fallback = 'SQL Query'): string {

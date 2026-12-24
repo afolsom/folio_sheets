@@ -195,6 +195,18 @@ export type DashboardWidgetRef =
       kind: 'pivot';
       sheetId: string;
       pivotId: string;
+    }
+  | {
+      kind: 'inline-chart';
+      id: string;
+      sourceSheetId: string;
+      sourceTableId?: string;
+      chart: SheetChart;
+    }
+  | {
+      kind: 'inline-pivot';
+      id: string;
+      pivot: SheetPivotTable;
     };
 
 export interface DashboardConfig {

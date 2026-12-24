@@ -3225,6 +3225,30 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                     ) {
                       return slot;
                     }
+                    if (
+                      slot.kind === 'inline-chart' &&
+                      typeof slot.id === 'string' &&
+                      typeof slot.sourceSheetId === 'string' &&
+                      slot.chart &&
+                      typeof slot.chart === 'object' &&
+                      slot.chart.range &&
+                      typeof slot.chart.range === 'object'
+                    ) {
+                      return slot;
+                    }
+                    if (
+                      slot.kind === 'inline-pivot' &&
+                      typeof slot.id === 'string' &&
+                      slot.pivot &&
+                      typeof slot.pivot === 'object' &&
+                      slot.pivot.source &&
+                      Array.isArray(slot.pivot.rows) &&
+                      Array.isArray(slot.pivot.columns) &&
+                      Array.isArray(slot.pivot.filters) &&
+                      Array.isArray(slot.pivot.values)
+                    ) {
+                      return slot;
+                    }
                     return null;
                   }),
                 },

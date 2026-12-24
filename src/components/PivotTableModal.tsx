@@ -33,6 +33,8 @@ interface PivotTableModalProps {
   defaultTableId?: string | null;
   editingPivot?: SheetPivotTable | null;
   editingPivotSheetId?: string | null;
+  /** When true in create mode, creates a dashboard-owned pivot without placing cells on a worksheet */
+  hideDestination?: boolean;
   onClose: () => void;
   onCreatePivot: (
     name: string,
@@ -54,13 +56,21 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
   defaultTableId,
   editingPivot,
   editingPivotSheetId,
+  hideDestination = false,
   onClose,
   onCreatePivot,
   onChangeSource,
   onMovePivot,
 }) => {
-  const allTables = useMemo(() => getAllWorkbookTables(workbook), [workbook]);
-  const sheets = workbook.sheets;
+  const allTables = useMemo(
+    () => getAllWorkbookTables(workbook).filter((t) => !t.sheet.dashboard),
+    [workbook],
+  );
+  const sheets = useMemo(
+    () => workbook.sheets.filter((s) => !s.dashboard),
+    [workbook.sheets],
+  );
+  const showDestination = mode !== 'change-source' && !hideDestination;
 
   const [name, setName] = useState('');
   const [sourceKind, setSourceKind] = useState<'table' | 'range'>('table');
@@ -126,6 +136,7 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
       ? allTables.find((t) => t.table.id === defaultTableId)
       : undefined;
 
+    const fallbackSourceSheet = sheets.find((s) => s.id === activeSheet.id) ?? sheets[0];
     if (matchedTable) {
       setSourceKind('table');
       setSelectedTableId(matchedTable.table.id);
@@ -142,17 +153,17 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
     } else {
       setSourceKind(allTables.length > 0 && defaultTableId ? 'table' : 'range');
       setSelectedTableId(allTables[0]?.table.id ?? '');
-      setName(`Pivot - ${activeSheet.name}`);
+      setName(`Pivot - ${fallbackSourceSheet?.name ?? activeSheet.name}`);
     }
 
-    setSelectedSheetId(activeSheet.id);
+    setSelectedSheetId(fallbackSourceSheet?.id ?? '');
     setRangeInput(defaultRange ? formatRangeA1(defaultRange) : 'A1:D20');
     setHasHeaders(true);
 
     // Default destination to current sheet at a smart empty cell!
-    setDestSheetId(activeSheet.id);
+    setDestSheetId(fallbackSourceSheet?.id ?? activeSheet.id);
     const suggested = suggestPivotAnchor(
-      activeSheet,
+      fallbackSourceSheet ?? activeSheet,
       defaultSelection,
       matchedTable?.table ?? null,
     );
@@ -205,13 +216,13 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
   }, [open, mode, candidateSource, workbook]);
 
   const parsedAnchor = useMemo<CellAddress | null>(() => {
-    if (mode === 'change-source') return null;
+    if (!showDestination) return null;
     if (destSheetId === NEW_SHEET_DEST_ID) return { row: 0, col: 0 };
     return parseA1CellInput(anchorInput);
-  }, [mode, destSheetId, anchorInput]);
+  }, [showDestination, destSheetId, anchorInput]);
 
   const destOverlap = useMemo(() => {
-    if (mode === 'change-source' || !parsedAnchor || destSheetId === NEW_SHEET_DEST_ID) {
+    if (!showDestination || !parsedAnchor || destSheetId === NEW_SHEET_DEST_ID) {
       return null;
     }
     const destSheet = sheets.find((s) => s.id === destSheetId);
@@ -231,7 +242,7 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
           }
         : undefined,
     );
-  }, [mode, parsedAnchor, destSheetId, sheets, editingPivot]);
+  }, [showDestination, mode, parsedAnchor, destSheetId, sheets, editingPivot]);
 
   const fieldDiff = useMemo(() => {
     if (mode !== 'change-source' || !editingPivot || !preview || preview.isMissing) {
@@ -284,16 +295,20 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
     }
 
     if (mode === 'create') {
-      if (!parsedAnchor) {
-        setError('Enter a valid starting cell (e.g. G1 or A25).');
-        return;
-      }
-      if (destOverlap?.overlapsPivot) {
-        setError(`Destination overlaps pivot table "${destOverlap.overlapsPivot.name}". Pick a different cell.`);
-        return;
-      }
       const trimmed = name.trim() || 'Pivot Table';
-      onCreatePivot(trimmed, candidateSource, destSheetId, parsedAnchor);
+      if (hideDestination) {
+        onCreatePivot(trimmed, candidateSource, '', { row: 0, col: 0 });
+      } else {
+        if (!parsedAnchor) {
+          setError('Enter a valid starting cell (e.g. G1 or A25).');
+          return;
+        }
+        if (destOverlap?.overlapsPivot) {
+          setError(`Destination overlaps pivot table "${destOverlap.overlapsPivot.name}". Pick a different cell.`);
+          return;
+        }
+        onCreatePivot(trimmed, candidateSource, destSheetId, parsedAnchor);
+      }
     } else if (editingPivot) {
       onChangeSource(editingPivot.id, candidateSource);
     }
@@ -319,14 +334,18 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
                 {mode === 'create'
-                  ? 'Create Pivot Table'
+                  ? hideDestination
+                    ? 'New Dashboard Pivot Table'
+                    : 'Create Pivot Table'
                   : mode === 'move'
                     ? 'Move Pivot Table'
                     : 'Change Pivot Data Source'}
               </h2>
               <p className="text-[11px] text-slate-500">
                 {mode === 'create'
-                  ? 'Populates live worksheet cells so you can chart or reference results.'
+                  ? hideDestination
+                    ? 'Lives directly on this dashboard — nothing is added to your worksheets.'
+                    : 'Populates live worksheet cells so you can chart or reference results.'
                   : mode === 'move'
                     ? `Choose a new starting cell for "${editingPivot?.name ?? 'Pivot Table'}".`
                     : `Updating source for "${editingPivot?.name ?? 'Pivot Table'}".`}
@@ -530,8 +549,8 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
             </>
           )}
 
-          {/* Destination section (create & move) */}
-          {mode !== 'change-source' && (
+          {/* Destination section (create & move on worksheet only) */}
+          {showDestination && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-3">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
                 <MapPin className="h-3.5 w-3.5 text-[#0D6E52]" />
@@ -624,12 +643,14 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
             type="submit"
             disabled={
               (mode !== 'move' && (!candidateSource || Boolean(preview?.isMissing))) ||
-              (mode !== 'change-source' && (!parsedAnchor || Boolean(destOverlap?.overlapsPivot)))
+              (showDestination && (!parsedAnchor || Boolean(destOverlap?.overlapsPivot)))
             }
             className="rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {mode === 'create'
-              ? 'Place Pivot Table'
+              ? hideDestination
+                ? 'Add Pivot & Configure'
+                : 'Place Pivot Table'
               : mode === 'move'
                 ? 'Move Pivot Table'
                 : 'Update Source'}
