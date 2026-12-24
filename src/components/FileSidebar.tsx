@@ -630,6 +630,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
 
             {savedRoots.map((folder) => {
               const isActive = backend === 'local' && activeRootId === folder.id;
+              const needsRelink = !folder.handle;
               return (
                 <div
                   key={folder.id}
@@ -642,20 +643,34 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
                     role="menuitem"
                     onClick={() => {
                       setRootPickerOpen(false);
-                      if (!isActive) onSelectSavedRoot(folder);
+                      if (!isActive || needsRelink) onSelectSavedRoot(folder);
                     }}
                     className={`flex min-w-0 flex-1 items-center gap-2 py-2 pl-2.5 text-left cursor-pointer ${
                       isActive ? 'text-[#065F46] font-semibold' : 'text-slate-700'
                     }`}
-                    title={folder.name}
+                    title={
+                      needsRelink
+                        ? `${folder.name} — click to re-link this folder`
+                        : folder.name
+                    }
                   >
                     {isActive ? (
                       <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
                     ) : (
-                      <Folder className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <Folder
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          needsRelink ? 'text-amber-500' : 'text-slate-400'
+                        }`}
+                      />
                     )}
                     <span className="min-w-0 flex-1 truncate">{folder.name}</span>
-                    {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />}
+                    {needsRelink ? (
+                      <span className="shrink-0 text-[10px] font-medium text-amber-600">
+                        Re-link
+                      </span>
+                    ) : (
+                      isActive && <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                    )}
                   </button>
                   <button
                     type="button"

@@ -219,8 +219,10 @@ import {
   queryDirPermission,
   readWorkspaceFile,
   readWorkspaceFileBinary,
+  rebindSavedRootFolder,
   removeSavedRootFolder,
   requestDirPermission,
+  requestPersistentStorage,
   saveFileToDevice,
   saveLastOpenedPath,
   setActiveRootFolder,
@@ -1395,14 +1397,21 @@ export default function App() {
         }
 
         const initialRoots = await getSavedRootFolders();
-        const [initialActiveRootId, savedHandle, lastOpened] = await Promise.all([
+        const [initialActiveRootId, legacySavedHandle, lastOpened] = await Promise.all([
           getActiveRootFolderId(),
           getSavedRootHandle(),
           getLastOpenedPath(),
         ]);
+        const matchedActiveRoot = initialActiveRootId
+          ? initialRoots.find((r) => r.id === initialActiveRootId) ?? null
+          : null;
+        const savedHandle = matchedActiveRoot?.handle ?? legacySavedHandle ?? null;
         if (active) {
           setSavedRoots(initialRoots);
           setActiveRootId(initialActiveRootId);
+        }
+        if (initialRoots.length > 0 && supportsLocalFolderAccess()) {
+          void requestPersistentStorage();
         }
         let activePendingHandle: FileSystemDirectoryHandle | null = null;
 
@@ -1422,30 +1431,51 @@ export default function App() {
               } else if (initialRoots.length > 0) {
                 setActiveRootId(initialRoots[0].id);
               }
-              const list = await refreshTree('local', savedHandle);
-              if (initialTarget) {
-                const handled = await applyShareTarget(
-                  initialTarget,
-                  'local',
-                  savedHandle,
-                  list,
-                  false,
-                );
-                if (handled) return;
-              }
-              if (lastOpened && lastOpened.backend === 'local') {
-                try {
-                  await openFile(lastOpened.path, 'local', savedHandle);
-                } catch {
-                  // Fall through to first spreadsheet
+              let list: WorkspaceEntry[] = [];
+              let localReadable = false;
+              try {
+                list = await listWorkspaceTree('local', savedHandle);
+                localReadable = true;
+              } catch {
+                // Folder may have been moved/deleted/unmounted — fall back to Browser Workspace
+                // while keeping the saved folder listed so user can re-link or remove it.
+                if (active) {
+                  setLocalRoot(null);
+                  setBackend('browser');
+                  setPendingHandle(null);
+                  showToast(
+                    `Could not access “${savedHandle.name}” — it may have been moved or disconnected.`,
+                    'err',
+                  );
                 }
-              } else {
-                const first = findFirstSpreadsheet(list);
-                if (first) await openFile(first.path, 'local', savedHandle);
               }
-              return;
+              if (localReadable && active) {
+                setEntries(list);
+                if (initialTarget) {
+                  const handled = await applyShareTarget(
+                    initialTarget,
+                    'local',
+                    savedHandle,
+                    list,
+                    false,
+                  );
+                  if (handled) return;
+                }
+                if (lastOpened && lastOpened.backend === 'local') {
+                  try {
+                    await openFile(lastOpened.path, 'local', savedHandle);
+                  } catch {
+                    // Fall through to first spreadsheet
+                  }
+                } else {
+                  const first = findFirstSpreadsheet(list);
+                  if (first) await openFile(first.path, 'local', savedHandle);
+                }
+                return;
+              }
             } else if (perm === 'denied') {
               await clearSavedRootHandle();
+              if (active) setActiveRootId(null);
             } else if (active) {
               // Permission is 'prompt' — keep pending handle so user can reconnect with one tap
               activePendingHandle = savedHandle;
@@ -1512,8 +1542,28 @@ export default function App() {
   };
 
   const handleConnectLocalFolder = async () => {
+    let handle: FileSystemDirectoryHandle;
     try {
-      const handle = await pickLocalRootDirectory();
+      handle = await pickLocalRootDirectory();
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (err instanceof Error && err.name === 'SecurityError') {
+        showToast(
+          'Local folder picker is blocked in this embedded frame. Open FolioSheets in its own Chrome tab.',
+          'err',
+        );
+        return;
+      }
+      showToast('Could not open local folder. Check browser permissions.', 'err');
+      return;
+    }
+
+    let persisted = true;
+    let activeId = `root-session-${Date.now().toString(36)}`;
+    let nextFolders = savedRoots;
+    let isExisting = false;
+
+    try {
       const result = await upsertSavedRootFolder(handle);
       if (result.status === 'limit-reached') {
         setSavedRoots(result.folders);
@@ -1523,9 +1573,28 @@ export default function App() {
         );
         return;
       }
+      nextFolders = result.folders;
+      activeId = result.active.id;
+      isExisting = result.isExisting;
+      void requestPersistentStorage();
+    } catch {
+      persisted = false;
+      const sessionEntry: SavedRootFolder = {
+        id: activeId,
+        name: handle.name || 'Local Folder',
+        handle,
+        lastUsedAt: Date.now(),
+      };
+      nextFolders = [...savedRoots.filter((f) => f.id !== activeId), sessionEntry].slice(
+        0,
+        MAX_SAVED_ROOT_FOLDERS,
+      );
+    }
+
+    try {
       await flushBeforeRootSwitch();
-      setSavedRoots(result.folders);
-      setActiveRootId(result.active.id);
+      setSavedRoots(nextFolders);
+      setActiveRootId(activeId);
       setLocalRoot(handle);
       setPendingHandle(null);
       setBackend('local');
@@ -1541,7 +1610,12 @@ export default function App() {
             sheet: target.sheet,
             range: target.range,
           });
-          showToast(`Connected to “${handle.name}” and opened ${found.name}`);
+          showToast(
+            persisted
+              ? `Connected to “${handle.name}” and opened ${found.name}`
+              : `Opened “${handle.name}” for this session (browser storage blocked saving it)`,
+            persisted ? 'ok' : 'err',
+          );
           return;
         }
       }
@@ -1551,24 +1625,57 @@ export default function App() {
       } else {
         setDoc(null);
       }
-      showToast(
-        result.isExisting
-          ? `Switched to “${handle.name}”`
-          : `Saved & connected “${handle.name}” (${result.folders.length}/${MAX_SAVED_ROOT_FOLDERS})`,
-      );
+      if (!persisted) {
+        showToast(
+          `Connected “${handle.name}” for this session only — browser storage blocked saving root folders.`,
+          'err',
+        );
+      } else {
+        showToast(
+          isExisting
+            ? `Switched to “${handle.name}”`
+            : `Saved & connected “${handle.name}” (${nextFolders.length}/${MAX_SAVED_ROOT_FOLDERS})`,
+        );
+      }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      showToast('Could not open local folder. Check browser permissions.', 'err');
+      showToast(
+        err instanceof Error ? err.message : `Could not read “${handle.name}”.`,
+        'err',
+      );
     }
   };
 
   const handleSelectSavedRoot = async (folder: SavedRootFolder) => {
-    if (backend === 'local' && activeRootId === folder.id) return;
+    if (backend === 'local' && activeRootId === folder.id && folder.handle) return;
+
+    let activeHandle = folder.handle;
+    let reboundFolders: SavedRootFolder[] | null = null;
+
+    // If this saved folder's handle was lost/evicted on this machine, let the user re-link it in place
+    if (!activeHandle) {
+      try {
+        const picked = await pickLocalRootDirectory();
+        const rebound = await rebindSavedRootFolder(folder.id, picked);
+        activeHandle = picked;
+        reboundFolders = rebound.folders;
+        void requestPersistentStorage();
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        showToast(
+          err instanceof Error && err.name === 'SecurityError'
+            ? 'Local folder picker is blocked in this embedded frame. Open FolioSheets in its own Chrome tab.'
+            : `Could not re-link “${folder.name}” — remove it and add again.`,
+          'err',
+        );
+        return;
+      }
+    }
+
     try {
       // Call requestPermission directly inside the click gesture so Chromium/Android
       // does not expire transient user activation before showing a prompt (if already
       // granted, Chromium resolves 'granted' immediately with no dialog).
-      const perm = await requestDirPermission(folder.handle);
+      const perm = await requestDirPermission(activeHandle);
       if (perm !== 'granted') {
         showToast(
           `Access needed for “${folder.name}” — remove and re-add it if access was revoked`,
@@ -1576,26 +1683,42 @@ export default function App() {
         );
         return;
       }
+      // Verify the folder still exists & is readable before committing the switch
+      const list = await listWorkspaceTree('local', activeHandle);
       await flushBeforeRootSwitch();
-      const updated = await setActiveRootFolder(folder);
+      let updated = reboundFolders ?? savedRoots;
+      try {
+        updated = await setActiveRootFolder({ ...folder, handle: activeHandle });
+      } catch {
+        // Keep session working even if updating metadata failed
+      }
       setSavedRoots(updated);
       setActiveRootId(folder.id);
-      setLocalRoot(folder.handle);
+      setLocalRoot(activeHandle);
       setPendingHandle(null);
       pendingLinkTargetRef.current = null;
       setPendingReconnectLink(null);
       setBackend('local');
-      const list = await refreshTree('local', folder.handle);
+      setEntries(list);
       const first = findFirstSpreadsheet(list);
       if (first) {
-        await openFile(first.path, 'local', folder.handle);
+        await openFile(first.path, 'local', activeHandle);
       } else {
         setDoc(null);
       }
-      showToast(`Switched to “${folder.name}”`);
-    } catch (err) {
       showToast(
-        err instanceof Error ? err.message : `Could not open “${folder.name}”`,
+        reboundFolders
+          ? `Re-linked & switched to “${activeHandle.name}”`
+          : `Switched to “${folder.name}”`,
+      );
+    } catch (err) {
+      const isMissing = err instanceof Error && err.name === 'NotFoundError';
+      showToast(
+        isMissing
+          ? `“${folder.name}” could not be found — it may have been moved or disconnected.`
+          : err instanceof Error
+            ? err.message
+            : `Could not open “${folder.name}”`,
         'err',
       );
     }
@@ -1657,11 +1780,17 @@ export default function App() {
       }
       const last = await getLastOpenedPath();
       if (last && last.backend === 'local') {
-        await openFile(last.path, 'local', handle);
+        try {
+          await openFile(last.path, 'local', handle);
+        } catch {
+          const first = findFirstSpreadsheet(list);
+          if (first) await openFile(first.path, 'local', handle);
+        }
       } else {
         const first = findFirstSpreadsheet(list);
         if (first) await openFile(first.path, 'local', handle);
       }
+      void requestPersistentStorage();
       showToast(`Reconnected “${handle.name}”`);
     } else {
       // Clear active handle so mobile browsers stop looping reconnect prompts

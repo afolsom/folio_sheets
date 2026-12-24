@@ -41,11 +41,47 @@ interface VfsRecord {
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let persistentStorageRequested = false;
+
+function resetDBConnection() {
+  if (dbPromise) {
+    const prev = dbPromise;
+    dbPromise = null;
+    prev.then((db) => {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors
+      }
+    }).catch(() => {
+      // Ignore pending open errors
+    });
+  }
+}
+
+function isClosingConnectionError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name;
+  const msg = String((err as { message?: string }).message || '').toLowerCase();
+  return name === 'InvalidStateError' || msg.includes('closing') || msg.includes('closed');
+}
 
 function openDB(): Promise<IDBDatabase> {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      if (typeof indexedDB === 'undefined') {
+        dbPromise = null;
+        reject(new Error('IndexedDB is unavailable in this browser context.'));
+        return;
+      }
+      let req: IDBOpenDBRequest;
+      try {
+        req = indexedDB.open(DB_NAME, DB_VERSION);
+      } catch (err) {
+        dbPromise = null;
+        reject(err);
+        return;
+      }
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_HANDLES)) {
@@ -58,7 +94,25 @@ function openDB(): Promise<IDBDatabase> {
           db.createObjectStore(STORE_META);
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onblocked = () => {
+        dbPromise = null;
+        reject(new Error('Database upgrade blocked by another open tab.'));
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // Ignore close errors
+          }
+          dbPromise = null;
+        };
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        resolve(db);
+      };
       req.onerror = () => {
         dbPromise = null;
         reject(req.error);
@@ -68,50 +122,102 @@ function openDB(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
+async function runIdbOp<T>(fn: (db: IDBDatabase) => Promise<T>): Promise<T> {
+  try {
+    const db = await openDB();
+    return await fn(db);
+  } catch (err) {
+    if (isClosingConnectionError(err)) {
+      resetDBConnection();
+      const db = await openDB();
+      return await fn(db);
+    }
+    throw err;
+  }
+}
+
 async function idbGet<T>(store: string, key: string): Promise<T | undefined> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, 'readonly');
-    const req = tx.objectStore(store).get(key);
-    req.onsuccess = () => resolve(req.result as T | undefined);
-    req.onerror = () => reject(req.error);
-  });
+  return runIdbOp(
+    (db) =>
+      new Promise<T | undefined>((resolve, reject) => {
+        const tx = db.transaction(store, 'readonly');
+        const req = tx.objectStore(store).get(key);
+        req.onsuccess = () => resolve(req.result as T | undefined);
+        req.onerror = () => reject(req.error);
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB read aborted'));
+      }),
+  );
 }
 
 async function idbPut<T>(store: string, value: T, key?: string): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite');
-    const os = tx.objectStore(store);
-    if (key !== undefined) os.put(value, key);
-    else os.put(value);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  return runIdbOp(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(store, 'readwrite');
+        const os = tx.objectStore(store);
+        if (key !== undefined) os.put(value, key);
+        else os.put(value);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted'));
+      }),
+  );
 }
 
 async function idbDelete(store: string, key: string): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite');
-    tx.objectStore(store).delete(key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  return runIdbOp(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(store, 'readwrite');
+        tx.objectStore(store).delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB delete aborted'));
+      }),
+  );
 }
 
 async function idbGetAll<T>(store: string): Promise<T[]> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, 'readonly');
-    const req = tx.objectStore(store).getAll();
-    req.onsuccess = () => resolve((req.result as T[]) || []);
-    req.onerror = () => reject(req.error);
-  });
+  return runIdbOp(
+    (db) =>
+      new Promise<T[]>((resolve, reject) => {
+        const tx = db.transaction(store, 'readonly');
+        const req = tx.objectStore(store).getAll();
+        req.onsuccess = () => resolve((req.result as T[]) || []);
+        req.onerror = () => reject(req.error);
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB read aborted'));
+      }),
+  );
+}
+
+/**
+ * Ask Chrome / Chromium to mark origin storage as persistent so saved
+ * folder handles and offline files are not evicted under disk pressure.
+ */
+export async function requestPersistentStorage(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.persist) {
+    return false;
+  }
+  try {
+    if (navigator.storage.persisted) {
+      const already = await navigator.storage.persisted();
+      if (already) {
+        persistentStorageRequested = true;
+        return true;
+      }
+    }
+    if (persistentStorageRequested) return false;
+    persistentStorageRequested = true;
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
 }
 
 export function supportsLocalFolderAccess(): boolean {
-  return typeof window !== 'undefined' && 'showDirectoryPicker' in window;
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as { showDirectoryPicker?: unknown; isSecureContext?: boolean };
+  return typeof win.showDirectoryPicker === 'function' && win.isSecureContext !== false;
 }
 
 export function supportsSaveFilePicker(): boolean {
@@ -257,20 +363,162 @@ export function sortEntries(entries: WorkspaceEntry[]): WorkspaceEntry[] {
 // --- Saved Handle & Last Opened File Persistence ---
 
 export const MAX_SAVED_ROOT_FOLDERS = 5;
-const SAVED_ROOTS_KEY = 'saved-root-folders';
+const SAVED_ROOTS_LEGACY_KEY = 'saved-root-folders';
+const SAVED_ROOTS_META_KEY = 'saved-root-folders-meta';
 const ACTIVE_ROOT_ID_KEY = 'active-root-folder-id';
+const ROOT_HANDLE_PREFIX = 'root-dir:';
+
+interface SavedRootFolderMeta {
+  id: string;
+  name: string;
+  lastUsedAt: number;
+}
 
 export interface SavedRootFolder {
   id: string;
   name: string;
-  handle: FileSystemDirectoryHandle;
+  handle: FileSystemDirectoryHandle | null;
   lastUsedAt: number;
+}
+
+function rootDirKey(id: string): string {
+  return `${ROOT_HANDLE_PREFIX}${id}`;
+}
+
+function isValidDirHandle(val: unknown): val is FileSystemDirectoryHandle {
+  if (!val || typeof val !== 'object') return false;
+  const h = val as Partial<FileSystemDirectoryHandle>;
+  return (
+    h.kind === 'directory' &&
+    typeof h.getDirectoryHandle === 'function' &&
+    typeof h.values === 'function'
+  );
+}
+
+function toMetaList(folders: SavedRootFolder[]): SavedRootFolderMeta[] {
+  return folders.slice(0, MAX_SAVED_ROOT_FOLDERS).map((f) => ({
+    id: f.id,
+    name: f.name,
+    lastUsedAt: f.lastUsedAt,
+  }));
+}
+
+let rootStorageQueue: Promise<unknown> = Promise.resolve();
+
+function runRootStorageSerialized<T>(fn: () => Promise<T>): Promise<T> {
+  const next = rootStorageQueue.then(fn, fn);
+  rootStorageQueue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+async function readSavedRootFolderHandle(id: string): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    const h = await idbGet<FileSystemDirectoryHandle>(STORE_HANDLES, rootDirKey(id));
+    return isValidDirHandle(h) ? h : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readSavedRootFoldersUnsafe(): Promise<SavedRootFolder[]> {
+  // 1. Primary path: metadata list in STORE_META + one IndexedDB key per handle
+  //    so one corrupted/evicted handle never wipes or hides the others.
+  const metaList = await idbGet<SavedRootFolderMeta[]>(STORE_META, SAVED_ROOTS_META_KEY);
+  if (Array.isArray(metaList)) {
+    const sliced = metaList
+      .filter(
+        (m): m is SavedRootFolderMeta =>
+          Boolean(m && typeof m.id === 'string' && typeof m.name === 'string'),
+      )
+      .slice(0, MAX_SAVED_ROOT_FOLDERS);
+    const hydrated = await Promise.all(
+      sliced.map(async (m): Promise<SavedRootFolder> => {
+        const handle = await readSavedRootFolderHandle(m.id);
+        return {
+          id: m.id,
+          name: handle?.name || m.name || 'Local Folder',
+          handle,
+          lastUsedAt: typeof m.lastUsedAt === 'number' ? m.lastUsedAt : 0,
+        };
+      }),
+    );
+    return hydrated;
+  }
+
+  // 2. Seamless migration from legacy single-array format ('saved-root-folders')
+  try {
+    const legacyList = await idbGet<Array<Partial<SavedRootFolder>>>(
+      STORE_HANDLES,
+      SAVED_ROOTS_LEGACY_KEY,
+    );
+    if (Array.isArray(legacyList) && legacyList.length > 0) {
+      const migrated: SavedRootFolder[] = [];
+      for (const raw of legacyList.slice(0, MAX_SAVED_ROOT_FOLDERS)) {
+        if (!raw || typeof raw.id !== 'string') continue;
+        const validHandle = isValidDirHandle(raw.handle) ? raw.handle : null;
+        const entry: SavedRootFolder = {
+          id: raw.id,
+          name: validHandle?.name || (typeof raw.name === 'string' && raw.name) || 'Local Folder',
+          handle: validHandle,
+          lastUsedAt: typeof raw.lastUsedAt === 'number' ? raw.lastUsedAt : Date.now(),
+        };
+        if (validHandle) {
+          try {
+            await idbPut(STORE_HANDLES, validHandle, rootDirKey(entry.id));
+          } catch {
+            // Keep metadata even if an individual legacy handle cannot be re-cloned
+            entry.handle = null;
+          }
+        }
+        migrated.push(entry);
+      }
+      await idbPut(STORE_META, toMetaList(migrated), SAVED_ROOTS_META_KEY);
+      try {
+        await idbDelete(STORE_HANDLES, SAVED_ROOTS_LEGACY_KEY);
+      } catch {
+        // Non-critical cleanup
+      }
+      return migrated;
+    }
+  } catch {
+    // If legacy array itself cannot be read/cloned, fall through to single-handle migration
+  }
+
+  // 3. Seamless migration from legacy single handle ('local-root-dir')
+  const legacy = await getSavedRootHandle();
+  if (legacy) {
+    const migrated: SavedRootFolder[] = [
+      {
+        id: `root-legacy-${Date.now().toString(36)}`,
+        name: legacy.name || 'Local Folder',
+        handle: legacy,
+        lastUsedAt: Date.now(),
+      },
+    ];
+    await idbPut(STORE_HANDLES, legacy, rootDirKey(migrated[0].id));
+    await idbPut(STORE_META, toMetaList(migrated), SAVED_ROOTS_META_KEY);
+    await idbPut(STORE_META, migrated[0].id, ACTIVE_ROOT_ID_KEY);
+    return migrated;
+  }
+
+  return [];
+}
+
+async function mirrorActiveRootHandle(handle: FileSystemDirectoryHandle): Promise<void> {
+  try {
+    await saveRootHandle(handle);
+  } catch {
+    // Legacy single-handle mirror is best-effort; per-entry handle is primary
+  }
 }
 
 export async function getSavedRootHandle(): Promise<FileSystemDirectoryHandle | null> {
   try {
     const handle = await idbGet<FileSystemDirectoryHandle>(STORE_HANDLES, ROOT_HANDLE_KEY);
-    return handle || null;
+    return isValidDirHandle(handle) ? handle : null;
   } catch {
     return null;
   }
@@ -281,7 +529,11 @@ export async function saveRootHandle(handle: FileSystemDirectoryHandle): Promise
 }
 
 export async function clearSavedRootHandle(): Promise<void> {
-  await idbDelete(STORE_HANDLES, ROOT_HANDLE_KEY);
+  try {
+    await idbDelete(STORE_HANDLES, ROOT_HANDLE_KEY);
+  } catch {
+    // Non-critical
+  }
   try {
     await idbDelete(STORE_META, ACTIVE_ROOT_ID_KEY);
   } catch {
@@ -300,35 +552,17 @@ export async function getActiveRootFolderId(): Promise<string | null> {
 
 export async function getSavedRootFolders(): Promise<SavedRootFolder[]> {
   try {
-    const stored = await idbGet<SavedRootFolder[]>(STORE_HANDLES, SAVED_ROOTS_KEY);
-    if (Array.isArray(stored) && stored.length > 0) {
-      return stored.slice(0, MAX_SAVED_ROOT_FOLDERS);
-    }
-    // Migrate legacy single saved handle into the multi-root list seamlessly
-    const legacy = await getSavedRootHandle();
-    if (legacy) {
-      const migrated: SavedRootFolder[] = [
-        {
-          id: `root-legacy-${Date.now().toString(36)}`,
-          name: legacy.name || 'Local Folder',
-          handle: legacy,
-          lastUsedAt: Date.now(),
-        },
-      ];
-      await idbPut(STORE_HANDLES, migrated, SAVED_ROOTS_KEY);
-      await idbPut(STORE_META, migrated[0].id, ACTIVE_ROOT_ID_KEY);
-      return migrated;
-    }
-    return [];
+    return await runRootStorageSerialized(() => readSavedRootFoldersUnsafe());
   } catch {
     return [];
   }
 }
 
 async function isSameDirHandle(
-  a: FileSystemDirectoryHandle,
-  b: FileSystemDirectoryHandle,
+  a: FileSystemDirectoryHandle | null,
+  b: FileSystemDirectoryHandle | null,
 ): Promise<boolean> {
+  if (!a || !b) return false;
   try {
     if (typeof a.isSameEntry === 'function') {
       return await a.isSameEntry(b);
@@ -345,62 +579,117 @@ export async function upsertSavedRootFolder(
   | { status: 'saved'; folders: SavedRootFolder[]; active: SavedRootFolder; isExisting: boolean }
   | { status: 'limit-reached'; folders: SavedRootFolder[] }
 > {
-  const existing = await getSavedRootFolders();
-  const now = Date.now();
-  for (let i = 0; i < existing.length; i++) {
-    if (await isSameDirHandle(existing[i].handle, handle)) {
-      const updatedEntry: SavedRootFolder = {
-        ...existing[i],
-        name: handle.name || existing[i].name,
-        handle,
-        lastUsedAt: now,
-      };
-      const next = existing.map((f, idx) => (idx === i ? updatedEntry : f));
-      await idbPut(STORE_HANDLES, next, SAVED_ROOTS_KEY);
-      await saveRootHandle(handle);
-      await idbPut(STORE_META, updatedEntry.id, ACTIVE_ROOT_ID_KEY);
-      return { status: 'saved', folders: next, active: updatedEntry, isExisting: true };
+  return runRootStorageSerialized(async () => {
+    // Do NOT silently swallow read errors here — throwing avoids wiping existing folders
+    const existing = await readSavedRootFoldersUnsafe();
+    const now = Date.now();
+    for (let i = 0; i < existing.length; i++) {
+      if (await isSameDirHandle(existing[i].handle, handle)) {
+        const updatedEntry: SavedRootFolder = {
+          ...existing[i],
+          name: handle.name || existing[i].name,
+          handle,
+          lastUsedAt: now,
+        };
+        const next = existing.map((f, idx) => (idx === i ? updatedEntry : f));
+        await idbPut(STORE_HANDLES, handle, rootDirKey(updatedEntry.id));
+        await idbPut(STORE_META, toMetaList(next), SAVED_ROOTS_META_KEY);
+        await idbPut(STORE_META, updatedEntry.id, ACTIVE_ROOT_ID_KEY);
+        await mirrorActiveRootHandle(handle);
+        return { status: 'saved', folders: next, active: updatedEntry, isExisting: true };
+      }
     }
-  }
 
-  if (existing.length >= MAX_SAVED_ROOT_FOLDERS) {
-    return { status: 'limit-reached', folders: existing };
-  }
+    if (existing.length >= MAX_SAVED_ROOT_FOLDERS) {
+      return { status: 'limit-reached', folders: existing };
+    }
 
-  const created: SavedRootFolder = {
-    id: `root-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    name: handle.name || 'Local Folder',
-    handle,
-    lastUsedAt: now,
-  };
-  const next = [...existing, created];
-  await idbPut(STORE_HANDLES, next, SAVED_ROOTS_KEY);
-  await saveRootHandle(handle);
-  await idbPut(STORE_META, created.id, ACTIVE_ROOT_ID_KEY);
-  return { status: 'saved', folders: next, active: created, isExisting: false };
+    const created: SavedRootFolder = {
+      id: `root-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: handle.name || 'Local Folder',
+      handle,
+      lastUsedAt: now,
+    };
+    const next = [...existing, created];
+    await idbPut(STORE_HANDLES, handle, rootDirKey(created.id));
+    await idbPut(STORE_META, toMetaList(next), SAVED_ROOTS_META_KEY);
+    await idbPut(STORE_META, created.id, ACTIVE_ROOT_ID_KEY);
+    await mirrorActiveRootHandle(handle);
+    return { status: 'saved', folders: next, active: created, isExisting: false };
+  });
+}
+
+export async function rebindSavedRootFolder(
+  id: string,
+  handle: FileSystemDirectoryHandle,
+): Promise<{ folders: SavedRootFolder[]; active: SavedRootFolder }> {
+  return runRootStorageSerialized(async () => {
+    const existing = await readSavedRootFoldersUnsafe();
+    const now = Date.now();
+    const found = existing.find((f) => f.id === id);
+    let active: SavedRootFolder;
+    let next: SavedRootFolder[];
+    if (found) {
+      active = { ...found, name: handle.name || found.name, handle, lastUsedAt: now };
+      next = existing.map((f) => (f.id === id ? active : f));
+    } else {
+      active = { id, name: handle.name || 'Local Folder', handle, lastUsedAt: now };
+      next = [...existing, active].slice(0, MAX_SAVED_ROOT_FOLDERS);
+    }
+    await idbPut(STORE_HANDLES, handle, rootDirKey(active.id));
+    await idbPut(STORE_META, toMetaList(next), SAVED_ROOTS_META_KEY);
+    await idbPut(STORE_META, active.id, ACTIVE_ROOT_ID_KEY);
+    await mirrorActiveRootHandle(handle);
+    return { folders: next, active };
+  });
 }
 
 export async function setActiveRootFolder(folder: SavedRootFolder): Promise<SavedRootFolder[]> {
-  const existing = await getSavedRootFolders();
-  const now = Date.now();
-  const next = existing.map((f) =>
-    f.id === folder.id ? { ...f, name: folder.handle.name || f.name, handle: folder.handle, lastUsedAt: now } : f,
-  );
-  await idbPut(STORE_HANDLES, next, SAVED_ROOTS_KEY);
-  await saveRootHandle(folder.handle);
-  await idbPut(STORE_META, folder.id, ACTIVE_ROOT_ID_KEY);
-  return next;
+  return runRootStorageSerialized(async () => {
+    const existing = await readSavedRootFoldersUnsafe();
+    const now = Date.now();
+    const next = existing.map((f) =>
+      f.id === folder.id
+        ? {
+            ...f,
+            name: folder.handle?.name || f.name,
+            handle: folder.handle ?? f.handle,
+            lastUsedAt: now,
+          }
+        : f,
+    );
+    if (folder.handle) {
+      await idbPut(STORE_HANDLES, folder.handle, rootDirKey(folder.id));
+      await mirrorActiveRootHandle(folder.handle);
+    }
+    await idbPut(STORE_META, toMetaList(next), SAVED_ROOTS_META_KEY);
+    await idbPut(STORE_META, folder.id, ACTIVE_ROOT_ID_KEY);
+    return next;
+  });
 }
 
 export async function removeSavedRootFolder(id: string): Promise<SavedRootFolder[]> {
-  const existing = await getSavedRootFolders();
-  const next = existing.filter((f) => f.id !== id);
-  await idbPut(STORE_HANDLES, next, SAVED_ROOTS_KEY);
-  const activeId = await getActiveRootFolderId();
-  if (activeId === id) {
-    await clearSavedRootHandle();
-  }
-  return next;
+  return runRootStorageSerialized(async () => {
+    const existing = await readSavedRootFoldersUnsafe();
+    const next = existing.filter((f) => f.id !== id);
+    // Write explicit metadata array (even if []) so legacy migration never resurrects deleted roots
+    await idbPut(STORE_META, toMetaList(next), SAVED_ROOTS_META_KEY);
+    try {
+      await idbDelete(STORE_HANDLES, rootDirKey(id));
+    } catch {
+      // Non-critical cleanup
+    }
+    try {
+      await idbDelete(STORE_HANDLES, SAVED_ROOTS_LEGACY_KEY);
+    } catch {
+      // Non-critical cleanup
+    }
+    const activeId = await getActiveRootFolderId();
+    if (activeId === id) {
+      await clearSavedRootHandle();
+    }
+    return next;
+  });
 }
 
 export async function queryDirPermission(handle: FileSystemDirectoryHandle): Promise<PermissionState> {
