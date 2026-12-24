@@ -3249,6 +3249,17 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                     ) {
                       return slot;
                     }
+                    if (
+                      slot.kind === 'text-box' &&
+                      typeof slot.id === 'string' &&
+                      slot.textBox &&
+                      typeof slot.textBox === 'object' &&
+                      typeof slot.textBox.text === 'string' &&
+                      slot.textBox.format &&
+                      typeof slot.textBox.format === 'object'
+                    ) {
+                      return slot;
+                    }
                     return null;
                   }),
                 },

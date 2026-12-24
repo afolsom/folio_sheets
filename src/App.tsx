@@ -6144,7 +6144,7 @@ export default function App() {
             });
           }
         }
-      } else {
+      } else if (ref.kind === 'pivot') {
         const owner = doc.workbook.sheets.find((s) =>
           s.pivots?.some((p) => p.id === ref.pivotId),
         );

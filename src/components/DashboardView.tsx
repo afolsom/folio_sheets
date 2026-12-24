@@ -13,6 +13,7 @@ import {
   Rows2,
   SlidersHorizontal,
   TableProperties,
+  Type,
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -27,6 +28,7 @@ import {
 import type {
   DashboardConfig,
   DashboardLayoutMode,
+  DashboardTextBox,
   DashboardWidgetRef,
   EvalValue,
   PivotSource,
@@ -37,6 +39,10 @@ import type {
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
 import { DashboardChartModal } from './DashboardChartModal';
+import {
+  DashboardTextBoxCard,
+  createDefaultDashboardTextBox,
+} from './DashboardTextBoxCard';
 import { PivotEditorDrawer } from './PivotEditorDrawer';
 import { PivotTableModal } from './PivotTableModal';
 
@@ -73,6 +79,8 @@ function widgetRefKey(ref: DashboardWidgetRef): string {
       return `inline-chart:${ref.id}`;
     case 'inline-pivot':
       return `inline-pivot:${ref.id}`;
+    case 'text-box':
+      return `text-box:${ref.id}`;
   }
 }
 
@@ -349,6 +357,13 @@ type ResolvedWidget =
       sheet: SheetData;
       pivot: SheetPivotTable;
     }
+  | {
+      ok: true;
+      kind: 'text-box';
+      isInline: true;
+      inlineId: string;
+      textBox: DashboardTextBox;
+    }
   | { ok: false; label: string };
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -386,12 +401,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Currently open right-side PivotEditorDrawer (tracked by inline widget ID so dragging/swapping slots stays attached!)
   const [editingInlinePivotId, setEditingInlinePivotId] = useState<string | null>(null);
+  const [editingTextBoxId, setEditingTextBoxId] = useState<string | null>(null);
 
   // Reset dashboard-local UI state when switching to a different dashboard tab
   useEffect(() => {
     setChartModal(null);
     setPivotModal(null);
     setEditingInlinePivotId(null);
+    setEditingTextBoxId(null);
     setPickerSlotIndex(null);
     setDragOverSlot(null);
     setDraggingFromSlot(null);
@@ -529,6 +546,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const target = paddedSlots[slotIdx];
     if (target && target.kind === 'inline-pivot' && target.id === editingInlinePivotId) {
       setEditingInlinePivotId(null);
+    }
+    if (target && target.kind === 'text-box' && target.id === editingTextBoxId) {
+      setEditingTextBoxId(null);
     }
     onUpdateDashboard((prev) => {
       const next = normalizeSlots(prev.slots, 4);
@@ -680,7 +700,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }));
   };
 
+  const openCreateTextBox = (slotIdx: number | null) => {
+    setPickerSlotIndex(null);
+    const id = createInlineWidgetId('dtext');
+    const targetIdx = pickTargetSlotIndex(slotIdx);
+    assignWidgetToSlot(targetIdx, {
+      kind: 'text-box',
+      id,
+      textBox: createDefaultDashboardTextBox(),
+    });
+    setEditingTextBoxId(id);
+  };
+
+  const handleUpdateTextBox = (id: string, nextTextBox: DashboardTextBox) => {
+    onUpdateDashboard((prev) => ({
+      ...prev,
+      slots: normalizeSlots(prev.slots, 4).map((s) =>
+        s && s.kind === 'text-box' && s.id === id ? { ...s, textBox: nextTextBox } : s,
+      ),
+    }));
+  };
+
   const resolveWidget = (ref: DashboardWidgetRef): ResolvedWidget => {
+    if (ref.kind === 'text-box') {
+      return {
+        ok: true,
+        kind: 'text-box',
+        isInline: true,
+        inlineId: ref.id,
+        textBox: ref.textBox,
+      };
+    }
+
     if (ref.kind === 'inline-chart') {
       const sourceSheet =
         workbook.sheets.find((s) => s.id === ref.sourceSheetId) ??
@@ -793,7 +844,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           (ref.kind === 'chart' ||
             ref.kind === 'pivot' ||
             ref.kind === 'inline-chart' ||
-            ref.kind === 'inline-pivot')
+            ref.kind === 'inline-pivot' ||
+            ref.kind === 'text-box')
         ) {
           assignWidgetToSlot(slotIdx, ref);
         }
@@ -863,6 +915,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Plus className="h-3.5 w-3.5" />
               <TableProperties className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Pivot</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateTextBox(null)}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
+              title="Add a formatted text box to this dashboard"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <Type className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Text box</span>
             </button>
           </div>
 
@@ -941,6 +1003,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               >
                 <Plus className="h-3 w-3" />
                 Pivot
+              </button>
+              <button
+                type="button"
+                onClick={() => openCreateTextBox(null)}
+                className="col-span-2 inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+              >
+                <Plus className="h-3 w-3" />
+                <Type className="h-3 w-3" />
+                Text box
               </button>
             </div>
 
@@ -1075,7 +1146,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <p
                     className={`text-xs font-semibold ${isOver ? 'text-[#065F46]' : 'text-slate-600'}`}
                   >
-                    {isOver ? 'Drop to snap into slot' : 'Add a chart or pivot table'}
+                    {isOver ? 'Drop to snap into slot' : 'Add a chart, pivot table, or text box'}
                   </p>
                   <p className="text-[11px] text-slate-400 mt-0.5">
                     Slot {idx + 1} · create here or drag from library
@@ -1099,6 +1170,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     >
                       <TableProperties className="h-3 w-3" />
                       New pivot
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openCreateTextBox(idx)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                    >
+                      <Type className="h-3 w-3" />
+                      Text box
                     </button>
 
                     {library.length > 0 && (
@@ -1154,12 +1233,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               resolved.kind === 'pivot' &&
               resolved.isInline &&
               resolved.inlineId === editingInlinePivotId;
+            const isEditingThisTextBox =
+              resolved.ok &&
+              resolved.kind === 'text-box' &&
+              resolved.inlineId === editingTextBoxId;
 
             return (
               <div
                 key={idx}
-                draggable
-                onDragStart={(e) => handleSlotDragStart(e, idx)}
+                draggable={!isEditingThisTextBox}
+                onDragStart={(e) => {
+                  if (isEditingThisTextBox) {
+                    e.preventDefault();
+                    return;
+                  }
+                  handleSlotDragStart(e, idx);
+                }}
                 onDragEnd={() => {
                   setDraggingFromSlot(null);
                   setDragOverSlot(null);
@@ -1172,17 +1261,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className={`flex min-h-[220px] flex-col rounded-xl border bg-white shadow-sm overflow-hidden transition-all ${
                   isOver
                     ? 'border-[#0D6E52] ring-4 ring-[#0D6E52]/20'
-                    : isEditingThisPivot
+                    : isEditingThisPivot || isEditingThisTextBox
                       ? 'border-[#0D6E52] ring-2 ring-[#0D6E52]/25'
                       : 'border-slate-200'
                 } ${isDragging ? 'opacity-50' : ''}`}
               >
                 {/* Widget Card Header (drag handle to swap slots) */}
-                <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 shrink-0 cursor-grab active:cursor-grabbing">
+                <div
+                  className={`flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 shrink-0 ${
+                    isEditingThisTextBox ? '' : 'cursor-grab active:cursor-grabbing'
+                  }`}
+                >
                   <div className="flex items-center gap-1.5 min-w-0">
                     <GripVertical className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                     {slotRef.kind === 'chart' || slotRef.kind === 'inline-chart' ? (
                       <BarChart3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                    ) : slotRef.kind === 'text-box' ? (
+                      <Type className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     ) : (
                       <TableProperties className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     )}
@@ -1190,10 +1285,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       {resolved.ok
                         ? resolved.kind === 'chart'
                           ? resolved.chart.title.trim() || 'Untitled chart'
-                          : resolved.pivot.name
+                          : resolved.kind === 'text-box'
+                            ? resolved.textBox.title.trim() || 'Text box'
+                            : resolved.pivot.name
                         : 'Missing object'}
                     </span>
-                    {resolved.ok && (
+                    {resolved.ok && resolved.kind !== 'text-box' && (
                       <span
                         className={`hidden sm:inline-block rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
                           resolved.isInline
@@ -1247,7 +1344,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <SlidersHorizontal className="h-3.5 w-3.5" />
                         </button>
                       )}
-                    {resolved.ok && (
+                    {resolved.ok &&
+                      resolved.kind === 'text-box' &&
+                      slotRef.kind === 'text-box' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingTextBoxId((cur) =>
+                              cur === slotRef.id ? null : slotRef.id,
+                            )
+                          }
+                          className={`rounded p-1 cursor-pointer ${
+                            isEditingThisTextBox
+                              ? 'bg-[#ECFDF5] text-[#065F46]'
+                              : 'text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46]'
+                          }`}
+                          title={isEditingThisTextBox ? 'Finish editing text' : 'Edit text box'}
+                          aria-label={isEditingThisTextBox ? 'Finish editing text' : 'Edit text box'}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    {resolved.ok && resolved.kind !== 'text-box' && (
                       <button
                         type="button"
                         onClick={() => onJumpToWidget(slotRef)}
@@ -1271,7 +1389,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
 
                 {/* Live Widget Card Body */}
-                <div className="flex-1 min-h-0 overflow-hidden p-2">
+                <div
+                  className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
+                    resolved.ok && resolved.kind === 'text-box' ? '' : 'p-2'
+                  }`}
+                >
                   {!resolved.ok ? (
                     <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-slate-500">
                       <AlertTriangle className="h-6 w-6 text-amber-400 mb-1.5" />
@@ -1284,6 +1406,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         Clear slot
                       </button>
                     </div>
+                  ) : resolved.kind === 'text-box' ? (
+                    <DashboardTextBoxCard
+                      textBox={resolved.textBox}
+                      isEditing={isEditingThisTextBox}
+                      onStartEdit={() => setEditingTextBoxId(resolved.inlineId)}
+                      onStopEdit={() =>
+                        setEditingTextBoxId((cur) => (cur === resolved.inlineId ? null : cur))
+                      }
+                      onChange={(next) => handleUpdateTextBox(resolved.inlineId, next)}
+                    />
                   ) : resolved.kind === 'chart' ? (
                     <DashboardChartCardBody
                       chart={resolved.chart}

@@ -185,6 +185,44 @@ export interface SheetPivotTable {
 
 export type DashboardLayoutMode = '2-vertical' | '2-horizontal' | '2x2';
 
+export type DashboardTextSize = 'sm' | 'base' | 'lg' | 'xl' | '2xl';
+export type DashboardTextAlign = 'left' | 'center' | 'right';
+export type DashboardTextVAlign = 'top' | 'middle' | 'bottom';
+
+export interface DashboardTextFormat {
+  fontSize?: DashboardTextSize;
+  align?: DashboardTextAlign;
+  valign?: DashboardTextVAlign;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  textColor?: string;
+  bgColor?: string;
+}
+
+export interface DashboardTextRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  color?: string;
+}
+
+export interface DashboardTextBlock {
+  type: 'p' | 'h1' | 'h2' | 'ul' | 'ol';
+  runs: DashboardTextRun[];
+  items?: DashboardTextRun[][];
+}
+
+export interface DashboardTextBox {
+  title: string;
+  text: string;
+  blocks?: DashboardTextBlock[];
+  format: DashboardTextFormat;
+}
+
 export type DashboardWidgetRef =
   | {
       kind: 'chart';
@@ -207,6 +245,11 @@ export type DashboardWidgetRef =
       kind: 'inline-pivot';
       id: string;
       pivot: SheetPivotTable;
+    }
+  | {
+      kind: 'text-box';
+      id: string;
+      textBox: DashboardTextBox;
     };
 
 export interface DashboardConfig {
