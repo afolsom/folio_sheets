@@ -3,6 +3,11 @@ import type { Database, SqlJsStatic } from 'sql.js';
 export const SQLITE_COLUMN_TYPES = ['INTEGER', 'TEXT', 'REAL', 'NUMERIC', 'BLOB'] as const;
 export type SqliteColumnType = (typeof SQLITE_COLUMN_TYPES)[number];
 
+export interface SqliteForeignKeyRef {
+  table: string;
+  column: string;
+}
+
 export interface SqliteColumnInfo {
   name: string;
   type: string;
@@ -10,6 +15,7 @@ export interface SqliteColumnInfo {
   pk: boolean;
   defaultValue: string | null;
   autoIncrement: boolean;
+  references?: SqliteForeignKeyRef;
 }
 
 export interface NewColumnDef {
@@ -19,6 +25,7 @@ export interface NewColumnDef {
   autoIncrement: boolean;
   notNull: boolean;
   defaultValue: string;
+  references?: SqliteForeignKeyRef;
 }
 
 export interface SqliteTableInfo {
@@ -137,6 +144,11 @@ export function buildCreateTableSql(tableName: string, columns: NewColumnDef[]):
     const defSql = formatDefaultSql(col.defaultValue);
     if (defSql !== null) {
       parts.push(`DEFAULT ${defSql}`);
+    }
+    if (col.references && col.references.table.trim() && col.references.column.trim()) {
+      parts.push(
+        `REFERENCES ${escapeIdent(col.references.table.trim())}(${escapeIdent(col.references.column.trim())})`,
+      );
     }
     return `  ${parts.join(' ')}`;
   });
@@ -261,11 +273,35 @@ export class SqliteSession {
         // Leave columns empty if pragma fails on a virtual table
       }
 
+      const fkByCol = new Map<string, SqliteForeignKeyRef>();
+      if (type === 'table') {
+        try {
+          const fkRes = this.db.exec(`PRAGMA foreign_key_list(${escapeIdent(name)});`);
+          if (fkRes.length > 0) {
+            for (const fkRow of fkRes[0].values) {
+              const fromCol = String(fkRow[3] ?? '');
+              const refTable = String(fkRow[2] ?? '');
+              const refCol = fkRow[4] === null || fkRow[4] === undefined ? '' : String(fkRow[4]);
+              if (fromCol && refTable) {
+                fkByCol.set(fromCol.toLowerCase(), {
+                  table: refTable,
+                  column: refCol || fromCol,
+                });
+              }
+            }
+          }
+        } catch {
+          // Ignore FK pragma errors on virtual tables
+        }
+      }
+
       const columns: SqliteColumnInfo[] = rawColumns.map((col) => {
         const isIntPk = pkCount === 1 && col.pk && col.type.trim().toUpperCase() === 'INTEGER';
+        const ref = fkByCol.get(col.name.toLowerCase());
         return {
           ...col,
           autoIncrement: isIntPk || (hasAutoIncKeyword && col.pk && col.type.trim().toUpperCase().includes('INT')),
+          ...(ref ? { references: ref } : {}),
         };
       });
 
@@ -334,7 +370,13 @@ export class SqliteSession {
 
   addColumn(
     tableName: string,
-    col: { name: string; type: SqliteColumnType; notNull?: boolean; defaultValue?: string },
+    col: {
+      name: string;
+      type: SqliteColumnType;
+      notNull?: boolean;
+      defaultValue?: string;
+      references?: SqliteForeignKeyRef;
+    },
   ): void {
     const cleanCol = col.name.trim();
     if (!cleanCol) {
@@ -359,8 +401,81 @@ export class SqliteSession {
     }
     if (col.notNull) parts.push('NOT NULL');
     if (defSql !== null) parts.push(`DEFAULT ${defSql}`);
+    if (col.references && col.references.table.trim() && col.references.column.trim()) {
+      parts.push(
+        `REFERENCES ${escapeIdent(col.references.table.trim())}(${escapeIdent(col.references.column.trim())})`,
+      );
+    }
 
     this.db.run(`ALTER TABLE ${escapeIdent(tableName)} ADD COLUMN ${parts.join(' ')};`);
+  }
+
+  /**
+   * Collect sorted unique non-null values for a relational field across the entire DB file
+   * (starting with its referenced parent table/column, plus any other tables sharing that column name).
+   */
+  getDistinctValuesAcrossDb(
+    columnName: string,
+    refHint?: SqliteForeignKeyRef,
+    limit = 300,
+  ): { values: string[]; sources: string[] } {
+    const allTables = this.listTables().filter((t) => t.type === 'table');
+    const seen = new Set<string>();
+    const values: string[] = [];
+    const sources: string[] = [];
+    const queriedTables = new Set<string>();
+
+    const collectFrom = (tblName: string, colName: string) => {
+      const key = `${tblName.toLowerCase()}.${colName.toLowerCase()}`;
+      if (queriedTables.has(key) || values.length >= limit) return;
+      queriedTables.add(key);
+      try {
+        const res = this.db.exec(
+          `SELECT DISTINCT ${escapeIdent(colName)} FROM ${escapeIdent(tblName)} WHERE ${escapeIdent(colName)} IS NOT NULL LIMIT ${limit};`,
+        );
+        if (res.length > 0 && res[0].values.length > 0) {
+          let addedAny = false;
+          for (const row of res[0].values) {
+            const raw = row[0];
+            if (raw === null || raw === undefined) continue;
+            if (raw instanceof Uint8Array) continue;
+            const str = String(raw);
+            if (!seen.has(str)) {
+              seen.add(str);
+              values.push(str);
+              addedAny = true;
+              if (values.length >= limit) break;
+            }
+          }
+          if (addedAny) sources.push(`${tblName}.${colName}`);
+        }
+      } catch {
+        // Skip unreadable tables safely
+      }
+    };
+
+    if (refHint && refHint.table && refHint.column) {
+      const matchedParent = allTables.find(
+        (t) => t.name.toLowerCase() === refHint.table.toLowerCase(),
+      );
+      const matchedParentCol = matchedParent?.columns.find(
+        (c) => c.name.toLowerCase() === refHint.column.toLowerCase(),
+      );
+      if (matchedParent && matchedParentCol) {
+        collectFrom(matchedParent.name, matchedParentCol.name);
+      }
+    }
+
+    const colLower = columnName.toLowerCase();
+    for (const tbl of allTables) {
+      const matchedCol = tbl.columns.find((c) => c.name.toLowerCase() === colLower);
+      if (matchedCol) {
+        collectFrom(tbl.name, matchedCol.name);
+      }
+    }
+
+    values.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+    return { values, sources };
   }
 
   dropColumn(tableName: string, columnName: string): { warnings: string[] } {
@@ -527,6 +642,26 @@ export class SqliteSession {
       extrasStmt.free();
     }
 
+    const originalFkMap = new Map<string, SqliteForeignKeyRef>();
+    try {
+      const fkRes = this.db.exec(`PRAGMA foreign_key_list(${escapeIdent(tableName)});`);
+      if (fkRes.length > 0) {
+        for (const fkRow of fkRes[0].values) {
+          const fromCol = String(fkRow[3] ?? '');
+          const refTable = String(fkRow[2] ?? '');
+          const refCol = fkRow[4] === null || fkRow[4] === undefined ? '' : String(fkRow[4]);
+          if (fromCol && refTable) {
+            originalFkMap.set(fromCol.toLowerCase(), {
+              table: refTable,
+              column: refCol || fromCol,
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore FK lookup errors
+    }
+
     const pkCols = nextCols
       .filter((c) => c.pkOrder > 0)
       .sort((a, b) => a.pkOrder - b.pkOrder);
@@ -543,6 +678,12 @@ export class SqliteSession {
       if (c.notnull) parts.push('NOT NULL');
       if (c.defaultValue !== null && c.defaultValue.trim() !== '') {
         parts.push(`DEFAULT ${c.defaultValue}`);
+      }
+      const fkRef = originalFkMap.get(c.sourceName.toLowerCase());
+      if (fkRef) {
+        parts.push(
+          `REFERENCES ${escapeIdent(fkRef.table)}(${escapeIdent(fkRef.column)})`,
+        );
       }
       return `  ${parts.join(' ')}`;
     });

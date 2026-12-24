@@ -1,9 +1,10 @@
-import { AlertTriangle, Check, Plus, Save, Table2, Trash2 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import { AlertTriangle, Check, Link2, Plus, Save, Table2, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   SQLITE_COLUMN_TYPES,
   type SqliteColumnInfo,
   type SqliteColumnType,
+  type SqliteForeignKeyRef,
   type SqliteSession,
   type SqliteTableInfo,
 } from '../spreadsheet/sqliteClient';
@@ -45,6 +46,18 @@ function isColumnDirty(col: SqliteColumnInfo, draft: ColumnDraft | undefined): b
   );
 }
 
+function mapRawToColumnType(rawType: string): SqliteColumnType {
+  const upper = rawType.trim().toUpperCase();
+  if (SQLITE_COLUMN_TYPES.includes(upper as SqliteColumnType)) {
+    return upper as SqliteColumnType;
+  }
+  if (upper.includes('INT')) return 'INTEGER';
+  if (upper.includes('REAL') || upper.includes('FLOA') || upper.includes('DOUB')) return 'REAL';
+  if (upper.includes('NUM') || upper.includes('DEC') || upper.includes('BOOL')) return 'NUMERIC';
+  if (upper.includes('BLOB')) return 'BLOB';
+  return 'TEXT';
+}
+
 export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
   session,
   editableTables,
@@ -68,6 +81,16 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
   const [newColType, setNewColType] = useState<SqliteColumnType>('TEXT');
   const [newColNotNull, setNewColNotNull] = useState(false);
   const [newColDefault, setNewColDefault] = useState('');
+  const [newColRelational, setNewColRelational] = useState(false);
+  const [newColRef, setNewColRef] = useState<SqliteForeignKeyRef | undefined>(undefined);
+
+  const relationalTableOptions = useMemo(
+    () =>
+      editableTables
+        .filter((t) => t.name !== table?.name && t.columns.length > 0)
+        .map((t) => ({ tableName: t.name, columns: t.columns })),
+    [editableTables, table?.name],
+  );
 
   // Feedback banner
   const [error, setError] = useState<string | null>(null);
@@ -176,13 +199,20 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
         type: newColType,
         notNull: newColNotNull,
         defaultValue: newColDefault,
+        ...(newColRelational && newColRef ? { references: newColRef } : {}),
       });
       setNewColName('');
       setNewColType('TEXT');
       setNewColNotNull(false);
       setNewColDefault('');
+      setNewColRelational(false);
+      setNewColRef(undefined);
       void onSchemaChanged();
-      setSuccess(`Added field "${trimmed}" (${newColType}) to "${table.name}".`);
+      const relNote =
+        newColRelational && newColRef
+          ? ` → ${newColRef.table}.${newColRef.column}`
+          : '';
+      setSuccess(`Added field "${trimmed}" (${newColType}${relNote}) to "${table.name}".`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add field.');
     }
@@ -438,6 +468,15 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
                         PRIMARY KEY{col.autoIncrement ? ' · AUTOINCREMENT' : ''}
                       </span>
                     )}
+                    {col.references && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded bg-[#ECFDF5] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#065F46]"
+                        title={`Foreign key referencing ${col.references.table}.${col.references.column}`}
+                      >
+                        <Link2 className="h-2.5 w-2.5" />
+                        {col.references.table}.{col.references.column}
+                      </span>
+                    )}
                     {dirty && (
                       <button
                         type="button"
@@ -506,15 +545,83 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
               Add field
             </button>
           </div>
-          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={newColNotNull}
-              onChange={(e) => setNewColNotNull(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
-            />
-            Not null (provide a default value if the table already has rows)
-          </label>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={newColNotNull}
+                onChange={(e) => setNewColNotNull(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
+              />
+              Not null
+            </label>
+            <label
+              className={`inline-flex items-center gap-1.5 text-[11px] select-none ${
+                relationalTableOptions.length > 0
+                  ? 'text-slate-700 cursor-pointer'
+                  : 'text-slate-400 opacity-55 cursor-not-allowed'
+              }`}
+              title={
+                relationalTableOptions.length > 0
+                  ? 'Link this field to a field in another table'
+                  : 'Create another table first to link relational fields'
+              }
+            >
+              <input
+                type="checkbox"
+                checked={newColRelational}
+                disabled={relationalTableOptions.length === 0}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setNewColRelational(checked);
+                  if (!checked) {
+                    setNewColRef(undefined);
+                  } else if (relationalTableOptions.length > 0) {
+                    const firstTbl = relationalTableOptions[0];
+                    const firstCol = firstTbl.columns[0];
+                    if (firstCol) {
+                      setNewColRef({ table: firstTbl.tableName, column: firstCol.name });
+                      setNewColName(firstCol.name);
+                      setNewColType(mapRawToColumnType(firstCol.type));
+                    }
+                  }
+                }}
+                className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
+              />
+              <Link2 className="h-3 w-3 text-[#0D6E52]" />
+              Relational
+            </label>
+            {newColRelational && relationalTableOptions.length > 0 && (
+              <select
+                value={newColRef ? `${newColRef.table}::${newColRef.column}` : ''}
+                onChange={(e) => {
+                  const [refTbl, refCol] = e.target.value.split('::');
+                  const tbl = relationalTableOptions.find((t) => t.tableName === refTbl);
+                  const col = tbl?.columns.find((c) => c.name === refCol);
+                  if (tbl && col) {
+                    setNewColRef({ table: tbl.tableName, column: col.name });
+                    setNewColName(col.name);
+                    setNewColType(mapRawToColumnType(col.type));
+                  }
+                }}
+                aria-label="Pick related field across database"
+                className="h-7 rounded-md border border-[#0D6E52]/50 bg-[#ECFDF5] px-2 font-mono text-[11px] font-medium text-[#065F46] focus:border-[#0D6E52] focus:outline-none"
+              >
+                {relationalTableOptions.map((grp) => (
+                  <optgroup key={grp.tableName} label={grp.tableName}>
+                    {grp.columns.map((c) => (
+                      <option
+                        key={`${grp.tableName}::${c.name}`}
+                        value={`${grp.tableName}::${c.name}`}
+                      >
+                        {grp.tableName}.{c.name} ({c.type})
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            )}
+          </div>
         </form>
 
         {/* Danger Zone: Delete Table */}

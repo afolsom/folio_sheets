@@ -8,6 +8,7 @@ import {
   FileCode2,
   FilePlus,
   FileText,
+  Link2,
   Pencil,
   Play,
   Plus,
@@ -230,6 +231,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const [rowTableName, setRowTableName] = useState('');
   const [rowValues, setRowValues] = useState<Record<string, string>>({});
   const [rowNulls, setRowNulls] = useState<Record<string, boolean>>({});
+  const [rowManualEntry, setRowManualEntry] = useState<Record<string, boolean>>({});
   const [rowError, setRowError] = useState<string | null>(null);
   const [rowSuccess, setRowSuccess] = useState<{ tableName: string; count: number } | null>(null);
 
@@ -358,8 +360,30 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const resetRowInputs = () => {
     setRowValues({});
     setRowNulls({});
+    setRowManualEntry({});
     setRowError(null);
   };
+
+  // All relational candidate fields grouped by existing table (for New Table builder)
+  const dbRelationalTables = useMemo(
+    () =>
+      editableTables
+        .filter((t) => t.columns.length > 0)
+        .map((t) => ({ tableName: t.name, columns: t.columns })),
+    [editableTables],
+  );
+
+  // Distinct values across the DB file for each relational column in the Add Row target table
+  const relationalValuesByCol = useMemo(() => {
+    const map = new Map<string, { values: string[]; sources: string[] }>();
+    if (!session || !selectedRowTable || rightMode !== 'add-row') return map;
+    for (const col of selectedRowTable.columns) {
+      if (col.references) {
+        map.set(col.name, session.getDistinctValuesAcrossDb(col.name, col.references));
+      }
+    }
+    return map;
+  }, [session, selectedRowTable, rightMode, tables]);
 
   const handleOpenCreateDb = () => {
     setNewDbName('');
@@ -1200,9 +1224,20 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                                 key={col.name}
                                 className="flex items-center justify-between gap-2 text-[11px] text-slate-600 pr-2"
                               >
-                                <span className="truncate font-mono">
-                                  {col.name}
-                                  {col.pk ? ' *' : ''}
+                                <span className="truncate font-mono flex items-center gap-1 min-w-0">
+                                  <span className="truncate">
+                                    {col.name}
+                                    {col.pk ? ' *' : ''}
+                                  </span>
+                                  {col.references && (
+                                    <span
+                                      className="inline-flex items-center gap-0.5 rounded bg-[#ECFDF5] px-1 py-0 text-[9px] font-medium text-[#065F46] shrink-0"
+                                      title={`Links to ${col.references.table}.${col.references.column}`}
+                                    >
+                                      <Link2 className="h-2.5 w-2.5" />
+                                      {col.references.table}
+                                    </span>
+                                  )}
                                 </span>
                                 <span className="shrink-0 text-[10px] text-slate-400 font-mono">
                                   {col.type}
@@ -1860,6 +1895,85 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                                   />
                                   Not null
                                 </label>
+                                <label
+                                  className={`inline-flex items-center gap-1.5 select-none ${
+                                    dbRelationalTables.length > 0
+                                      ? 'cursor-pointer'
+                                      : 'opacity-45 cursor-not-allowed'
+                                  }`}
+                                  title={
+                                    dbRelationalTables.length > 0
+                                      ? 'Link this field to an existing field in the database'
+                                      : 'Create a table first to link relational fields'
+                                  }
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(col.references)}
+                                    disabled={dbRelationalTables.length === 0}
+                                    onChange={(e) => {
+                                      const checked = e.target.checked;
+                                      if (!checked) {
+                                        handleUpdateBuilderColumn(col.id, {
+                                          references: undefined,
+                                        });
+                                      } else if (dbRelationalTables.length > 0) {
+                                        const firstTbl = dbRelationalTables[0];
+                                        const firstCol = firstTbl.columns[0];
+                                        if (firstCol) {
+                                          handleUpdateBuilderColumn(col.id, {
+                                            name: firstCol.name,
+                                            type: mapToBuilderColumnType(firstCol.type),
+                                            references: {
+                                              table: firstTbl.tableName,
+                                              column: firstCol.name,
+                                            },
+                                          });
+                                        }
+                                      }
+                                    }}
+                                    className="rounded border-slate-300 text-[#0D6E52] focus:ring-[#0D6E52]"
+                                  />
+                                  <Link2 className="h-3 w-3 text-[#0D6E52]" />
+                                  Relational
+                                </label>
+                                {col.references && dbRelationalTables.length > 0 && (
+                                  <select
+                                    value={`${col.references.table}::${col.references.column}`}
+                                    onChange={(e) => {
+                                      const [refTbl, refCol] = e.target.value.split('::');
+                                      const tbl = dbRelationalTables.find(
+                                        (t) => t.tableName === refTbl,
+                                      );
+                                      const targetCol = tbl?.columns.find((c) => c.name === refCol);
+                                      if (tbl && targetCol) {
+                                        handleUpdateBuilderColumn(col.id, {
+                                          name: targetCol.name,
+                                          type: mapToBuilderColumnType(targetCol.type),
+                                          references: {
+                                            table: tbl.tableName,
+                                            column: targetCol.name,
+                                          },
+                                        });
+                                      }
+                                    }}
+                                    aria-label={`Column ${idx + 1} relational source field`}
+                                    className="h-7 rounded-md border border-[#0D6E52]/50 bg-[#ECFDF5] px-2 font-mono text-[11px] font-medium text-[#065F46] focus:border-[#0D6E52] focus:outline-none"
+                                  >
+                                    {dbRelationalTables.map((grp) => (
+                                      <optgroup key={grp.tableName} label={grp.tableName}>
+                                        {grp.columns.map((c) => (
+                                          <option
+                                            key={`${grp.tableName}::${c.name}`}
+                                            value={`${grp.tableName}::${c.name}`}
+                                          >
+                                            {grp.tableName}.{c.name} ({c.type})
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    ))}
+                                  </select>
+                                )}
                               </div>
                             </div>
                           );
@@ -1999,56 +2113,138 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                               placeholder = 'UTF-8 text stored as BLOB (or blank for NULL)';
                             }
 
+                            const relData = relationalValuesByCol.get(col.name);
+                            const hasRel = Boolean(col.references);
+                            const relValues = relData?.values ?? [];
+                            const useManual =
+                              !hasRel || Boolean(rowManualEntry[col.name]) || relValues.length === 0;
+                            const NEW_ENTRY_SENTINEL = '__foliosheets_new_entry__';
+
                             return (
                               <div key={col.name} className="space-y-1">
                                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                                   <label
                                     htmlFor={`sqlite-col-${col.name}`}
-                                    className="text-xs font-mono font-semibold text-slate-800"
+                                    className="text-xs font-mono font-semibold text-slate-800 inline-flex flex-wrap items-center gap-1.5"
                                   >
-                                    {col.name}
-                                    <span className="ml-2 font-sans font-normal text-[11px] text-slate-400">
+                                    <span>{col.name}</span>
+                                    <span className="font-sans font-normal text-[11px] text-slate-400">
                                       {renderColumnMeta(col)}
                                     </span>
+                                    {col.references && (
+                                      <span
+                                        className="inline-flex items-center gap-1 rounded bg-[#ECFDF5] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#065F46]"
+                                        title={`Relational field linked to ${col.references.table}.${col.references.column}${
+                                          relData && relData.sources.length > 0
+                                            ? ` · values from ${relData.sources.join(', ')}`
+                                            : ''
+                                        }`}
+                                      >
+                                        <Link2 className="h-2.5 w-2.5" />
+                                        {col.references.table}.{col.references.column}
+                                      </span>
+                                    )}
                                   </label>
 
-                                  {canToggleNull && (
-                                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none">
-                                      <input
-                                        type="checkbox"
-                                        checked={isNullChecked}
-                                        onChange={(e) => {
-                                          const checked = e.target.checked;
-                                          setRowNulls((prev) => ({
+                                  <div className="flex items-center gap-3">
+                                    {hasRel && relValues.length > 0 && !isNullChecked && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRowManualEntry((prev) => ({
                                             ...prev,
-                                            [col.name]: checked,
+                                            [col.name]: !useManual,
                                           }));
-                                          if (checked) {
-                                            setRowValues((prev) => ({ ...prev, [col.name]: '' }));
-                                          }
                                           setRowError(null);
                                         }}
-                                        className="rounded border-slate-300 text-[#0D6E52] focus:ring-[#0D6E52]"
-                                      />
-                                      Set NULL
-                                    </label>
-                                  )}
+                                        className="text-[11px] font-semibold text-[#0D6E52] hover:underline cursor-pointer"
+                                      >
+                                        {useManual
+                                          ? `Pick existing (${relValues.length})`
+                                          : '+ New entry'}
+                                      </button>
+                                    )}
+                                    {canToggleNull && (
+                                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none">
+                                        <input
+                                          type="checkbox"
+                                          checked={isNullChecked}
+                                          onChange={(e) => {
+                                            const checked = e.target.checked;
+                                            setRowNulls((prev) => ({
+                                              ...prev,
+                                              [col.name]: checked,
+                                            }));
+                                            if (checked) {
+                                              setRowValues((prev) => ({ ...prev, [col.name]: '' }));
+                                            }
+                                            setRowError(null);
+                                          }}
+                                          className="rounded border-slate-300 text-[#0D6E52] focus:ring-[#0D6E52]"
+                                        />
+                                        Set NULL
+                                      </label>
+                                    )}
+                                  </div>
                                 </div>
 
-                                <input
-                                  id={`sqlite-col-${col.name}`}
-                                  type="text"
-                                  inputMode={isInt ? 'numeric' : isNum ? 'decimal' : 'text'}
-                                  disabled={isNullChecked}
-                                  value={rowValues[col.name] ?? ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setRowValues((prev) => ({ ...prev, [col.name]: val }));
-                                    setRowError(null);
-                                  }}
-                                  placeholder={isNullChecked ? 'NULL' : placeholder}
-                                  className="w-full h-9 rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-400 disabled:italic focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
-                                />
+                                {hasRel && !useManual && !isNullChecked ? (
+                                  <select
+                                    id={`sqlite-col-${col.name}`}
+                                    value={
+                                      relValues.includes(rowValues[col.name] ?? '')
+                                        ? (rowValues[col.name] ?? '')
+                                        : ''
+                                    }
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      if (val === NEW_ENTRY_SENTINEL) {
+                                        setRowManualEntry((prev) => ({
+                                          ...prev,
+                                          [col.name]: true,
+                                        }));
+                                        setRowValues((prev) => ({ ...prev, [col.name]: '' }));
+                                      } else {
+                                        setRowValues((prev) => ({ ...prev, [col.name]: val }));
+                                      }
+                                      setRowError(null);
+                                    }}
+                                    className="w-full h-9 rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                                  >
+                                    <option value="">
+                                      Select existing “{col.name}” value ({relValues.length} found)…
+                                    </option>
+                                    {relValues.map((v) => (
+                                      <option key={v} value={v}>
+                                        {v}
+                                      </option>
+                                    ))}
+                                    <option value={NEW_ENTRY_SENTINEL}>+ Create new entry…</option>
+                                  </select>
+                                ) : (
+                                  <input
+                                    id={`sqlite-col-${col.name}`}
+                                    type="text"
+                                    inputMode={isInt ? 'numeric' : isNum ? 'decimal' : 'text'}
+                                    disabled={isNullChecked}
+                                    value={rowValues[col.name] ?? ''}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setRowValues((prev) => ({ ...prev, [col.name]: val }));
+                                      setRowError(null);
+                                    }}
+                                    placeholder={
+                                      isNullChecked
+                                        ? 'NULL'
+                                        : hasRel && relValues.length === 0
+                                          ? 'No existing values yet — type a new entry'
+                                          : hasRel
+                                            ? 'Type a new value for this relational field'
+                                            : placeholder
+                                    }
+                                    className="w-full h-9 rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-400 disabled:italic focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                                  />
+                                )}
                               </div>
                             );
                           })}
