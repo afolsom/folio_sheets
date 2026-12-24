@@ -3259,6 +3259,26 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                   ) {
                     return slot as NonNullable<SheetData['dashboard']>['slots'][number];
                   }
+                  if (
+                    rec.kind === 'cell-range' &&
+                    typeof rec.id === 'string' &&
+                    rec.cellRange &&
+                    typeof rec.cellRange === 'object'
+                  ) {
+                    const cr = rec.cellRange as Record<string, unknown>;
+                    const rg = cr.range as Record<string, unknown> | undefined;
+                    if (
+                      typeof cr.sourceSheetId === 'string' &&
+                      rg &&
+                      typeof rg === 'object' &&
+                      typeof rg.minRow === 'number' &&
+                      typeof rg.maxRow === 'number' &&
+                      typeof rg.minCol === 'number' &&
+                      typeof rg.maxCol === 'number'
+                    ) {
+                      return slot as NonNullable<SheetData['dashboard']>['slots'][number];
+                    }
+                  }
                   return null;
                 };
 

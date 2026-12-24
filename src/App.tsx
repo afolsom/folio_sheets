@@ -6138,6 +6138,19 @@ export default function App() {
             end: { row: r.maxRow, col: r.maxCol },
           });
         }
+      } else if (ref.kind === 'cell-range') {
+        const srcSheet = doc.workbook.sheets.find((s) => s.id === ref.cellRange.sourceSheetId);
+        if (srcSheet) {
+          const liveTable = ref.cellRange.sourceTableId
+            ? srcSheet.tables?.find((t) => t.id === ref.cellRange.sourceTableId)
+            : undefined;
+          const r = liveTable?.range ?? ref.cellRange.range;
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: srcSheet.id }), false);
+          setSelection({
+            start: { row: r.minRow, col: r.minCol },
+            end: { row: r.maxRow, col: r.maxCol },
+          });
+        }
       } else if (ref.kind === 'inline-pivot') {
         const src = ref.pivot.source;
         const srcSheet = doc.workbook.sheets.find((s) => s.id === src.sheetId);

@@ -5,6 +5,7 @@ import {
   Download,
   FileImage,
   FileText,
+  Grid3x3,
   Loader2,
   TableProperties,
   Type,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  DashboardCellRange,
   DashboardInsight,
   DashboardLayoutMode,
   DashboardTextBox,
@@ -46,6 +48,14 @@ export type ExportResolvedWidget =
       inlineId: string;
       textBox: DashboardTextBox;
     }
+  | {
+      ok: true;
+      kind: 'cell-range';
+      isInline: true;
+      inlineId: string;
+      sheet: SheetData;
+      cellRange: DashboardCellRange;
+    }
   | { ok: false; label: string };
 
 interface DashboardExportModalProps {
@@ -55,6 +65,7 @@ interface DashboardExportModalProps {
   resolveWidget: (ref: DashboardWidgetRef) => ExportResolvedWidget;
   renderChartBody: (chart: SheetChart, sheet: SheetData) => React.ReactNode;
   renderPivotBody: (pivot: SheetPivotTable) => React.ReactNode;
+  renderCellRangeBody: (sheet: SheetData, cellRange: DashboardCellRange) => React.ReactNode;
   onClose: () => void;
   onComplete?: (message: string) => void;
 }
@@ -65,6 +76,10 @@ const LIGHT_PRINT_VARS: React.CSSProperties = {
   colorScheme: 'light',
   width: EXPORT_STAGE_W,
   height: EXPORT_STAGE_H,
+  ['--fs-cell-bg' as string]: '#ffffff',
+  ['--fs-cell-text' as string]: '#0f172a',
+  ['--fs-cell-spill-text' as string]: '#334155',
+  ['--fs-cell-err-text' as string]: '#dc2626',
   ['--fs-chart-bg' as string]: '#ffffff',
   ['--fs-chart-title' as string]: '#0f172a',
   ['--fs-chart-label' as string]: '#475569',
@@ -127,6 +142,7 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
   resolveWidget,
   renderChartBody,
   renderPivotBody,
+  renderCellRangeBody,
   onClose,
   onComplete,
 }) => {
@@ -398,6 +414,8 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
                     <BarChart3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                   ) : slotRef.kind === 'text-box' ? (
                     <Type className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                  ) : slotRef.kind === 'cell-range' ? (
+                    <Grid3x3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                   ) : (
                     <TableProperties className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                   )}
@@ -407,7 +425,9 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
                         ? resolved.chart.title.trim() || 'Untitled chart'
                         : resolved.kind === 'text-box'
                           ? resolved.textBox.title.trim() || 'Notes'
-                          : resolved.pivot.name
+                          : resolved.kind === 'cell-range'
+                            ? resolved.cellRange.title.trim() || 'Cell range'
+                            : resolved.pivot.name
                       : 'Missing object'}
                   </span>
                   {resolved.ok && resolved.kind !== 'text-box' && (
@@ -419,7 +439,9 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
 
                 <div
                   className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
-                    resolved.ok && resolved.kind === 'text-box' ? '' : 'p-2.5'
+                    resolved.ok && (resolved.kind === 'text-box' || resolved.kind === 'cell-range')
+                      ? ''
+                      : 'p-2.5'
                   }`}
                 >
                   {!resolved.ok ? (
@@ -434,6 +456,8 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
                       onStopEdit={noop}
                       onChange={noop}
                     />
+                  ) : resolved.kind === 'cell-range' ? (
+                    renderCellRangeBody(resolved.sheet, resolved.cellRange)
                   ) : resolved.kind === 'chart' ? (
                     renderChartBody(resolved.chart, resolved.sheet)
                   ) : (

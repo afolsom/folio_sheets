@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   FilePlus2,
+  Grid3x3,
   GripVertical,
   LayoutDashboard,
   LayoutGrid,
@@ -28,6 +29,7 @@ import {
   type PivotComputationResult,
 } from '../spreadsheet/pivotTableUtils';
 import type {
+  DashboardCellRange,
   DashboardConfig,
   DashboardInsight,
   DashboardLayoutMode,
@@ -41,6 +43,8 @@ import type {
   WorkbookData,
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
+import { DashboardCellRangeCard } from './DashboardCellRangeCard';
+import { DashboardCellRangeModal } from './DashboardCellRangeModal';
 import { DashboardChartModal } from './DashboardChartModal';
 import { DashboardExportModal } from './DashboardExportModal';
 import { DashboardInsightPager } from './DashboardInsightPager';
@@ -87,6 +91,8 @@ function widgetRefKey(ref: DashboardWidgetRef): string {
       return `inline-pivot:${ref.id}`;
     case 'text-box':
       return `text-box:${ref.id}`;
+    case 'cell-range':
+      return `cell-range:${ref.id}`;
   }
 }
 
@@ -134,6 +140,12 @@ function cloneWidgetRef(ref: DashboardWidgetRef): DashboardWidgetRef {
         kind: 'text-box',
         id: createInlineWidgetId('dtext'),
         textBox: deepClone(ref.textBox),
+      };
+    case 'cell-range':
+      return {
+        kind: 'cell-range',
+        id: createInlineWidgetId('drange'),
+        cellRange: deepClone(ref.cellRange),
       };
     case 'chart':
     case 'pivot':
@@ -464,6 +476,14 @@ type ResolvedWidget =
       inlineId: string;
       textBox: DashboardTextBox;
     }
+  | {
+      ok: true;
+      kind: 'cell-range';
+      isInline: true;
+      inlineId: string;
+      sheet: SheetData;
+      cellRange: DashboardCellRange;
+    }
   | { ok: false; label: string };
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -501,6 +521,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     editingPivot?: SheetPivotTable;
   } | null>(null);
 
+  // Dashboard-owned cell-range create/edit modal
+  const [cellRangeModal, setCellRangeModal] = useState<{
+    open: boolean;
+    mode: 'create' | 'edit';
+    targetSlotIdx: number | null;
+    inlineId?: string;
+    cellRange?: DashboardCellRange;
+  } | null>(null);
+
   // Currently open right-side PivotEditorDrawer (tracked by inline widget ID so dragging/swapping slots stays attached!)
   const [editingInlinePivotId, setEditingInlinePivotId] = useState<string | null>(null);
   const [editingTextBoxId, setEditingTextBoxId] = useState<string | null>(null);
@@ -519,6 +548,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   useEffect(() => {
     setChartModal(null);
     setPivotModal(null);
+    setCellRangeModal(null);
     setEditingInlinePivotId(null);
     setEditingTextBoxId(null);
     setPickerSlotIndex(null);
@@ -549,7 +579,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Evaluate all referenced non-dashboard sheets (including sheets referenced by inline dashboard charts/pivots).
   const evalCache = useMemo(() => {
     const needed = new Set<string>();
-    const includeAll = Boolean(chartModal?.open) || exportModalOpen;
+    const includeAll =
+      Boolean(chartModal?.open) || Boolean(cellRangeModal?.open) || exportModalOpen;
     if (includeAll) {
       for (const s of dataSheets) needed.add(s.id);
     } else {
@@ -566,6 +597,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           needed.add(slot.sourceSheetId);
         } else if (slot.kind === 'inline-pivot') {
           needed.add(slot.pivot.source.sheetId);
+        } else if (slot.kind === 'cell-range') {
+          needed.add(slot.cellRange.sourceSheetId);
         }
       }
     }
@@ -576,7 +609,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
     }
     return cache;
-  }, [workbook, dataSheets, activeInsight.slots, chartModal?.open, exportModalOpen]);
+  }, [
+    workbook,
+    dataSheets,
+    activeInsight.slots,
+    chartModal?.open,
+    cellRangeModal?.open,
+    exportModalOpen,
+  ]);
 
   // Build live object catalog (existing charts + pivot tables on worksheets)
   const library = useMemo<LibraryItem[]>(() => {
@@ -949,6 +989,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }));
   };
 
+  const openCreateCellRange = (slotIdx: number | null) => {
+    setPickerSlotIndex(null);
+    setCellRangeModal({
+      open: true,
+      mode: 'create',
+      targetSlotIdx: slotIdx,
+    });
+  };
+
+  const openEditCellRange = (
+    ref: Extract<DashboardWidgetRef, { kind: 'cell-range' }>,
+    slotIdx: number,
+  ) => {
+    setCellRangeModal({
+      open: true,
+      mode: 'edit',
+      targetSlotIdx: slotIdx,
+      inlineId: ref.id,
+      cellRange: ref.cellRange,
+    });
+  };
+
+  const handleSaveCellRange = (cellRange: DashboardCellRange) => {
+    if (!cellRangeModal) return;
+    if (cellRangeModal.mode === 'edit' && cellRangeModal.inlineId) {
+      const targetId = cellRangeModal.inlineId;
+      updateActiveInsight((cur) => ({
+        ...cur,
+        slots: normalizeSlots(cur.slots, 4).map((s) =>
+          s && s.kind === 'cell-range' && s.id === targetId ? { ...s, cellRange } : s,
+        ),
+      }));
+    } else {
+      const targetIdx = pickTargetSlotIndex(cellRangeModal.targetSlotIdx);
+      assignWidgetToSlot(targetIdx, {
+        kind: 'cell-range',
+        id: createInlineWidgetId('drange'),
+        cellRange,
+      });
+    }
+  };
+
   const resolveWidget = (ref: DashboardWidgetRef): ResolvedWidget => {
     if (ref.kind === 'text-box') {
       return {
@@ -957,6 +1039,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         isInline: true,
         inlineId: ref.id,
         textBox: ref.textBox,
+      };
+    }
+
+    if (ref.kind === 'cell-range') {
+      const sourceSheet =
+        workbook.sheets.find((s) => s.id === ref.cellRange.sourceSheetId) ??
+        dataSheets.find((s) => s.tables?.some((t) => t.id === ref.cellRange.sourceTableId));
+      if (!sourceSheet) return { ok: false, label: 'Source sheet was deleted.' };
+      const liveTable = ref.cellRange.sourceTableId
+        ? sourceSheet.tables?.find((t) => t.id === ref.cellRange.sourceTableId)
+        : undefined;
+      const effectiveCellRange: DashboardCellRange = liveTable
+        ? { ...ref.cellRange, range: { ...liveTable.range } }
+        : ref.cellRange;
+      return {
+        ok: true,
+        kind: 'cell-range',
+        isInline: true,
+        inlineId: ref.id,
+        sheet: sourceSheet,
+        cellRange: effectiveCellRange,
       };
     }
 
@@ -1073,7 +1176,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ref.kind === 'pivot' ||
             ref.kind === 'inline-chart' ||
             ref.kind === 'inline-pivot' ||
-            ref.kind === 'text-box')
+            ref.kind === 'text-box' ||
+            ref.kind === 'cell-range')
         ) {
           assignWidgetToSlot(slotIdx, ref);
         }
@@ -1144,6 +1248,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Plus className="h-3.5 w-3.5" />
               <TableProperties className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Pivot</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateCellRange(null)}
+              disabled={dataSheets.length === 0}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              title="Display a formatted cell range from any worksheet"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <Grid3x3 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Range</span>
             </button>
             <button
               type="button"
@@ -1267,11 +1382,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => openCreateTextBox(null)}
-                className="col-span-2 inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                onClick={() => openCreateCellRange(null)}
+                disabled={dataSheets.length === 0}
+                className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-45 cursor-pointer"
               >
                 <Plus className="h-3 w-3" />
-                <Type className="h-3 w-3" />
+                Range
+              </button>
+              <button
+                type="button"
+                onClick={() => openCreateTextBox(null)}
+                className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+              >
+                <Plus className="h-3 w-3" />
                 Text box
               </button>
             </div>
@@ -1434,6 +1557,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={() => openCreateCellRange(idx)}
+                      disabled={dataSheets.length === 0}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-45 cursor-pointer"
+                    >
+                      <Grid3x3 className="h-3 w-3" />
+                      Cell range
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openCreateTextBox(idx)}
                       className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
                     >
@@ -1539,6 +1671,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <BarChart3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     ) : slotRef.kind === 'text-box' ? (
                       <Type className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                    ) : slotRef.kind === 'cell-range' ? (
+                      <Grid3x3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     ) : (
                       <TableProperties className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     )}
@@ -1548,7 +1682,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           ? resolved.chart.title.trim() || 'Untitled chart'
                           : resolved.kind === 'text-box'
                             ? resolved.textBox.title.trim() || 'Text box'
-                            : resolved.pivot.name
+                            : resolved.kind === 'cell-range'
+                              ? resolved.cellRange.title.trim() || 'Cell range'
+                              : resolved.pivot.name
                         : 'Missing object'}
                     </span>
                     {resolved.ok && resolved.kind !== 'text-box' && (
@@ -1626,6 +1762,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                       )}
+                    {resolved.ok &&
+                      resolved.kind === 'cell-range' &&
+                      slotRef.kind === 'cell-range' && (
+                        <button
+                          type="button"
+                          onClick={() => openEditCellRange(slotRef, idx)}
+                          className="rounded p-1 text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                          title="Edit cell range"
+                          aria-label="Edit cell range"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     {resolved.ok && resolved.kind !== 'text-box' && (
                       <button
                         type="button"
@@ -1652,7 +1801,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {/* Live Widget Card Body */}
                 <div
                   className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
-                    resolved.ok && resolved.kind === 'text-box' ? '' : 'p-2'
+                    resolved.ok && (resolved.kind === 'text-box' || resolved.kind === 'cell-range')
+                      ? ''
+                      : 'p-2'
                   }`}
                 >
                   {!resolved.ok ? (
@@ -1676,6 +1827,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         setEditingTextBoxId((cur) => (cur === resolved.inlineId ? null : cur))
                       }
                       onChange={(next) => handleUpdateTextBox(resolved.inlineId, next)}
+                    />
+                  ) : resolved.kind === 'cell-range' ? (
+                    <DashboardCellRangeCard
+                      sheet={resolved.sheet}
+                      cellRange={resolved.cellRange}
+                      evalValues={evalCache.get(resolved.sheet.id) ?? EMPTY_EVAL}
                     />
                   ) : resolved.kind === 'chart' ? (
                     <DashboardChartCardBody
@@ -1756,6 +1913,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onMovePivot={() => {}}
       />
 
+      {/* Dashboard-owned Cell Range Modal */}
+      <DashboardCellRangeModal
+        open={Boolean(cellRangeModal?.open)}
+        mode={cellRangeModal?.mode ?? 'create'}
+        workbook={workbook}
+        evalCache={evalCache}
+        initialCellRange={cellRangeModal?.cellRange}
+        onSave={handleSaveCellRange}
+        onClose={() => setCellRangeModal(null)}
+      />
+
       {/* Dashboard Export Modal (Landscape PDF or individual PNG/JPG images) */}
       <DashboardExportModal
         open={exportModalOpen}
@@ -1774,6 +1942,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             pivot={pivot}
             workbook={workbook}
             evalCache={evalCache}
+          />
+        )}
+        renderCellRangeBody={(srcSheet, cellRange) => (
+          <DashboardCellRangeCard
+            sheet={srcSheet}
+            cellRange={cellRange}
+            evalValues={evalCache.get(srcSheet.id) ?? EMPTY_EVAL}
           />
         )}
         onClose={() => setExportModalOpen(false)}

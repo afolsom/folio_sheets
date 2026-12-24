@@ -223,6 +223,16 @@ export interface DashboardTextBox {
   format: DashboardTextFormat;
 }
 
+export interface DashboardCellRange {
+  title: string;
+  sourceSheetId: string;
+  sourceTableId?: string;
+  range: NormalizedRange;
+  showGridHeaders?: boolean;
+  showGridlines?: boolean;
+  fitWidth?: boolean;
+}
+
 export type DashboardWidgetRef =
   | {
       kind: 'chart';
@@ -250,6 +260,11 @@ export type DashboardWidgetRef =
       kind: 'text-box';
       id: string;
       textBox: DashboardTextBox;
+    }
+  | {
+      kind: 'cell-range';
+      id: string;
+      cellRange: DashboardCellRange;
     };
 
 export interface DashboardInsight {
