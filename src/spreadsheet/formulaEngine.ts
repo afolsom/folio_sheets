@@ -3206,64 +3206,106 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
             s.dashboard.layout === '2-horizontal' ||
             s.dashboard.layout === '2x2') &&
           Array.isArray(s.dashboard.slots)
-            ? {
-                dashboard: {
-                  layout: s.dashboard.layout,
-                  slots: s.dashboard.slots.map((slot) => {
-                    if (!slot || typeof slot !== 'object') return null;
-                    if (
-                      slot.kind === 'chart' &&
-                      typeof slot.sheetId === 'string' &&
-                      typeof slot.chartId === 'string'
-                    ) {
-                      return slot;
-                    }
-                    if (
-                      slot.kind === 'pivot' &&
-                      typeof slot.sheetId === 'string' &&
-                      typeof slot.pivotId === 'string'
-                    ) {
-                      return slot;
-                    }
-                    if (
-                      slot.kind === 'inline-chart' &&
-                      typeof slot.id === 'string' &&
-                      typeof slot.sourceSheetId === 'string' &&
-                      slot.chart &&
-                      typeof slot.chart === 'object' &&
-                      slot.chart.range &&
-                      typeof slot.chart.range === 'object'
-                    ) {
-                      return slot;
-                    }
-                    if (
-                      slot.kind === 'inline-pivot' &&
-                      typeof slot.id === 'string' &&
-                      slot.pivot &&
-                      typeof slot.pivot === 'object' &&
-                      slot.pivot.source &&
-                      Array.isArray(slot.pivot.rows) &&
-                      Array.isArray(slot.pivot.columns) &&
-                      Array.isArray(slot.pivot.filters) &&
-                      Array.isArray(slot.pivot.values)
-                    ) {
-                      return slot;
-                    }
-                    if (
-                      slot.kind === 'text-box' &&
-                      typeof slot.id === 'string' &&
-                      slot.textBox &&
-                      typeof slot.textBox === 'object' &&
-                      typeof slot.textBox.text === 'string' &&
-                      slot.textBox.format &&
-                      typeof slot.textBox.format === 'object'
-                    ) {
-                      return slot;
-                    }
-                    return null;
-                  }),
-                },
-              }
+            ? (() => {
+                const sanitizeSlot = (slot: unknown) => {
+                  if (!slot || typeof slot !== 'object') return null;
+                  const rec = slot as Record<string, unknown>;
+                  if (
+                    rec.kind === 'chart' &&
+                    typeof rec.sheetId === 'string' &&
+                    typeof rec.chartId === 'string'
+                  ) {
+                    return slot as NonNullable<SheetData['dashboard']>['slots'][number];
+                  }
+                  if (
+                    rec.kind === 'pivot' &&
+                    typeof rec.sheetId === 'string' &&
+                    typeof rec.pivotId === 'string'
+                  ) {
+                    return slot as NonNullable<SheetData['dashboard']>['slots'][number];
+                  }
+                  if (
+                    rec.kind === 'inline-chart' &&
+                    typeof rec.id === 'string' &&
+                    typeof rec.sourceSheetId === 'string' &&
+                    rec.chart &&
+                    typeof rec.chart === 'object' &&
+                    (rec.chart as Record<string, unknown>).range &&
+                    typeof (rec.chart as Record<string, unknown>).range === 'object'
+                  ) {
+                    return slot as NonNullable<SheetData['dashboard']>['slots'][number];
+                  }
+                  if (
+                    rec.kind === 'inline-pivot' &&
+                    typeof rec.id === 'string' &&
+                    rec.pivot &&
+                    typeof rec.pivot === 'object' &&
+                    (rec.pivot as Record<string, unknown>).source &&
+                    Array.isArray((rec.pivot as Record<string, unknown>).rows) &&
+                    Array.isArray((rec.pivot as Record<string, unknown>).columns) &&
+                    Array.isArray((rec.pivot as Record<string, unknown>).filters) &&
+                    Array.isArray((rec.pivot as Record<string, unknown>).values)
+                  ) {
+                    return slot as NonNullable<SheetData['dashboard']>['slots'][number];
+                  }
+                  if (
+                    rec.kind === 'text-box' &&
+                    typeof rec.id === 'string' &&
+                    rec.textBox &&
+                    typeof rec.textBox === 'object' &&
+                    typeof (rec.textBox as Record<string, unknown>).text === 'string' &&
+                    (rec.textBox as Record<string, unknown>).format &&
+                    typeof (rec.textBox as Record<string, unknown>).format === 'object'
+                  ) {
+                    return slot as NonNullable<SheetData['dashboard']>['slots'][number];
+                  }
+                  return null;
+                };
+
+                const isValidLayout = (l: unknown): l is NonNullable<SheetData['dashboard']>['layout'] =>
+                  l === '2-vertical' || l === '2-horizontal' || l === '2x2';
+
+                const parsedInsights = Array.isArray(s.dashboard.insights)
+                  ? s.dashboard.insights
+                      .filter(
+                        (ins): ins is NonNullable<typeof s.dashboard.insights>[number] =>
+                          Boolean(
+                            ins &&
+                              typeof ins === 'object' &&
+                              typeof ins.id === 'string' &&
+                              typeof ins.name === 'string' &&
+                              isValidLayout(ins.layout) &&
+                              Array.isArray(ins.slots),
+                          ),
+                      )
+                      .map((ins) => ({
+                        id: ins.id,
+                        name: ins.name,
+                        layout: ins.layout,
+                        slots: ins.slots.map(sanitizeSlot),
+                      }))
+                  : undefined;
+
+                const validActiveId =
+                  parsedInsights &&
+                  parsedInsights.length > 0 &&
+                  typeof s.dashboard.activeInsightId === 'string' &&
+                  parsedInsights.some((ins) => ins.id === s.dashboard!.activeInsightId)
+                    ? s.dashboard.activeInsightId
+                    : parsedInsights && parsedInsights.length > 0
+                      ? parsedInsights[0].id
+                      : undefined;
+
+                return {
+                  dashboard: {
+                    layout: s.dashboard.layout,
+                    slots: s.dashboard.slots.map(sanitizeSlot),
+                    ...(parsedInsights && parsedInsights.length > 0
+                      ? { insights: parsedInsights, activeInsightId: validActiveId }
+                      : {}),
+                  },
+                };
+              })()
             : {}),
         })),
         activeSheetId: parsed.activeSheetId || parsed.sheets[0].id,

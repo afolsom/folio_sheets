@@ -265,6 +265,12 @@ html.dark {
   html.dark .border-\[\#0D6E52\]\/60 {
     border-color: rgba(52, 211, 153, 0.55);
   }
+  html.dark .border-\[\#0D6E52\] {
+    border-color: rgba(52, 211, 153, 0.7);
+  }
+  html.dark .border-b-\[\#0D6E52\] {
+    border-bottom-color: #34d399;
+  }
 
   /* Text colors */
   html.dark .text-slate-900 {

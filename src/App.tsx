@@ -6075,9 +6075,19 @@ export default function App() {
       nextName = `Dashboard ${i}`;
     }
     const sheet = createEmptySheet(nextName);
+    const firstInsightId = 'insight-1';
     sheet.dashboard = {
       layout: '2x2',
       slots: [null, null, null, null],
+      insights: [
+        {
+          id: firstInsightId,
+          name: 'Insight 1',
+          layout: '2x2',
+          slots: [null, null, null, null],
+        },
+      ],
+      activeInsightId: firstInsightId,
     };
     updateWorkbook((wb) => ({
       ...wb,

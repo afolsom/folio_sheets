@@ -3,6 +3,7 @@ import {
   BarChart3,
   Columns2,
   ExternalLink,
+  FilePlus2,
   GripVertical,
   LayoutDashboard,
   LayoutGrid,
@@ -27,6 +28,7 @@ import {
 } from '../spreadsheet/pivotTableUtils';
 import type {
   DashboardConfig,
+  DashboardInsight,
   DashboardLayoutMode,
   DashboardTextBox,
   DashboardWidgetRef,
@@ -39,6 +41,7 @@ import type {
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
 import { DashboardChartModal } from './DashboardChartModal';
+import { DashboardInsightPager } from './DashboardInsightPager';
 import {
   DashboardTextBoxCard,
   createDefaultDashboardTextBox,
@@ -95,6 +98,100 @@ function normalizeSlots(
   const out = [...slots];
   while (out.length < minLen) out.push(null);
   return out;
+}
+
+function deepClone<T>(value: T): T {
+  if (typeof structuredClone === 'function') {
+    return structuredClone(value);
+  }
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function cloneWidgetRef(ref: DashboardWidgetRef): DashboardWidgetRef {
+  switch (ref.kind) {
+    case 'inline-chart':
+      return {
+        kind: 'inline-chart',
+        id: createInlineWidgetId('dchart'),
+        sourceSheetId: ref.sourceSheetId,
+        sourceTableId: ref.sourceTableId,
+        chart: deepClone(ref.chart),
+      };
+    case 'inline-pivot': {
+      const clonedPivot = deepClone(ref.pivot);
+      clonedPivot.id = createPivotId();
+      return {
+        kind: 'inline-pivot',
+        id: createInlineWidgetId('dpivot'),
+        pivot: clonedPivot,
+      };
+    }
+    case 'text-box':
+      return {
+        kind: 'text-box',
+        id: createInlineWidgetId('dtext'),
+        textBox: deepClone(ref.textBox),
+      };
+    case 'chart':
+    case 'pivot':
+      return { ...ref };
+  }
+}
+
+function isValidLayout(layout: unknown): layout is DashboardLayoutMode {
+  return layout === '2-vertical' || layout === '2-horizontal' || layout === '2x2';
+}
+
+function normalizeDashboardInsights(dashboard: DashboardConfig): {
+  insights: DashboardInsight[];
+  activeInsightId: string;
+} {
+  const raw = dashboard.insights;
+  if (raw && raw.length > 0) {
+    const insights = raw.map((ins, idx) => ({
+      id: ins.id || `insight-${idx + 1}`,
+      name: ins.name.trim() || `Insight ${idx + 1}`,
+      layout: isValidLayout(ins.layout) ? ins.layout : '2x2',
+      slots: normalizeSlots(ins.slots, 4),
+    }));
+    const activeInsightId = insights.some((ins) => ins.id === dashboard.activeInsightId)
+      ? (dashboard.activeInsightId as string)
+      : insights[0].id;
+    return { insights, activeInsightId };
+  }
+  const fallbackId = dashboard.activeInsightId || 'insight-1';
+  return {
+    insights: [
+      {
+        id: fallbackId,
+        name: 'Insight 1',
+        layout: isValidLayout(dashboard.layout) ? dashboard.layout : '2x2',
+        slots: normalizeSlots(dashboard.slots, 4),
+      },
+    ],
+    activeInsightId: fallbackId,
+  };
+}
+
+function buildNextDashboardConfig(
+  insights: DashboardInsight[],
+  activeInsightId: string,
+): DashboardConfig {
+  const safeActive =
+    insights.find((ins) => ins.id === activeInsightId) ?? insights[0];
+  return {
+    layout: safeActive.layout,
+    slots: normalizeSlots(safeActive.slots, 4),
+    insights,
+    activeInsightId: safeActive.id,
+  };
+}
+
+function nextInsightName(insights: DashboardInsight[]): string {
+  const taken = new Set(insights.map((ins) => ins.name.trim().toLowerCase()));
+  let n = 1;
+  while (taken.has(`insight ${n}`)) n += 1;
+  return `Insight ${n}`;
 }
 
 function exportPivotCsv(result: PivotComputationResult, name: string) {
@@ -403,7 +500,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [editingInlinePivotId, setEditingInlinePivotId] = useState<string | null>(null);
   const [editingTextBoxId, setEditingTextBoxId] = useState<string | null>(null);
 
-  // Reset dashboard-local UI state when switching to a different dashboard tab
+  const { insights, activeInsightId } = useMemo(
+    () => normalizeDashboardInsights(dashboard),
+    [dashboard],
+  );
+  const activeInsightIdx = Math.max(
+    0,
+    insights.findIndex((ins) => ins.id === activeInsightId),
+  );
+  const activeInsight = insights[activeInsightIdx] ?? insights[0];
+
+  // Reset dashboard-local UI state when switching to a different dashboard tab or Insight page
   useEffect(() => {
     setChartModal(null);
     setPivotModal(null);
@@ -412,7 +519,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setPickerSlotIndex(null);
     setDragOverSlot(null);
     setDraggingFromSlot(null);
-  }, [sheet.id]);
+  }, [sheet.id, activeInsightId]);
 
   useEffect(() => {
     if (pickerSlotIndex === null) return;
@@ -442,7 +549,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           needed.add(s.id);
         }
       }
-      for (const slot of dashboard.slots) {
+      for (const slot of activeInsight.slots) {
         if (!slot) continue;
         if (slot.kind === 'chart' || slot.kind === 'pivot') {
           needed.add(slot.sheetId);
@@ -460,7 +567,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
     }
     return cache;
-  }, [workbook, dataSheets, dashboard.slots, chartModal?.open]);
+  }, [workbook, dataSheets, activeInsight.slots, chartModal?.open]);
 
   // Build live object catalog (existing charts + pivot tables on worksheets)
   const library = useMemo<LibraryItem[]>(() => {
@@ -488,10 +595,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return items;
   }, [workbook.sheets]);
 
-  const visibleCount = slotCountForLayout(dashboard.layout);
+  const visibleCount = slotCountForLayout(activeInsight.layout);
   const paddedSlots = useMemo(
-    () => normalizeSlots(dashboard.slots, Math.max(4, visibleCount)),
-    [dashboard.slots, visibleCount],
+    () => normalizeSlots(activeInsight.slots, Math.max(4, visibleCount)),
+    [activeInsight.slots, visibleCount],
   );
   const visibleSlots = useMemo(
     () => paddedSlots.slice(0, visibleCount),
@@ -517,19 +624,131 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return null;
   }, [editingInlinePivotId, paddedSlots]);
 
+  const updateActiveInsight = (
+    updater: (current: DashboardInsight) => DashboardInsight,
+  ) => {
+    onUpdateDashboard((prev) => {
+      const normalized = normalizeDashboardInsights(prev);
+      const nextInsights = normalized.insights.map((ins) =>
+        ins.id === normalized.activeInsightId ? updater(ins) : ins,
+      );
+      return buildNextDashboardConfig(nextInsights, normalized.activeInsightId);
+    });
+  };
+
+  const handleSelectInsight = (id: string) => {
+    if (id === activeInsightId) return;
+    onUpdateDashboard((prev) => {
+      const normalized = normalizeDashboardInsights(prev);
+      if (!normalized.insights.some((ins) => ins.id === id)) return prev;
+      return buildNextDashboardConfig(normalized.insights, id);
+    });
+  };
+
+  const handleAddInsight = () => {
+    onUpdateDashboard((prev) => {
+      const normalized = normalizeDashboardInsights(prev);
+      const newInsight: DashboardInsight = {
+        id: createInlineWidgetId('insight'),
+        name: nextInsightName(normalized.insights),
+        layout: '2-vertical',
+        slots: [null, null, null, null],
+      };
+      return buildNextDashboardConfig(
+        [...normalized.insights, newInsight],
+        newInsight.id,
+      );
+    });
+  };
+
+  const handleRenameInsight = (id: string, nextName: string) => {
+    const trimmed = nextName.trim();
+    if (!trimmed) return;
+    onUpdateDashboard((prev) => {
+      const normalized = normalizeDashboardInsights(prev);
+      const nextInsights = normalized.insights.map((ins) =>
+        ins.id === id ? { ...ins, name: trimmed } : ins,
+      );
+      return buildNextDashboardConfig(nextInsights, normalized.activeInsightId);
+    });
+  };
+
+  const handleReorderInsight = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx) return;
+    onUpdateDashboard((prev) => {
+      const normalized = normalizeDashboardInsights(prev);
+      const nextInsights = [...normalized.insights];
+      if (
+        fromIdx < 0 ||
+        fromIdx >= nextInsights.length ||
+        toIdx < 0 ||
+        toIdx >= nextInsights.length
+      ) {
+        return prev;
+      }
+      const [moved] = nextInsights.splice(fromIdx, 1);
+      nextInsights.splice(toIdx, 0, moved);
+      return buildNextDashboardConfig(nextInsights, normalized.activeInsightId);
+    });
+  };
+
+  const handleDuplicateInsight = (id: string) => {
+    onUpdateDashboard((prev) => {
+      const normalized = normalizeDashboardInsights(prev);
+      const srcIdx = normalized.insights.findIndex((ins) => ins.id === id);
+      if (srcIdx < 0) return prev;
+      const src = normalized.insights[srcIdx];
+      const existingNames = new Set(
+        normalized.insights.map((ins) => ins.name.trim().toLowerCase()),
+      );
+      let copyName = `${src.name} Copy`;
+      if (existingNames.has(copyName.toLowerCase())) {
+        let n = 2;
+        while (existingNames.has(`${src.name} Copy ${n}`.toLowerCase())) n += 1;
+        copyName = `${src.name} Copy ${n}`;
+      }
+      const duplicated: DashboardInsight = {
+        id: createInlineWidgetId('insight'),
+        name: copyName,
+        layout: src.layout,
+        slots: normalizeSlots(src.slots, 4).map((slot) =>
+          slot ? cloneWidgetRef(slot) : null,
+        ),
+      };
+      const nextInsights = [...normalized.insights];
+      nextInsights.splice(srcIdx + 1, 0, duplicated);
+      return buildNextDashboardConfig(nextInsights, duplicated.id);
+    });
+  };
+
+  const handleDeleteInsight = (id: string) => {
+    onUpdateDashboard((prev) => {
+      const normalized = normalizeDashboardInsights(prev);
+      if (normalized.insights.length <= 1) return prev;
+      const removeIdx = normalized.insights.findIndex((ins) => ins.id === id);
+      if (removeIdx < 0) return prev;
+      const nextInsights = normalized.insights.filter((ins) => ins.id !== id);
+      const nextActiveId =
+        normalized.activeInsightId === id
+          ? nextInsights[Math.min(removeIdx, nextInsights.length - 1)].id
+          : normalized.activeInsightId;
+      return buildNextDashboardConfig(nextInsights, nextActiveId);
+    });
+  };
+
   const setLayout = (layout: DashboardLayoutMode) => {
-    onUpdateDashboard((prev) => ({
-      ...prev,
+    updateActiveInsight((cur) => ({
+      ...cur,
       layout,
-      slots: normalizeSlots(prev.slots, 4),
+      slots: normalizeSlots(cur.slots, 4),
     }));
   };
 
   const assignWidgetToSlot = (slotIdx: number, ref: DashboardWidgetRef) => {
-    onUpdateDashboard((prev) => {
-      const next = normalizeSlots(prev.slots, 4);
+    updateActiveInsight((cur) => {
+      const next = normalizeSlots(cur.slots, 4);
       next[slotIdx] = ref;
-      return { ...prev, slots: next };
+      return { ...cur, slots: next };
     });
     setPickerSlotIndex(null);
   };
@@ -550,21 +769,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (target && target.kind === 'text-box' && target.id === editingTextBoxId) {
       setEditingTextBoxId(null);
     }
-    onUpdateDashboard((prev) => {
-      const next = normalizeSlots(prev.slots, 4);
+    updateActiveInsight((cur) => {
+      const next = normalizeSlots(cur.slots, 4);
       next[slotIdx] = null;
-      return { ...prev, slots: next };
+      return { ...cur, slots: next };
     });
   };
 
   const swapSlots = (fromIdx: number, toIdx: number) => {
     if (fromIdx === toIdx) return;
-    onUpdateDashboard((prev) => {
-      const next = normalizeSlots(prev.slots, 4);
+    updateActiveInsight((cur) => {
+      const next = normalizeSlots(cur.slots, 4);
       const tmp = next[fromIdx];
       next[fromIdx] = next[toIdx];
       next[toIdx] = tmp;
-      return { ...prev, slots: next };
+      return { ...cur, slots: next };
     });
   };
 
@@ -604,9 +823,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (!chartModal) return;
     if (chartModal.mode === 'edit' && chartModal.inlineId) {
       const targetId = chartModal.inlineId;
-      onUpdateDashboard((prev) => ({
-        ...prev,
-        slots: normalizeSlots(prev.slots, 4).map((s) =>
+      updateActiveInsight((cur) => ({
+        ...cur,
+        slots: normalizeSlots(cur.slots, 4).map((s) =>
           s && s.kind === 'inline-chart' && s.id === targetId
             ? { ...s, sourceSheetId, sourceTableId, chart }
             : s,
@@ -665,9 +884,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   ) => {
     if (!editingInlinePivotId) return;
     const targetId = editingInlinePivotId;
-    onUpdateDashboard((prev) => ({
-      ...prev,
-      slots: normalizeSlots(prev.slots, 4).map((s) =>
+    updateActiveInsight((cur) => ({
+      ...cur,
+      slots: normalizeSlots(cur.slots, 4).map((s) =>
         s && s.kind === 'inline-pivot' && s.id === targetId
           ? { ...s, pivot: updater(s.pivot) }
           : s,
@@ -678,9 +897,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const handleChangeInlinePivotSource = (_pivotId: string, source: PivotSource) => {
     if (!pivotModal?.inlineId) return;
     const targetId = pivotModal.inlineId;
-    onUpdateDashboard((prev) => ({
-      ...prev,
-      slots: normalizeSlots(prev.slots, 4).map((s) =>
+    updateActiveInsight((cur) => ({
+      ...cur,
+      slots: normalizeSlots(cur.slots, 4).map((s) =>
         s && s.kind === 'inline-pivot' && s.id === targetId
           ? { ...s, pivot: { ...s.pivot, source } }
           : s,
@@ -692,9 +911,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (!editingInlinePivotId) return;
     const targetId = editingInlinePivotId;
     setEditingInlinePivotId(null);
-    onUpdateDashboard((prev) => ({
-      ...prev,
-      slots: normalizeSlots(prev.slots, 4).map((s) =>
+    updateActiveInsight((cur) => ({
+      ...cur,
+      slots: normalizeSlots(cur.slots, 4).map((s) =>
         s && s.kind === 'inline-pivot' && s.id === targetId ? null : s,
       ),
     }));
@@ -713,9 +932,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const handleUpdateTextBox = (id: string, nextTextBox: DashboardTextBox) => {
-    onUpdateDashboard((prev) => ({
-      ...prev,
-      slots: normalizeSlots(prev.slots, 4).map((s) =>
+    updateActiveInsight((cur) => ({
+      ...cur,
+      slots: normalizeSlots(cur.slots, 4).map((s) =>
         s && s.kind === 'text-box' && s.id === id ? { ...s, textBox: nextTextBox } : s,
       ),
     }));
@@ -792,9 +1011,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const gridClass =
-    dashboard.layout === '2-vertical'
+    activeInsight.layout === '2-vertical'
       ? 'grid-cols-1 md:grid-cols-2 grid-rows-2 md:grid-rows-1'
-      : dashboard.layout === '2-horizontal'
+      : activeInsight.layout === '2-horizontal'
         ? 'grid-cols-1 grid-rows-2'
         : 'grid-cols-1 md:grid-cols-2 grid-rows-4 md:grid-rows-2';
 
@@ -885,15 +1104,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <h2 className="truncate text-sm font-semibold text-slate-900 leading-tight">
               {sheet.name}
             </h2>
-            <p className="text-[10px] text-slate-500 leading-tight">
-              {filledCount} of {visibleCount} grid spaces filled · auto-updates live
+            <p className="truncate text-[10px] text-slate-500 leading-tight">
+              {filledCount} of {visibleCount} grid spaces filled · Insight {activeInsightIdx + 1} of{' '}
+              {insights.length} · auto-updates live
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
           {/* Direct Create Actions */}
-          <div className="inline-flex items-center gap-1.5">
+          <div className="inline-flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => openCreateChart(null)}
@@ -926,6 +1146,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Type className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Text box</span>
             </button>
+            <button
+              type="button"
+              onClick={handleAddInsight}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
+              title="Add a new Insight page to this dashboard tab"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <FilePlus2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Insight</span>
+            </button>
           </div>
 
           <span className="hidden sm:inline-block h-5 w-px bg-slate-200" aria-hidden="true" />
@@ -943,7 +1173,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 { id: '2x2', label: '2×2 Grid', Icon: LayoutGrid },
               ] as const
             ).map(({ id, label, Icon }) => {
-              const active = dashboard.layout === id;
+              const active = activeInsight.layout === id;
               return (
                 <button
                   key={id}
@@ -965,6 +1195,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Insight Pager Bar */}
+      <DashboardInsightPager
+        insights={insights}
+        activeInsightId={activeInsightId}
+        onSelectInsight={handleSelectInsight}
+        onAddInsight={handleAddInsight}
+        onRenameInsight={handleRenameInsight}
+        onReorderInsight={handleReorderInsight}
+        onDuplicateInsight={handleDuplicateInsight}
+        onDeleteInsight={handleDeleteInsight}
+      />
 
       {/* Main Split: Object Library + Snap Grid + Optional Inline Pivot Editor */}
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
@@ -1128,7 +1370,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             if (!slotRef) {
               return (
                 <div
-                  key={idx}
+                  key={`${activeInsightId}:empty:${idx}`}
                   onDragOver={(e) => handleSlotDragOver(e, idx)}
                   onDragLeave={() => {
                     if (dragOverSlot === idx) setDragOverSlot(null);
@@ -1240,7 +1482,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
             return (
               <div
-                key={idx}
+                key={`${activeInsightId}:${widgetRefKey(slotRef)}:${idx}`}
                 draggable={!isEditingThisTextBox}
                 onDragStart={(e) => {
                   if (isEditingThisTextBox) {

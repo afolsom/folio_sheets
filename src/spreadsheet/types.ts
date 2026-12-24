@@ -252,9 +252,21 @@ export type DashboardWidgetRef =
       textBox: DashboardTextBox;
     };
 
-export interface DashboardConfig {
+export interface DashboardInsight {
+  id: string;
+  name: string;
   layout: DashboardLayoutMode;
   slots: (DashboardWidgetRef | null)[];
+}
+
+export interface DashboardConfig {
+  /** Mirrors the currently active Insight layout for backward compatibility */
+  layout: DashboardLayoutMode;
+  /** Mirrors the currently active Insight slots for backward compatibility */
+  slots: (DashboardWidgetRef | null)[];
+  /** Ordered collection of report Insight pages inside this dashboard tab */
+  insights?: DashboardInsight[];
+  activeInsightId?: string;
 }
 
 export interface SheetData {
