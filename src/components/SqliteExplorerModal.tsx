@@ -30,7 +30,17 @@ import {
   escapeIdent,
   inferSheetNameFromSql,
 } from '../spreadsheet/sqliteClient';
+import {
+  getSqlAutocomplete,
+  type SqlAutocompleteResult,
+  type SqlSuggestion,
+} from '../spreadsheet/sqlAutocomplete';
 import type { SheetSqlSource, WorkspaceEntry } from '../spreadsheet/types';
+import {
+  type CaretCoords,
+  SqlAutocompletePopup,
+  getTextareaCaretCoords,
+} from './SqlAutocompletePopup';
 import { SqliteEditTablePane } from './SqliteEditTablePane';
 
 type RightPaneMode = 'query' | 'edit-table' | 'create-table' | 'add-row';
@@ -156,6 +166,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const newDbInputRef = useRef<HTMLInputElement>(null);
   const tableNameInputRef = useRef<HTMLInputElement>(null);
   const downloadMenuRef = useRef<HTMLDivElement>(null);
+  const sqlTextareaRef = useRef<HTMLTextAreaElement>(null);
   const editingLinkRef = useRef<EditingSqlLink | null>(editingLink);
   editingLinkRef.current = editingLink;
 
@@ -199,6 +210,12 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const [queryTableName, setQueryTableName] = useState('');
   const [insertMode, setInsertMode] = useState<'new-sheet' | 'replace-sheet'>('new-sheet');
   const [lastExecutedSql, setLastExecutedSql] = useState('');
+  const [sqlAc, setSqlAc] = useState<{
+    result: SqlAutocompleteResult;
+    activeIndex: number;
+    coords: CaretCoords;
+    containerWidth: number;
+  } | null>(null);
 
   // GUI table builder state
   const [newTableName, setNewTableName] = useState('');
@@ -369,8 +386,55 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     }
   };
 
+  const closeSqlAc = () => setSqlAc(null);
+
+  const updateSqlAutocomplete = (nextSql: string, cursor: number, el?: HTMLTextAreaElement | null) => {
+    const target = el ?? sqlTextareaRef.current;
+    if (!target || tables.length === 0) {
+      setSqlAc(null);
+      return;
+    }
+    const ac = getSqlAutocomplete(nextSql, cursor, tables);
+    if (!ac || ac.items.length === 0) {
+      setSqlAc(null);
+      return;
+    }
+    const coords = getTextareaCaretCoords(target, cursor);
+    const containerWidth = target.clientWidth || 400;
+    setSqlAc((prev) => ({
+      result: ac,
+      activeIndex:
+        prev && prev.result.contextLabel === ac.contextLabel
+          ? Math.min(prev.activeIndex, ac.items.length - 1)
+          : 0,
+      coords,
+      containerWidth,
+    }));
+  };
+
+  const applySqlSuggestion = (item: SqlSuggestion) => {
+    const el = sqlTextareaRef.current;
+    const nextSql = sql.slice(0, item.replaceStart) + item.insertText + sql.slice(item.replaceEnd);
+    const nextCursor = item.replaceStart + item.insertText.length;
+    setSql(nextSql);
+
+    requestAnimationFrame(() => {
+      const activeEl = el ?? sqlTextareaRef.current;
+      if (activeEl) {
+        activeEl.focus();
+        activeEl.setSelectionRange(nextCursor, nextCursor);
+      }
+      if (item.keepOpen) {
+        updateSqlAutocomplete(nextSql, nextCursor, activeEl);
+      } else {
+        setSqlAc(null);
+      }
+    });
+  };
+
   const runSql = (overrideSql?: string) => {
     if (!session) return;
+    setSqlAc(null);
     const text = overrideSql ?? sql;
     setQueryError(null);
     try {
@@ -1223,21 +1287,123 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                         )}
                       </div>
                     )}
-                    <textarea
-                      id="sqlite-query-input"
-                      value={sql}
-                      onChange={(e) => setSql(e.target.value)}
-                      onKeyDown={(e) => {
-                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                          e.preventDefault();
-                          runSql();
-                        }
-                      }}
-                      rows={4}
-                      placeholder={'SELECT * FROM "table_name" LIMIT 500;'}
-                      className="w-full resize-y rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 font-mono text-base sm:text-xs text-slate-900 leading-relaxed focus:border-[#0D6E52] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
-                      spellCheck={false}
-                    />
+                    <div className="relative">
+                      <textarea
+                        ref={sqlTextareaRef}
+                        id="sqlite-query-input"
+                        value={sql}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const cursor = e.target.selectionStart ?? val.length;
+                          setSql(val);
+                          updateSqlAutocomplete(val, cursor, e.target);
+                        }}
+                        onClick={(e) => {
+                          const target = e.currentTarget;
+                          // Don't pop open unexpectedly on initial focus unless right after FROM/JOIN/alias.
+                          if (sqlAc) {
+                            updateSqlAutocomplete(
+                              target.value,
+                              target.selectionStart ?? target.value.length,
+                              target,
+                            );
+                          }
+                        }}
+                        onKeyUp={(e) => {
+                          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+                            const target = e.currentTarget;
+                            updateSqlAutocomplete(
+                              target.value,
+                              target.selectionStart ?? target.value.length,
+                              target,
+                            );
+                          }
+                        }}
+                        onBlur={() => {
+                          window.setTimeout(() => setSqlAc(null), 120);
+                        }}
+                        onScroll={() => {
+                          if (sqlAc && sqlTextareaRef.current) {
+                            const cursor = sqlTextareaRef.current.selectionStart ?? sql.length;
+                            setSqlAc((prev) =>
+                              prev && sqlTextareaRef.current
+                                ? {
+                                    ...prev,
+                                    coords: getTextareaCaretCoords(sqlTextareaRef.current, cursor),
+                                  }
+                                : null,
+                            );
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            runSql();
+                            return;
+                          }
+                          if (e.ctrlKey && e.key === ' ') {
+                            e.preventDefault();
+                            const target = e.currentTarget;
+                            updateSqlAutocomplete(
+                              target.value,
+                              target.selectionStart ?? target.value.length,
+                              target,
+                            );
+                            return;
+                          }
+                          if (!sqlAc || sqlAc.result.items.length === 0) return;
+
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setSqlAc((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    activeIndex: (prev.activeIndex + 1) % prev.result.items.length,
+                                  }
+                                : null,
+                            );
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setSqlAc((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    activeIndex:
+                                      (prev.activeIndex - 1 + prev.result.items.length) %
+                                      prev.result.items.length,
+                                  }
+                                : null,
+                            );
+                          } else if (e.key === 'Enter' || e.key === 'Tab') {
+                            e.preventDefault();
+                            const chosen = sqlAc.result.items[sqlAc.activeIndex];
+                            if (chosen) applySqlSuggestion(chosen);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            closeSqlAc();
+                          }
+                        }}
+                        rows={4}
+                        placeholder={'SELECT * FROM "table_name" LIMIT 500;'}
+                        className="w-full resize-y rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 font-mono text-base sm:text-xs text-slate-900 leading-relaxed focus:border-[#0D6E52] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      {sqlAc && sqlAc.result.items.length > 0 && (
+                        <SqlAutocompletePopup
+                          result={sqlAc.result}
+                          activeIndex={sqlAc.activeIndex}
+                          coords={sqlAc.coords}
+                          containerWidth={sqlAc.containerWidth}
+                          onSelect={applySqlSuggestion}
+                          onHover={(idx) =>
+                            setSqlAc((prev) => (prev ? { ...prev, activeIndex: idx } : null))
+                          }
+                        />
+                      )}
+                    </div>
                     {queryError && <p className="mt-2 text-xs text-red-600">{queryError}</p>}
                   </div>
 
