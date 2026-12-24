@@ -37,7 +37,8 @@ interface DashboardTextBoxCardProps {
   onChange: (next: DashboardTextBox) => void;
 }
 
-const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\))$/;
+const SAFE_COLOR_RE =
+  /^(#[0-9a-fA-F]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\))$/;
 
 const TEXT_SIZE_OPTIONS: Array<{ value: DashboardTextSize; label: string; className: string }> = [
   { value: 'sm', label: 'Small', className: 'text-xs leading-relaxed' },
@@ -148,13 +149,25 @@ function extractRunsFromNode(
   if (node.nodeType === Node.TEXT_NODE) {
     const val = node.textContent ?? '';
     if (!val) return [];
-    return [{ text: val, ...inherited }];
+    const cleaned: Omit<DashboardTextRun, 'text'> = {};
+    if (inherited.bold) cleaned.bold = true;
+    if (inherited.italic) cleaned.italic = true;
+    if (inherited.underline) cleaned.underline = true;
+    if (inherited.strike) cleaned.strike = true;
+    if (inherited.color) cleaned.color = inherited.color;
+    return [{ text: val, ...cleaned }];
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return [];
   const el = node as HTMLElement;
   const tag = el.tagName.toLowerCase();
   if (tag === 'br') {
-    return [{ text: '\n', ...inherited }];
+    const cleaned: Omit<DashboardTextRun, 'text'> = {};
+    if (inherited.bold) cleaned.bold = true;
+    if (inherited.italic) cleaned.italic = true;
+    if (inherited.underline) cleaned.underline = true;
+    if (inherited.strike) cleaned.strike = true;
+    if (inherited.color) cleaned.color = inherited.color;
+    return [{ text: '\n', ...cleaned }];
   }
 
   const next: Omit<DashboardTextRun, 'text'> = { ...inherited };
@@ -165,11 +178,28 @@ function extractRunsFromNode(
 
   const style = el.style;
   if (style) {
-    if (style.fontWeight === 'bold' || Number(style.fontWeight) >= 600) next.bold = true;
-    if (style.fontStyle === 'italic') next.italic = true;
-    const dec = style.textDecorationLine || style.textDecoration || '';
-    if (dec.includes('underline')) next.underline = true;
-    if (dec.includes('line-through')) next.strike = true;
+    if (style.fontWeight) {
+      const fw = style.fontWeight.trim().toLowerCase();
+      if (fw === 'bold' || fw === 'bolder' || Number(fw) >= 600) next.bold = true;
+      else if (fw === 'normal' || fw === 'lighter' || (Number(fw) > 0 && Number(fw) < 600)) {
+        next.bold = false;
+      }
+    }
+    if (style.fontStyle) {
+      const fs = style.fontStyle.trim().toLowerCase();
+      if (fs === 'italic' || fs === 'oblique') next.italic = true;
+      else if (fs === 'normal') next.italic = false;
+    }
+    const dec = (style.textDecorationLine || style.textDecoration || '').trim().toLowerCase();
+    if (dec) {
+      if (dec === 'none') {
+        next.underline = false;
+        next.strike = false;
+      } else {
+        if (dec.includes('underline')) next.underline = true;
+        if (dec.includes('line-through')) next.strike = true;
+      }
+    }
     const c = sanitizeColor(style.color);
     if (c) next.color = c;
   }
@@ -192,10 +222,10 @@ function mergeAdjacentRuns(runs: DashboardTextRun[]): DashboardTextRun[] {
     const prev = out[out.length - 1];
     if (
       prev &&
-      prev.bold === r.bold &&
-      prev.italic === r.italic &&
-      prev.underline === r.underline &&
-      prev.strike === r.strike &&
+      Boolean(prev.bold) === Boolean(r.bold) &&
+      Boolean(prev.italic) === Boolean(r.italic) &&
+      Boolean(prev.underline) === Boolean(r.underline) &&
+      Boolean(prev.strike) === Boolean(r.strike) &&
       prev.color === r.color
     ) {
       prev.text += r.text;
@@ -206,65 +236,136 @@ function mergeAdjacentRuns(runs: DashboardTextRun[]): DashboardTextRun[] {
   return out;
 }
 
+function stripEmptySingleBreak(runs: DashboardTextRun[]): DashboardTextRun[] {
+  if (runs.length === 1 && runs[0].text === '\n') return [];
+  return runs;
+}
+
+function hasNestedBlockElement(el: HTMLElement): boolean {
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType !== Node.ELEMENT_NODE) continue;
+    const tag = (child as HTMLElement).tagName.toLowerCase();
+    if (
+      tag === 'ul' ||
+      tag === 'ol' ||
+      tag === 'p' ||
+      tag === 'div' ||
+      tag === 'h1' ||
+      tag === 'h2' ||
+      tag === 'h3'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Safely serialize contentEditable DOM into structured DashboardTextBlock[] + plain text.
+ * Recursively preserves nested lists/headings that browsers sometimes wrap inside <div>.
  */
 function serializeEditorToBlocks(root: HTMLElement): {
   blocks: DashboardTextBlock[];
   text: string;
 } {
   const blocks: DashboardTextBlock[] = [];
-  let pendingInline: DashboardTextRun[] = [];
 
-  const flushInline = () => {
-    const merged = mergeAdjacentRuns(pendingInline);
-    pendingInline = [];
-    if (merged.length > 0) {
-      blocks.push({ type: 'p', runs: merged });
-    }
+  const collectFromContainer = (
+    container: HTMLElement,
+    inherited: Omit<DashboardTextRun, 'text'> = {},
+  ) => {
+    let pendingInline: DashboardTextRun[] = [];
+
+    const flushInline = () => {
+      const merged = stripEmptySingleBreak(mergeAdjacentRuns(pendingInline));
+      pendingInline = [];
+      if (merged.length > 0) {
+        blocks.push({ type: 'p', runs: merged });
+      }
+    };
+
+    container.childNodes.forEach((child) => {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (child.textContent) {
+          pendingInline.push({ text: child.textContent, ...inherited });
+        }
+        return;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) return;
+      const el = child as HTMLElement;
+      const tag = el.tagName.toLowerCase();
+
+      if (tag === 'ul' || tag === 'ol') {
+        flushInline();
+        const items: DashboardTextRun[][] = [];
+        el.childNodes.forEach((listChild) => {
+          if (listChild.nodeType !== Node.ELEMENT_NODE) return;
+          const li = listChild as HTMLElement;
+          const liTag = li.tagName.toLowerCase();
+          if (liTag === 'li') {
+            // Collect direct inline content of the <li> without swallowing nested lists
+            const inlineRuns: DashboardTextRun[] = [];
+            const nestedLists: HTMLElement[] = [];
+            li.childNodes.forEach((c) => {
+              if (c.nodeType === Node.ELEMENT_NODE) {
+                const ct = (c as HTMLElement).tagName.toLowerCase();
+                if (ct === 'ul' || ct === 'ol') {
+                  nestedLists.push(c as HTMLElement);
+                  return;
+                }
+              }
+              inlineRuns.push(...extractRunsFromNode(c, inherited));
+            });
+            items.push(stripEmptySingleBreak(mergeAdjacentRuns(inlineRuns)));
+            if (nestedLists.length > 0) {
+              // Flush current list before appending nested list blocks cleanly
+              if (items.length > 0) {
+                blocks.push({ type: tag, runs: [], items: [...items] });
+                items.length = 0;
+              }
+              for (const nl of nestedLists) {
+                const holder = document.createElement('div');
+                holder.appendChild(nl.cloneNode(true));
+                collectFromContainer(holder, inherited);
+              }
+            }
+          } else if (liTag === 'ul' || liTag === 'ol') {
+            if (items.length > 0) {
+              blocks.push({ type: tag, runs: [], items: [...items] });
+              items.length = 0;
+            }
+            const holder = document.createElement('div');
+            holder.appendChild(li.cloneNode(true));
+            collectFromContainer(holder, inherited);
+          }
+        });
+        if (items.length > 0) {
+          blocks.push({ type: tag, runs: [], items });
+        }
+        return;
+      }
+
+      if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'p' || tag === 'div') {
+        flushInline();
+        // If a <div> wraps block-level children (e.g. Chrome wraps lists/paragraphs in <div>), recurse!
+        if (tag === 'div' && hasNestedBlockElement(el)) {
+          collectFromContainer(el, inherited);
+          return;
+        }
+        const blockType: DashboardTextBlock['type'] =
+          tag === 'h1' ? 'h1' : tag === 'h2' || tag === 'h3' ? 'h2' : 'p';
+        const runs = stripEmptySingleBreak(mergeAdjacentRuns(extractRunsFromNode(el, inherited)));
+        blocks.push({ type: blockType, runs });
+        return;
+      }
+
+      pendingInline.push(...extractRunsFromNode(el, inherited));
+    });
+
+    flushInline();
   };
 
-  root.childNodes.forEach((child) => {
-    if (child.nodeType === Node.TEXT_NODE) {
-      if (child.textContent) {
-        pendingInline.push({ text: child.textContent });
-      }
-      return;
-    }
-    if (child.nodeType !== Node.ELEMENT_NODE) return;
-    const el = child as HTMLElement;
-    const tag = el.tagName.toLowerCase();
-
-    if (tag === 'ul' || tag === 'ol') {
-      flushInline();
-      const items: DashboardTextRun[][] = [];
-      el.querySelectorAll(':scope > li').forEach((li) => {
-        items.push(mergeAdjacentRuns(extractRunsFromNode(li)));
-      });
-      if (items.length > 0) {
-        blocks.push({ type: tag, runs: [], items });
-      }
-      return;
-    }
-
-    if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'p' || tag === 'div') {
-      flushInline();
-      const blockType: DashboardTextBlock['type'] =
-        tag === 'h1' ? 'h1' : tag === 'h2' || tag === 'h3' ? 'h2' : 'p';
-      const runs = mergeAdjacentRuns(extractRunsFromNode(el));
-      // Avoid bogus trailing "\n" for empty paragraph created by <br>
-      if (runs.length === 1 && runs[0].text === '\n') {
-        blocks.push({ type: blockType, runs: [] });
-      } else {
-        blocks.push({ type: blockType, runs });
-      }
-      return;
-    }
-
-    pendingInline.push(...extractRunsFromNode(el));
-  });
-
-  flushInline();
+  collectFromContainer(root);
 
   const textParts: string[] = [];
   for (const b of blocks) {
@@ -285,6 +386,7 @@ function serializeEditorToBlocks(root: HTMLElement): {
 
 /**
  * Populate contentEditable DOM safely using DOM APIs (never innerHTML).
+ * Uses semantic <strong>/<em>/<u>/<s> tags so browser execCommand toggling stays accurate.
  */
 function populateEditorFromTextBox(root: HTMLElement, textBox: DashboardTextBox) {
   while (root.firstChild) root.removeChild(root.firstChild);
@@ -303,24 +405,35 @@ function populateEditorFromTextBox(root: HTMLElement, textBox: DashboardTextBox)
       parts.forEach((part, idx) => {
         if (idx > 0) parent.appendChild(document.createElement('br'));
         if (!part) return;
-        const hasStyle = Boolean(
-          run.bold || run.italic || run.underline || run.strike || run.color,
-        );
-        if (!hasStyle) {
-          parent.appendChild(document.createTextNode(part));
-        } else {
+        let node: Node = document.createTextNode(part);
+        const safeColor = sanitizeColor(run.color);
+        if (safeColor) {
           const span = document.createElement('span');
-          if (run.bold) span.style.fontWeight = '700';
-          if (run.italic) span.style.fontStyle = 'italic';
-          const dec: string[] = [];
-          if (run.underline) dec.push('underline');
-          if (run.strike) dec.push('line-through');
-          if (dec.length > 0) span.style.textDecorationLine = dec.join(' ');
-          const safeColor = sanitizeColor(run.color);
-          if (safeColor) span.style.color = safeColor;
-          span.textContent = part;
-          parent.appendChild(span);
+          span.style.color = safeColor;
+          span.appendChild(node);
+          node = span;
         }
+        if (run.strike) {
+          const s = document.createElement('s');
+          s.appendChild(node);
+          node = s;
+        }
+        if (run.underline) {
+          const u = document.createElement('u');
+          u.appendChild(node);
+          node = u;
+        }
+        if (run.italic) {
+          const em = document.createElement('em');
+          em.appendChild(node);
+          node = em;
+        }
+        if (run.bold) {
+          const strong = document.createElement('strong');
+          strong.appendChild(node);
+          node = strong;
+        }
+        parent.appendChild(node);
       });
     }
   };
@@ -385,8 +498,25 @@ function renderRunsReact(runs: DashboardTextRun[], keyPrefix: string): React.Rea
   });
 }
 
+function getListAlignClass(align?: DashboardTextAlign): string {
+  if (align === 'center') return 'w-fit mx-auto text-left max-w-full';
+  if (align === 'right') return 'w-fit ml-auto text-left max-w-full';
+  return 'text-left max-w-full';
+}
+
+function getEditorListAlignClass(align?: DashboardTextAlign): string {
+  if (align === 'center') {
+    return '[&_ul]:w-fit [&_ul]:mx-auto [&_ul]:text-left [&_ol]:w-fit [&_ol]:mx-auto [&_ol]:text-left';
+  }
+  if (align === 'right') {
+    return '[&_ul]:w-fit [&_ul]:ml-auto [&_ul]:text-left [&_ol]:w-fit [&_ol]:ml-auto [&_ol]:text-left';
+  }
+  return '[&_ul]:text-left [&_ol]:text-left';
+}
+
 function renderBlocksReact(textBox: DashboardTextBox): React.ReactNode {
   const blocks = textBox.blocks;
+  const listAlignClass = getListAlignClass(textBox.format?.align);
   if (blocks && blocks.length > 0) {
     return blocks.map((block, bIdx) => {
       if (block.type === 'h1') {
@@ -406,7 +536,7 @@ function renderBlocksReact(textBox: DashboardTextBox): React.ReactNode {
       if (block.type === 'ul') {
         const items = block.items && block.items.length > 0 ? block.items : [block.runs];
         return (
-          <ul key={bIdx} className="list-disc pl-5 space-y-0.5 my-1 text-left inline-block max-w-full">
+          <ul key={bIdx} className={`list-disc pl-5 space-y-0.5 my-1 ${listAlignClass}`}>
             {items.map((itemRuns, iIdx) => (
               <li key={iIdx}>{renderRunsReact(itemRuns, `b${bIdx}-i${iIdx}`)}</li>
             ))}
@@ -416,7 +546,7 @@ function renderBlocksReact(textBox: DashboardTextBox): React.ReactNode {
       if (block.type === 'ol') {
         const items = block.items && block.items.length > 0 ? block.items : [block.runs];
         return (
-          <ol key={bIdx} className="list-decimal pl-5 space-y-0.5 my-1 text-left inline-block max-w-full">
+          <ol key={bIdx} className={`list-decimal pl-5 space-y-0.5 my-1 ${listAlignClass}`}>
             {items.map((itemRuns, iIdx) => (
               <li key={iIdx}>{renderRunsReact(itemRuns, `b${bIdx}-i${iIdx}`)}</li>
             ))}
@@ -443,10 +573,44 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
     const editorRef = useRef<HTMLDivElement>(null);
     const [openPopover, setOpenPopover] = useState<'textColor' | 'bgColor' | null>(null);
     const popoverContainerRef = useRef<HTMLDivElement>(null);
+    const [activeCmds, setActiveCmds] = useState({
+      bold: false,
+      italic: false,
+      underline: false,
+      strike: false,
+      ul: false,
+      ol: false,
+      block: 'p' as 'p' | 'h1' | 'h2',
+    });
 
-    // Keep latest textBox ref for edit-mode initialization without re-syncing on every keystroke
+    // Keep latest textBox ref for edit-mode initialization and synchronous back-to-back updates
     const textBoxRef = useRef(textBox);
     textBoxRef.current = textBox;
+
+    const refreshActiveCmds = () => {
+      const el = editorRef.current;
+      if (!el || !isEditing) return;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) return;
+      try {
+        const rawBlock = String(document.queryCommandValue('formatBlock') || '')
+          .toLowerCase()
+          .replace(/[<>]/g, '');
+        const block: 'p' | 'h1' | 'h2' =
+          rawBlock === 'h1' ? 'h1' : rawBlock === 'h2' || rawBlock === 'h3' ? 'h2' : 'p';
+        setActiveCmds({
+          bold: Boolean(document.queryCommandState('bold')),
+          italic: Boolean(document.queryCommandState('italic')),
+          underline: Boolean(document.queryCommandState('underline')),
+          strike: Boolean(document.queryCommandState('strikeThrough')),
+          ul: Boolean(document.queryCommandState('insertUnorderedList')),
+          ol: Boolean(document.queryCommandState('insertOrderedList')),
+          block,
+        });
+      } catch {
+        // Ignore queryCommand errors in restricted browsers
+      }
+    };
 
     // Populate contentEditable safely when entering edit mode
     useEffect(() => {
@@ -458,6 +622,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
       if (!el) return;
       populateEditorFromTextBox(el, textBoxRef.current);
       requestAnimationFrame(() => {
+        if (!editorRef.current) return;
         el.focus();
         // Place caret at the end of existing text
         const sel = window.getSelection();
@@ -468,7 +633,15 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
           sel.removeAllRanges();
           sel.addRange(range);
         }
+        refreshActiveCmds();
       });
+    }, [isEditing]);
+
+    useEffect(() => {
+      if (!isEditing) return;
+      const onSelChange = () => refreshActiveCmds();
+      document.addEventListener('selectionchange', onSelChange);
+      return () => document.removeEventListener('selectionchange', onSelChange);
     }, [isEditing]);
 
     useEffect(() => {
@@ -501,11 +674,16 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
         ),
       );
 
+    const emitChange = (next: DashboardTextBox) => {
+      textBoxRef.current = next;
+      onChange(next);
+    };
+
     const commitEditorDom = () => {
       const el = editorRef.current;
       if (!el) return;
       const { blocks, text } = serializeEditorToBlocks(el);
-      onChange({ ...textBoxRef.current, blocks, text });
+      emitChange({ ...textBoxRef.current, blocks, text });
     };
 
     const runExecCommand = (command: string, value?: string) => {
@@ -518,17 +696,18 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
         // Ignore unsupported browser commands gracefully
       }
       commitEditorDom();
+      refreshActiveCmds();
     };
 
     const updateFormat = (patch: Partial<DashboardTextFormat>) => {
-      onChange({
+      emitChange({
         ...textBoxRef.current,
         format: { ...textBoxRef.current.format, ...patch },
       });
     };
 
     const applyBlockTag = (tag: 'P' | 'H1' | 'H2') => {
-      runExecCommand('formatBlock', tag);
+      runExecCommand('formatBlock', `<${tag}>`);
     };
 
     const applyTextColor = (hex: string) => {
@@ -554,16 +733,32 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
     };
 
     const handleClearFormatting = () => {
-      runExecCommand('removeFormat');
-      updateFormat({
-        bold: false,
-        italic: false,
-        underline: false,
-        strike: false,
-        textColor: undefined,
-        fontSize: 'base',
-        align: 'left',
+      const el = editorRef.current;
+      if (el) {
+        el.focus();
+        try {
+          document.execCommand('removeFormat', false);
+        } catch {
+          // Ignore unsupported browser commands gracefully
+        }
+      }
+      const nextContent = el ? serializeEditorToBlocks(el) : { blocks: textBoxRef.current.blocks, text: textBoxRef.current.text };
+      emitChange({
+        ...textBoxRef.current,
+        blocks: nextContent.blocks,
+        text: nextContent.text,
+        format: {
+          ...textBoxRef.current.format,
+          bold: false,
+          italic: false,
+          underline: false,
+          strike: false,
+          textColor: undefined,
+          fontSize: 'base',
+          align: 'left',
+        },
       });
+      refreshActiveCmds();
     };
 
     const bodyStyle: React.CSSProperties = {
@@ -571,6 +766,13 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
         ? { color: sanitizeColor(format.textColor) }
         : {}),
     };
+
+    const toolbarBtnClass = (active: boolean) =>
+      `inline-flex h-6 w-6 items-center justify-center rounded cursor-pointer ${
+        active
+          ? 'bg-[#ECFDF5] text-[#065F46]'
+          : 'text-slate-600 hover:bg-slate-200/80 hover:text-slate-900'
+      }`;
 
     return (
       <div
@@ -591,7 +793,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
             <input
               type="text"
               value={textBox.title}
-              onChange={(e) => onChange({ ...textBox, title: e.target.value })}
+              onChange={(e) => emitChange({ ...textBoxRef.current, title: e.target.value })}
               placeholder="Title…"
               aria-label="Text box title"
               className="h-6 w-24 sm:w-28 rounded border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-800 focus:border-[#0D6E52] focus:outline-none"
@@ -604,7 +806,11 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
               type="button"
               onClick={() => applyBlockTag('P')}
               title="Normal paragraph"
-              className="inline-flex h-6 px-1.5 items-center justify-center rounded text-[11px] font-semibold text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 cursor-pointer"
+              className={`inline-flex h-6 px-1.5 items-center justify-center rounded text-[11px] font-semibold cursor-pointer ${
+                activeCmds.block === 'p' && !activeCmds.ul && !activeCmds.ol
+                  ? 'bg-[#ECFDF5] text-[#065F46]'
+                  : 'text-slate-600 hover:bg-slate-200/80 hover:text-slate-900'
+              }`}
             >
               P
             </button>
@@ -612,7 +818,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
               type="button"
               onClick={() => applyBlockTag('H1')}
               title="Heading 1"
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 cursor-pointer"
+              className={toolbarBtnClass(activeCmds.block === 'h1')}
             >
               <Heading1 className="h-3.5 w-3.5" />
             </button>
@@ -620,7 +826,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
               type="button"
               onClick={() => applyBlockTag('H2')}
               title="Heading 2"
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 cursor-pointer"
+              className={toolbarBtnClass(activeCmds.block === 'h2')}
             >
               <Heading2 className="h-3.5 w-3.5" />
             </button>
@@ -648,7 +854,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
               type="button"
               onClick={() => runExecCommand('bold')}
               title="Bold (Ctrl+B)"
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 cursor-pointer"
+              className={toolbarBtnClass(activeCmds.bold)}
             >
               <Bold className="h-3.5 w-3.5" />
             </button>
@@ -656,7 +862,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
               type="button"
               onClick={() => runExecCommand('italic')}
               title="Italic (Ctrl+I)"
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 cursor-pointer"
+              className={toolbarBtnClass(activeCmds.italic)}
             >
               <Italic className="h-3.5 w-3.5" />
             </button>
@@ -664,7 +870,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
               type="button"
               onClick={() => runExecCommand('underline')}
               title="Underline (Ctrl+U)"
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 cursor-pointer"
+              className={toolbarBtnClass(activeCmds.underline)}
             >
               <Underline className="h-3.5 w-3.5" />
             </button>
@@ -672,7 +878,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
               type="button"
               onClick={() => runExecCommand('strikeThrough')}
               title="Strikethrough"
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 cursor-pointer"
+              className={toolbarBtnClass(activeCmds.strike)}
             >
               <Strikethrough className="h-3.5 w-3.5" />
             </button>
@@ -684,7 +890,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
               type="button"
               onClick={() => runExecCommand('insertUnorderedList')}
               title="Bullet list"
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 cursor-pointer"
+              className={toolbarBtnClass(activeCmds.ul)}
             >
               <List className="h-3.5 w-3.5" />
             </button>
@@ -692,7 +898,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
               type="button"
               onClick={() => runExecCommand('insertOrderedList')}
               title="Numbered list"
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200/80 hover:text-slate-900 cursor-pointer"
+              className={toolbarBtnClass(activeCmds.ol)}
             >
               <ListOrdered className="h-3.5 w-3.5" />
             </button>
@@ -860,25 +1066,30 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
           onClick={() => {
             if (!isEditing) onStartEdit();
           }}
-          className={`flex flex-1 min-h-0 flex-col overflow-y-auto p-3 sm:p-4 grid-scroll ${valignClass} ${
-            isEditing ? 'cursor-text' : 'cursor-text'
-          }`}
+          className={`flex flex-1 min-h-0 flex-col overflow-y-auto p-3 sm:p-4 grid-scroll cursor-text ${valignClass}`}
         >
           {isEditing ? (
             <div
+              key="editor"
               ref={editorRef}
               contentEditable
               suppressContentEditableWarning
               role="textbox"
               aria-multiline="true"
               aria-label={textBox.title || 'Dashboard text box editor'}
-              onInput={commitEditorDom}
+              onInput={() => {
+                commitEditorDom();
+                refreshActiveCmds();
+              }}
+              onKeyUp={refreshActiveCmds}
+              onMouseUp={refreshActiveCmds}
               onPaste={(e) => {
                 // Insert plain text safely so pasted HTML never introduces unsafe markup
                 e.preventDefault();
                 const plain = e.clipboardData.getData('text/plain');
                 document.execCommand('insertText', false, plain);
                 commitEditorDom();
+                refreshActiveCmds();
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
@@ -889,17 +1100,21 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
                 }
               }}
               style={bodyStyle}
-              className={`min-h-[96px] w-full outline-none text-slate-800 [&_h1]:text-[1.45em] [&_h1]:font-bold [&_h1]:leading-snug [&_h2]:text-[1.2em] [&_h2]:font-semibold [&_h2]:leading-snug [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-0.5 ${sizeClass} ${alignClass}`}
+              className={`min-h-[96px] w-full outline-none text-slate-800 [&_h1]:text-[1.45em] [&_h1]:font-bold [&_h1]:leading-snug [&_h1]:tracking-tight [&_h1]:mb-1 [&_h2]:text-[1.2em] [&_h2]:font-semibold [&_h2]:leading-snug [&_h2]:mb-1 [&_p]:min-h-[1.3em] [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1 [&_ul]:max-w-full [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1 [&_ol]:max-w-full [&_li]:my-0.5 [&_strong]:font-bold [&_b]:font-bold [&_em]:italic [&_i]:italic [&_u]:underline [&_s]:line-through [&_strike]:line-through ${getEditorListAlignClass(format.align)} ${sizeClass} ${alignClass}`}
             />
           ) : hasContent ? (
             <div
+              key="viewer"
               style={bodyStyle}
               className={`w-full text-slate-800 ${sizeClass} ${alignClass}`}
             >
               {renderBlocksReact(textBox)}
             </div>
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center text-center text-xs text-slate-400 select-none">
+            <div
+              key="empty"
+              className="flex flex-1 flex-col items-center justify-center text-center text-xs text-slate-400 select-none"
+            >
               <p>Click to add text and formatting…</p>
             </div>
           )}
