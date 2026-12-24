@@ -6867,6 +6867,7 @@ export default function App() {
                     workbook={doc.workbook}
                     onUpdateDashboard={handleUpdateDashboard}
                     onJumpToWidget={handleJumpToDashboardWidget}
+                    onNotify={showToast}
                   />
                 </Suspense>
               ) : (

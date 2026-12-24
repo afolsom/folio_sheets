@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   BarChart3,
   Columns2,
+  Download,
   ExternalLink,
   FilePlus2,
   GripVertical,
@@ -41,6 +42,7 @@ import type {
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
 import { DashboardChartModal } from './DashboardChartModal';
+import { DashboardExportModal } from './DashboardExportModal';
 import { DashboardInsightPager } from './DashboardInsightPager';
 import {
   DashboardTextBoxCard,
@@ -55,6 +57,7 @@ interface DashboardViewProps {
   workbook: WorkbookData;
   onUpdateDashboard: (updater: (prev: DashboardConfig) => DashboardConfig) => void;
   onJumpToWidget: (ref: DashboardWidgetRef) => void;
+  onNotify?: (message: string, tone?: 'ok' | 'err') => void;
 }
 
 interface LibraryItem {
@@ -469,8 +472,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   workbook,
   onUpdateDashboard,
   onJumpToWidget,
+  onNotify,
 }) => {
   const [libraryOpen, setLibraryOpen] = useState(true);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [dragOverSlot, setDragOverSlot] = useState<number | null>(null);
   const [draggingFromSlot, setDraggingFromSlot] = useState<number | null>(null);
   const [pickerSlotIndex, setPickerSlotIndex] = useState<number | null>(null);
@@ -522,6 +527,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [sheet.id, activeInsightId]);
 
   useEffect(() => {
+    setExportModalOpen(false);
+  }, [sheet.id]);
+
+  useEffect(() => {
     if (pickerSlotIndex === null) return;
     const onDocDown = (e: MouseEvent) => {
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
@@ -540,7 +549,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Evaluate all referenced non-dashboard sheets (including sheets referenced by inline dashboard charts/pivots).
   const evalCache = useMemo(() => {
     const needed = new Set<string>();
-    const includeAll = Boolean(chartModal?.open);
+    const includeAll = Boolean(chartModal?.open) || exportModalOpen;
     if (includeAll) {
       for (const s of dataSheets) needed.add(s.id);
     } else {
@@ -567,7 +576,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
     }
     return cache;
-  }, [workbook, dataSheets, activeInsight.slots, chartModal?.open]);
+  }, [workbook, dataSheets, activeInsight.slots, chartModal?.open, exportModalOpen]);
 
   // Build live object catalog (existing charts + pivot tables on worksheets)
   const library = useMemo<LibraryItem[]>(() => {
@@ -1193,6 +1202,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setExportModalOpen(true)}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
+            title="Export selected Insight pages to PDF or images"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Export</span>
+          </button>
         </div>
       </div>
 
@@ -1735,6 +1754,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onCreatePivot={handleCreateInlinePivot}
         onChangeSource={handleChangeInlinePivotSource}
         onMovePivot={() => {}}
+      />
+
+      {/* Dashboard Export Modal (Landscape PDF or individual PNG/JPG images) */}
+      <DashboardExportModal
+        open={exportModalOpen}
+        dashboardName={sheet.name}
+        insights={insights}
+        resolveWidget={resolveWidget}
+        renderChartBody={(chart, srcSheet) => (
+          <DashboardChartCardBody
+            chart={chart}
+            sheet={srcSheet}
+            evalValues={evalCache.get(srcSheet.id) ?? EMPTY_EVAL}
+          />
+        )}
+        renderPivotBody={(pivot) => (
+          <DashboardPivotCardBody
+            pivot={pivot}
+            workbook={workbook}
+            evalCache={evalCache}
+          />
+        )}
+        onClose={() => setExportModalOpen(false)}
+        onComplete={(message) => onNotify?.(message, 'ok')}
       />
     </div>
   );
