@@ -2,6 +2,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Database,
   Download,
   FileCode2,
@@ -496,6 +497,58 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     setBuilderSuccess(null);
     setRightMode('create-table');
     requestAnimationFrame(() => tableNameInputRef.current?.focus());
+  };
+
+  const mapToBuilderColumnType = (rawType: string): SqliteColumnType => {
+    const upper = rawType.trim().toUpperCase();
+    if (SQLITE_COLUMN_TYPES.includes(upper as SqliteColumnType)) {
+      return upper as SqliteColumnType;
+    }
+    if (upper.includes('INT')) return 'INTEGER';
+    if (upper.includes('REAL') || upper.includes('FLOA') || upper.includes('DOUB')) return 'REAL';
+    if (upper.includes('NUM') || upper.includes('DEC') || upper.includes('BOOL')) return 'NUMERIC';
+    if (upper.includes('BLOB')) return 'BLOB';
+    return 'TEXT';
+  };
+
+  const handleCopyTableToBuilder = (sourceTable: SqliteTableInfo) => {
+    const existingLower = new Set(tables.map((t) => t.name.toLowerCase()));
+    let candidate = `${sourceTable.name}_copy`;
+    let suffix = 2;
+    while (existingLower.has(candidate.toLowerCase())) {
+      candidate = `${sourceTable.name}_copy_${suffix}`;
+      suffix += 1;
+    }
+
+    const copiedCols: BuilderColumn[] =
+      sourceTable.columns.length > 0
+        ? sourceTable.columns.map((col) => {
+            const mappedType = mapToBuilderColumnType(col.type);
+            return {
+              id: makeColumnId(),
+              name: col.name,
+              type: mappedType,
+              primaryKey: col.pk,
+              autoIncrement: col.autoIncrement && col.pk && mappedType === 'INTEGER',
+              notNull: col.notnull,
+              defaultValue: col.defaultValue ?? '',
+            };
+          })
+        : createStarterColumns();
+
+    setNewTableName(candidate);
+    setBuilderCols(copiedCols);
+    setBuilderError(null);
+    setBuilderSuccess(null);
+    setSqlAc(null);
+    setRightMode('create-table');
+    requestAnimationFrame(() => {
+      const input = tableNameInputRef.current;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
   };
 
   const handleInsertCreateTableTemplate = () => {
@@ -1065,14 +1118,25 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                           </button>
 
                           {t.type === 'table' && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenAddRowForTable(t.name)}
-                              className="rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-white hover:text-[#0D6E52] shrink-0 cursor-pointer"
-                              title={`Add a row to ${t.name}`}
-                            >
-                              + Row
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAddRowForTable(t.name)}
+                                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-white hover:text-[#0D6E52] shrink-0 cursor-pointer"
+                                title={`Add a row to ${t.name}`}
+                              >
+                                + Row
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyTableToBuilder(t)}
+                                className="rounded p-1 text-slate-500 hover:bg-white hover:text-[#0D6E52] shrink-0 cursor-pointer"
+                                title={`Copy ${t.name} structure into New Table editor`}
+                                aria-label={`Copy table ${t.name}`}
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                            </>
                           )}
 
                           <button
