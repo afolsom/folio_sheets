@@ -1,4 +1,6 @@
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
@@ -8,6 +10,7 @@ import {
   FileCode2,
   FilePlus,
   FileText,
+  GripVertical,
   Link2,
   Pencil,
   Play,
@@ -31,6 +34,8 @@ import {
   buildCreateTableSql,
   escapeIdent,
   inferSheetNameFromSql,
+  moveItemByOffset,
+  moveItemToTarget,
 } from '../spreadsheet/sqliteClient';
 import {
   getSqlAutocomplete,
@@ -237,6 +242,12 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   // GUI table builder state
   const [newTableName, setNewTableName] = useState('');
   const [builderCols, setBuilderCols] = useState<BuilderColumn[]>(() => createStarterColumns());
+  const [dragBuilderColId, setDragBuilderColId] = useState<string | null>(null);
+  const [dropBuilderTarget, setDropBuilderTarget] = useState<{
+    id: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const armedBuilderDragRef = useRef<string | null>(null);
   const [builderError, setBuilderError] = useState<string | null>(null);
   const [builderSuccess, setBuilderSuccess] = useState<{ tableName: string; sql: string } | null>(
     null,
@@ -663,6 +674,23 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
 
   const handleRemoveBuilderColumn = (id: string) => {
     setBuilderCols((prev) => (prev.length > 1 ? prev.filter((c) => c.id !== id) : prev));
+    setBuilderError(null);
+    setBuilderSuccess(null);
+  };
+
+  const handleMoveBuilderColumn = (index: number, delta: -1 | 1) => {
+    setBuilderCols((prev) => moveItemByOffset(prev, index, delta));
+    setBuilderError(null);
+    setBuilderSuccess(null);
+  };
+
+  const handleDropBuilderColumn = (targetId: string, position: 'before' | 'after') => {
+    if (!dragBuilderColId || dragBuilderColId === targetId) return;
+    setBuilderCols((prev) => {
+      const fromIndex = prev.findIndex((c) => c.id === dragBuilderColId);
+      const toIndex = prev.findIndex((c) => c.id === targetId);
+      return moveItemToTarget(prev, fromIndex, toIndex, position);
+    });
     setBuilderError(null);
     setBuilderSuccess(null);
   };
@@ -1869,15 +1897,127 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                         {builderCols.map((col, idx) => {
                           const canAutoInc =
                             col.primaryKey && col.type === 'INTEGER' && pkColumnCount === 1;
+                          const canReorder = builderCols.length > 1;
+                          const isDragging = dragBuilderColId === col.id;
+                          const isDropBefore =
+                            dropBuilderTarget?.id === col.id &&
+                            dropBuilderTarget.position === 'before' &&
+                            !isDragging;
+                          const isDropAfter =
+                            dropBuilderTarget?.id === col.id &&
+                            dropBuilderTarget.position === 'after' &&
+                            !isDragging;
                           return (
                             <div
                               key={col.id}
-                              className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 space-y-2"
+                              draggable={canReorder}
+                              onDragStart={(e) => {
+                                if (armedBuilderDragRef.current !== col.id) {
+                                  e.preventDefault();
+                                  return;
+                                }
+                                setDragBuilderColId(col.id);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', col.id);
+                              }}
+                              onDragOver={(e) => {
+                                if (!dragBuilderColId || dragBuilderColId === col.id) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = 'move';
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const position: 'before' | 'after' =
+                                  e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                                setDropBuilderTarget((prev) =>
+                                  prev?.id === col.id && prev.position === position
+                                    ? prev
+                                    : { id: col.id, position },
+                                );
+                              }}
+                              onDragLeave={(e) => {
+                                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                                  setDropBuilderTarget((prev) =>
+                                    prev?.id === col.id ? null : prev,
+                                  );
+                                }
+                              }}
+                              onDrop={(e) => {
+                                if (!dragBuilderColId) return;
+                                e.preventDefault();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const position: 'before' | 'after' =
+                                  e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                                handleDropBuilderColumn(col.id, position);
+                                setDragBuilderColId(null);
+                                setDropBuilderTarget(null);
+                                armedBuilderDragRef.current = null;
+                              }}
+                              onDragEnd={() => {
+                                setDragBuilderColId(null);
+                                setDropBuilderTarget(null);
+                                armedBuilderDragRef.current = null;
+                              }}
+                              onMouseUp={() => {
+                                if (!dragBuilderColId) armedBuilderDragRef.current = null;
+                              }}
+                              className={`relative rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 space-y-2 transition-opacity ${
+                                isDragging ? 'opacity-50' : ''
+                              }`}
                             >
+                              {isDropBefore && (
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute -top-[5px] left-2 right-2 h-[3px] rounded-full bg-[#0D6E52]"
+                                />
+                              )}
+                              {isDropAfter && (
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute -bottom-[5px] left-2 right-2 h-[3px] rounded-full bg-[#0D6E52]"
+                                />
+                              )}
                               <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                                <span className="w-4 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                                  {idx + 1}
-                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {canReorder && (
+                                    <button
+                                      type="button"
+                                      onMouseDown={() => {
+                                        armedBuilderDragRef.current = col.id;
+                                      }}
+                                      className="inline-flex h-7 w-5 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-grab active:cursor-grabbing touch-none"
+                                      title={`Drag to reorder column ${idx + 1}`}
+                                      aria-label={`Drag handle for column ${col.name || idx + 1}`}
+                                    >
+                                      <GripVertical className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                  <span className="w-4 text-center text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                                    {idx + 1}
+                                  </span>
+                                  {canReorder && (
+                                    <div className="flex flex-col gap-0.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={idx === 0}
+                                        onClick={() => handleMoveBuilderColumn(idx, -1)}
+                                        className="inline-flex h-3.5 w-4 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-[#0D6E52] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                                        title={`Move column "${col.name || idx + 1}" up`}
+                                        aria-label={`Move column ${col.name || idx + 1} up`}
+                                      >
+                                        <ArrowUp className="h-2.5 w-2.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === builderCols.length - 1}
+                                        onClick={() => handleMoveBuilderColumn(idx, 1)}
+                                        className="inline-flex h-3.5 w-4 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-[#0D6E52] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                                        title={`Move column "${col.name || idx + 1}" down`}
+                                        aria-label={`Move column ${col.name || idx + 1} down`}
+                                      >
+                                        <ArrowDown className="h-2.5 w-2.5" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
                                 <input
                                   type="text"
                                   value={col.name}

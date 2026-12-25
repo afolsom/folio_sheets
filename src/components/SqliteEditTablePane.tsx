@@ -1,5 +1,17 @@
-import { AlertTriangle, Check, Link2, Plus, Save, Table2, Trash2 } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  GripVertical,
+  Link2,
+  Plus,
+  RotateCcw,
+  Save,
+  Table2,
+  Trash2,
+} from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   SQLITE_COLUMN_TYPES,
   type SqliteColumnInfo,
@@ -7,6 +19,8 @@ import {
   type SqliteForeignKeyRef,
   type SqliteSession,
   type SqliteTableInfo,
+  moveItemByOffset,
+  moveItemToTarget,
 } from '../spreadsheet/sqliteClient';
 
 interface SqliteEditTablePaneProps {
@@ -73,6 +87,17 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
 
   const [renameDraft, setRenameDraft] = useState(table?.name ?? '');
   const [columnDrafts, setColumnDrafts] = useState<Record<string, ColumnDraft>>({});
+  const [columnOrder, setColumnOrder] = useState<string[]>(
+    () => table?.columns.map((c) => c.name) ?? [],
+  );
+  const [dragColName, setDragColName] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    name: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const pendingRenameRef = useRef<{ from: string; to: string } | null>(null);
+  const armedDragColRef = useRef<string | null>(null);
+
   const [confirmDropCol, setConfirmDropCol] = useState<string | null>(null);
   const [confirmDropTable, setConfirmDropTable] = useState(false);
 
@@ -101,24 +126,66 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
   useEffect(() => {
     setRenameDraft(table?.name ?? '');
     const nextDrafts: Record<string, ColumnDraft> = {};
+    const nextOrder: string[] = [];
     for (const col of table?.columns ?? []) {
       nextDrafts[col.name] = draftFromColumn(col);
+      nextOrder.push(col.name);
     }
     setColumnDrafts(nextDrafts);
+    setColumnOrder(nextOrder);
+    pendingRenameRef.current = null;
+    setDragColName(null);
+    setDropTarget(null);
+    armedDragColRef.current = null;
     setConfirmDropCol(null);
     setConfirmDropTable(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [table?.name]);
 
-  // Keep columnDrafts synced with added/removed columns without clobbering unsaved edits on sibling columns
+  // Keep columnDrafts & staged columnOrder synced with added/removed/renamed columns
+  // without clobbering unsaved edits or staged order on sibling columns
   useEffect(() => {
     if (!table) return;
+    const savedNames = table.columns.map((c) => c.name);
+    const savedSet = new Set(savedNames);
+
     setColumnDrafts((prev) => {
       const next: Record<string, ColumnDraft> = {};
       for (const col of table.columns) {
         next[col.name] = prev[col.name] ?? draftFromColumn(col);
       }
       return next;
+    });
+
+    setColumnOrder((prev) => {
+      let base = prev;
+      const pending = pendingRenameRef.current;
+      if (pending && savedSet.has(pending.to) && !savedSet.has(pending.from)) {
+        base = base.map((n) => (n === pending.from ? pending.to : n));
+        pendingRenameRef.current = null;
+      }
+
+      const reconciled: string[] = [];
+      const seen = new Set<string>();
+      for (const name of base) {
+        if (savedSet.has(name) && !seen.has(name)) {
+          reconciled.push(name);
+          seen.add(name);
+        }
+      }
+      for (const name of savedNames) {
+        if (!seen.has(name)) {
+          reconciled.push(name);
+          seen.add(name);
+        }
+      }
+      if (
+        reconciled.length === prev.length &&
+        reconciled.every((n, i) => n === prev[i])
+      ) {
+        return prev;
+      }
+      return reconciled;
     });
   }, [table?.columns]);
 
@@ -128,6 +195,33 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
     setSuccess(null);
     setWarnings([]);
   }, [selectedTableName]);
+
+  const orderedColumns = useMemo(() => {
+    if (!table) return [];
+    const byName = new Map(table.columns.map((c) => [c.name, c]));
+    const result: SqliteColumnInfo[] = [];
+    const seen = new Set<string>();
+    for (const name of columnOrder) {
+      const col = byName.get(name);
+      if (col && !seen.has(name)) {
+        result.push(col);
+        seen.add(name);
+      }
+    }
+    for (const col of table.columns) {
+      if (!seen.has(col.name)) {
+        result.push(col);
+        seen.add(col.name);
+      }
+    }
+    return result;
+  }, [table, columnOrder]);
+
+  const isOrderDirty = useMemo(() => {
+    if (!table) return false;
+    if (orderedColumns.length !== table.columns.length) return false;
+    return orderedColumns.some((col, idx) => col.name !== table.columns[idx].name);
+  }, [table, orderedColumns]);
 
   if (!table) {
     return (
@@ -175,6 +269,9 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
         defaultValue: draft.defaultValue,
       });
       const trimmedNewName = draft.name.trim();
+      if (trimmedNewName !== col.name) {
+        pendingRenameRef.current = { from: col.name, to: trimmedNewName };
+      }
       setColumnDrafts((prev) => {
         const next = { ...prev };
         delete next[col.name];
@@ -192,8 +289,52 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
         trimmedNewName !== col.name ? ` (renamed to "${trimmedNewName}")` : '';
       setSuccess(`Updated field "${col.name}"${renamedNote}.`);
     } catch (err) {
+      pendingRenameRef.current = null;
       setError(err instanceof Error ? err.message : 'Failed to update field.');
     }
+  };
+
+  const handleMoveColumnByOffset = (index: number, delta: -1 | 1) => {
+    clearFeedback();
+    const currentNames = orderedColumns.map((c) => c.name);
+    const nextNames = moveItemByOffset(currentNames, index, delta);
+    if (nextNames !== currentNames) {
+      setColumnOrder(nextNames);
+    }
+  };
+
+  const handleDropColumnOnTarget = (targetName: string, position: 'before' | 'after') => {
+    if (!dragColName || dragColName === targetName) return;
+    clearFeedback();
+    const currentNames = orderedColumns.map((c) => c.name);
+    const fromIndex = currentNames.indexOf(dragColName);
+    const toIndex = currentNames.indexOf(targetName);
+    const nextNames = moveItemToTarget(currentNames, fromIndex, toIndex, position);
+    if (nextNames !== currentNames) {
+      setColumnOrder(nextNames);
+    }
+  };
+
+  const handleSaveColumnOrder = () => {
+    clearFeedback();
+    const nextOrder = orderedColumns.map((c) => c.name);
+    try {
+      const res = session.reorderColumns(table.name, nextOrder);
+      setWarnings(res.warnings);
+      if (res.changed) {
+        void onSchemaChanged();
+        setSuccess(`Saved new column order for "${table.name}".`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save column order.');
+    }
+  };
+
+  const handleRevertColumnOrder = () => {
+    clearFeedback();
+    setColumnOrder(table.columns.map((c) => c.name));
+    setDragColName(null);
+    setDropTarget(null);
   };
 
   const handleDropColumn = (colName: string) => {
@@ -351,15 +492,44 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
 
         {/* Existing Fields Editor */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-slate-800">Data fields</h3>
             <span className="text-[11px] text-slate-500">
-              Change name, data type, default, or delete a field
+              Drag handle or use arrows to reorder · edit name, type, or default
             </span>
           </div>
 
+          {isOrderDirty && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#0D6E52]/40 bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46] dark:border-emerald-500/50 dark:bg-emerald-950/40 dark:text-emerald-200">
+              <div className="min-w-0">
+                <span className="font-semibold">Unsaved column order</span>
+                <span className="ml-1.5 text-[11px] opacity-85">
+                  Rebuilding preserves all rows and constraints.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleRevertColumnOrder}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Revert
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveColumnOrder}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-[#0D6E52] px-2.5 text-[11px] font-semibold text-white hover:bg-[#0A5842] cursor-pointer"
+                >
+                  <Save className="h-3 w-3" />
+                  Save order
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-2">
-            {table.columns.map((col) => {
+            {orderedColumns.map((col, idx) => {
               const draft = columnDrafts[col.name] ?? draftFromColumn(col);
               const dirty = isColumnDirty(col, draft);
               const isConfirmingDrop = confirmDropCol === col.name;
@@ -370,17 +540,126 @@ export const SqliteEditTablePane: React.FC<SqliteEditTablePaneProps> = ({
               const typeOptions = isStandardType
                 ? [...SQLITE_COLUMN_TYPES]
                 : [draft.type, ...SQLITE_COLUMN_TYPES];
+              const isDragging = dragColName === col.name;
+              const isDropBefore =
+                dropTarget?.name === col.name && dropTarget.position === 'before' && !isDragging;
+              const isDropAfter =
+                dropTarget?.name === col.name && dropTarget.position === 'after' && !isDragging;
+              const savedIndex = table.columns.findIndex((c) => c.name === col.name);
+              const movedPosition = savedIndex !== -1 && savedIndex !== idx;
+              const canReorder = orderedColumns.length > 1;
 
               return (
                 <div
                   key={col.name}
-                  className={`rounded-lg border p-2.5 space-y-2 transition-colors ${
-                    dirty
+                  draggable={canReorder}
+                  onDragStart={(e) => {
+                    if (armedDragColRef.current !== col.name) {
+                      e.preventDefault();
+                      return;
+                    }
+                    setDragColName(col.name);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', col.name);
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragColName || dragColName === col.name) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position: 'before' | 'after' =
+                      e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                    setDropTarget((prev) =>
+                      prev?.name === col.name && prev.position === position
+                        ? prev
+                        : { name: col.name, position },
+                    );
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDropTarget((prev) => (prev?.name === col.name ? null : prev));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!dragColName) return;
+                    e.preventDefault();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position: 'before' | 'after' =
+                      e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                    handleDropColumnOnTarget(col.name, position);
+                    setDragColName(null);
+                    setDropTarget(null);
+                    armedDragColRef.current = null;
+                  }}
+                  onDragEnd={() => {
+                    setDragColName(null);
+                    setDropTarget(null);
+                    armedDragColRef.current = null;
+                  }}
+                  onMouseUp={() => {
+                    if (!dragColName) armedDragColRef.current = null;
+                  }}
+                  className={`relative rounded-lg border p-2.5 space-y-2 transition-colors ${
+                    dirty || movedPosition
                       ? 'border-[#0D6E52] bg-[#ECFDF5]/40'
                       : 'border-slate-200 bg-white'
-                  }`}
+                  } ${isDragging ? 'opacity-50' : ''}`}
                 >
+                  {isDropBefore && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-[5px] left-2 right-2 h-[3px] rounded-full bg-[#0D6E52]"
+                    />
+                  )}
+                  {isDropAfter && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -bottom-[5px] left-2 right-2 h-[3px] rounded-full bg-[#0D6E52]"
+                    />
+                  )}
                   <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canReorder && (
+                        <button
+                          type="button"
+                          onMouseDown={() => {
+                            armedDragColRef.current = col.name;
+                          }}
+                          className="inline-flex h-7 w-5 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-grab active:cursor-grabbing touch-none"
+                          title={`Drag to reorder field "${col.name}"`}
+                          aria-label={`Drag handle for field ${col.name}`}
+                        >
+                          <GripVertical className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <span className="w-4 text-center text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                        {idx + 1}
+                      </span>
+                      {canReorder && (
+                        <div className="flex flex-col gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveColumnByOffset(idx, -1)}
+                            className="inline-flex h-3.5 w-4 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-[#0D6E52] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                            title={`Move "${col.name}" up`}
+                            aria-label={`Move column "${col.name}" up`}
+                          >
+                            <ArrowUp className="h-2.5 w-2.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === orderedColumns.length - 1}
+                            onClick={() => handleMoveColumnByOffset(idx, 1)}
+                            className="inline-flex h-3.5 w-4 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-[#0D6E52] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                            title={`Move "${col.name}" down`}
+                            aria-label={`Move column "${col.name}" down`}
+                          >
+                            <ArrowDown className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={draft.name}

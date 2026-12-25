@@ -717,6 +717,52 @@ export class SqliteSession {
     );
   }
 
+  /**
+   * Reorder columns in an existing table inside a single atomic transaction,
+   * preserving all row data, primary keys (including composite order and
+   * AUTOINCREMENT), NOT NULL, DEFAULT, foreign keys, indexes, and triggers.
+   */
+  reorderColumns(tableName: string, orderedColumnNames: string[]): { warnings: string[]; changed: boolean } {
+    const tableInfo = this.listTableSchemas().find(
+      (t) => t.name === tableName && t.type === 'table',
+    );
+    if (!tableInfo) {
+      throw new Error(`Table "${tableName}" does not exist.`);
+    }
+
+    const existingNames = tableInfo.columns.map((c) => c.name);
+    if (orderedColumnNames.length !== existingNames.length) {
+      throw new Error('Column order must include every column in the table exactly once.');
+    }
+
+    const existingSet = new Set(existingNames);
+    const seen = new Set<string>();
+    for (const name of orderedColumnNames) {
+      if (!existingSet.has(name)) {
+        throw new Error(`Column "${name}" does not exist in "${tableName}".`);
+      }
+      if (seen.has(name)) {
+        throw new Error(`Duplicate column "${name}" in requested column order.`);
+      }
+      seen.add(name);
+    }
+
+    const unchanged = existingNames.every((name, idx) => name === orderedColumnNames[idx]);
+    if (unchanged) {
+      return { warnings: [], changed: false };
+    }
+
+    const res = this.rebuildTableSchema(tableName, (cols) => {
+      const byName = new Map(cols.map((c) => [c.name, c]));
+      return orderedColumnNames.map((name) => {
+        const col = byName.get(name)!;
+        return { ...col, sourceName: col.name };
+      });
+    });
+
+    return { warnings: res.warnings, changed: true };
+  }
+
   private rebuildTableSchema(
     tableName: string,
     transform: (
@@ -1257,3 +1303,50 @@ export function coerceValueForSqlite(
   }
   return str;
 }
+
+/**
+ * Move an item within an array by -1 (up) or +1 (down), returning the original
+ * array reference if the move is out of bounds.
+ */
+export function moveItemByOffset<T>(items: T[], index: number, delta: -1 | 1): T[] {
+  const target = index + delta;
+  if (index < 0 || index >= items.length || target < 0 || target >= items.length) {
+    return items;
+  }
+  const next = items.slice();
+  const [moved] = next.splice(index, 1);
+  next.splice(target, 0, moved);
+  return next;
+}
+
+/**
+ * Move an item from `fromIndex` to before or after `toIndex`, returning the
+ * original array reference if the resulting position is unchanged.
+ */
+export function moveItemToTarget<T>(
+  items: T[],
+  fromIndex: number,
+  toIndex: number,
+  position: 'before' | 'after',
+): T[] {
+  if (
+    fromIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex < 0 ||
+    toIndex >= items.length ||
+    fromIndex === toIndex
+  ) {
+    return items;
+  }
+  const next = items.slice();
+  const [moved] = next.splice(fromIndex, 1);
+  let insertIndex = position === 'before' ? toIndex : toIndex + 1;
+  if (fromIndex < insertIndex) {
+    insertIndex -= 1;
+  }
+  insertIndex = Math.max(0, Math.min(next.length, insertIndex));
+  if (insertIndex === fromIndex) return items;
+  next.splice(insertIndex, 0, moved);
+  return next;
+}
+
