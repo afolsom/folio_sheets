@@ -8,6 +8,8 @@ import {
   ExternalLink,
   Filter,
   MapPin,
+  Pencil,
+  Plus,
   Search,
   SlidersHorizontal,
   Table2,
@@ -15,6 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  PIVOT_FORMULA_SNIPPETS,
+  extractPivotFormulaFields,
+  formatPivotFieldToken,
+} from '../spreadsheet/pivotFormula';
 import {
   PIVOT_AGG_OPTIONS,
   PIVOT_FORMAT_OPTIONS,
@@ -24,6 +31,7 @@ import {
   formatPivotLabel,
   getDefaultValueLabel,
   getPivotBounds,
+  previewCalculatedPivotFormula,
   type PivotComputationResult,
 } from '../spreadsheet/pivotTableUtils';
 import { formatRangeA1 } from '../spreadsheet/tableUtils';
@@ -210,15 +218,38 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
   const [expandedValueId, setExpandedValueId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // Inline Calculated Field editor state
+  const [calcEditorOpen, setCalcEditorOpen] = useState(false);
+  const [editingCalcId, setEditingCalcId] = useState<string | null>(null);
+  const [calcName, setCalcName] = useState('');
+  const [calcFormula, setCalcFormula] = useState('');
+  const [calcFormat, setCalcFormat] = useState<NumberFormatType>('auto');
+  const [calcFallback, setCalcFallback] = useState('');
+  const formulaInputRef = useRef<HTMLTextAreaElement>(null);
+
   useEffect(() => {
     setTitleDraft(pivot.name);
     setConfirmDelete(false);
+    setCalcEditorOpen(false);
+    setEditingCalcId(null);
   }, [pivot.id, pivot.name]);
 
   const result = useMemo(() => computePivotTable(pivot, workbook), [pivot, workbook]);
   const hasMissingSet = useMemo(() => new Set(result.missingFields), [result.missingFields]);
   const bounds = getPivotBounds(pivot);
   const boundsLabel = `${ownerSheet.name}!${formatRangeA1(bounds)}`;
+
+  const calcPreview = useMemo(() => {
+    if (!calcEditorOpen) return null;
+    if (!calcFormula.trim()) return null;
+    return previewCalculatedPivotFormula(
+      calcFormula,
+      result.source,
+      pivot.filters,
+      calcFormat,
+      calcFallback,
+    );
+  }, [calcEditorOpen, calcFormula, result.source, pivot.filters, calcFormat, calcFallback]);
 
   const availableFields = useMemo(() => {
     const q = fieldSearch.trim().toLowerCase();
@@ -315,13 +346,93 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
     }));
   };
 
+  const openNewCalcField = () => {
+    setEditingCalcId(null);
+    setCalcName('');
+    setCalcFormula('');
+    setCalcFormat('auto');
+    setCalcFallback('');
+    setCalcEditorOpen(true);
+    setTimeout(() => formulaInputRef.current?.focus(), 0);
+  };
+
+  const openEditCalcField = (vf: PivotValueField) => {
+    setEditingCalcId(vf.id);
+    setCalcName(vf.label?.trim() || vf.field);
+    setCalcFormula(vf.formula ?? '');
+    setCalcFormat(vf.numFormat ?? 'auto');
+    setCalcFallback(vf.errorFallback ?? '');
+    setCalcEditorOpen(true);
+    setExpandedValueId(null);
+    setTimeout(() => formulaInputRef.current?.focus(), 0);
+  };
+
+  const insertIntoFormula = (text: string, cursorOffset = 0) => {
+    const el = formulaInputRef.current;
+    const start = el ? (el.selectionStart ?? calcFormula.length) : calcFormula.length;
+    const end = el ? (el.selectionEnd ?? calcFormula.length) : calcFormula.length;
+    const next = `${calcFormula.slice(0, start)}${text}${calcFormula.slice(end)}`;
+    setCalcFormula(next);
+    const caret = Math.max(0, Math.min(next.length, start + text.length + cursorOffset));
+    requestAnimationFrame(() => {
+      if (formulaInputRef.current) {
+        formulaInputRef.current.focus();
+        formulaInputRef.current.setSelectionRange(caret, caret);
+      }
+    });
+  };
+
+  const saveCalcField = () => {
+    const trimmedName = calcName.trim();
+    const trimmedFormula = calcFormula.trim();
+    if (!trimmedName || !trimmedFormula) return;
+    if (calcPreview && !calcPreview.valid) return;
+
+    if (editingCalcId) {
+      onUpdatePivot(pivot.id, (prev) => ({
+        ...prev,
+        values: prev.values.map((v) =>
+          v.id === editingCalcId
+            ? {
+                ...v,
+                kind: 'calculated' as const,
+                field: trimmedName,
+                label: trimmedName,
+                formula: trimmedFormula,
+                numFormat: calcFormat,
+                errorFallback: calcFallback,
+              }
+            : v,
+        ),
+      }));
+    } else {
+      const nextVf: PivotValueField = {
+        id: createPivotValueId(),
+        kind: 'calculated',
+        field: trimmedName,
+        label: trimmedName,
+        agg: 'sum',
+        showAs: 'value',
+        numFormat: calcFormat,
+        formula: trimmedFormula,
+        errorFallback: calcFallback,
+      };
+      onUpdatePivot(pivot.id, (prev) => ({
+        ...prev,
+        values: [...prev.values, nextVf],
+      }));
+    }
+    setCalcEditorOpen(false);
+    setEditingCalcId(null);
+  };
+
   const removeMissingField = (field: string) => {
     onUpdatePivot(pivot.id, (prev) => ({
       ...prev,
       rows: prev.rows.filter((r) => r !== field),
       columns: prev.columns.filter((c) => c !== field),
       filters: prev.filters.filter((f) => f.field !== field),
-      values: prev.values.filter((v) => v.field !== field),
+      values: prev.values.filter((v) => v.kind === 'calculated' || v.field !== field),
     }));
   };
 
@@ -818,33 +929,252 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
 
         {/* Values */}
         <div className="space-y-1.5">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-            Values ({pivot.values.length})
-          </span>
-          {pivot.values.length === 0 ? (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Values ({pivot.values.length})
+            </span>
+            {!result.source.isMissing && (
+              <button
+                type="button"
+                onClick={openNewCalcField}
+                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#0D6E52] hover:border-[#0D6E52]/50 hover:bg-[#ECFDF5] transition-colors cursor-pointer"
+                title="Add a calculated field using a formula over source fields"
+              >
+                <Plus className="h-2.5 w-2.5" />
+                Calculated
+              </button>
+            )}
+          </div>
+
+          {calcEditorOpen && (
+            <div
+              className="rounded-lg border border-[#0D6E52]/35 bg-white p-2.5 space-y-2.5"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setCalcEditorOpen(false);
+                  setEditingCalcId(null);
+                } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  saveCalcField();
+                }
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-800">
+                  {editingCalcId ? 'Edit calculated field' : 'New calculated field'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCalcEditorOpen(false);
+                    setEditingCalcId(null);
+                  }}
+                  className="rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label="Close calculated field editor"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[10px] font-medium text-slate-500">Field name</label>
+                <input
+                  type="text"
+                  value={calcName}
+                  onChange={(e) => setCalcName(e.target.value)}
+                  placeholder="e.g. Profit Margin"
+                  className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-900 focus:border-[#0D6E52] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {/* Clickable Source Field Chips */}
+              <div className="space-y-1">
+                <span className="block text-[10px] font-medium text-slate-500">
+                  Insert field
+                </span>
+                <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                  {result.source.fields.map((field) => (
+                    <button
+                      key={field}
+                      type="button"
+                      onClick={() => insertIntoFormula(formatPivotFieldToken(field))}
+                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:border-[#0D6E52]/50 hover:bg-[#ECFDF5] hover:text-[#065F46] transition-colors cursor-pointer"
+                      title={`Insert ${formatPivotFieldToken(field)}`}
+                    >
+                      {field}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Formula Bar */}
+              <div className="space-y-1">
+                <label className="block text-[10px] font-medium text-slate-500">Formula</label>
+                <textarea
+                  ref={formulaInputRef}
+                  rows={2}
+                  value={calcFormula}
+                  onChange={(e) => setCalcFormula(e.target.value)}
+                  placeholder="([Revenue] - [Cost]) / [Revenue]"
+                  spellCheck={false}
+                  className="w-full resize-y rounded border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-[11px] leading-snug text-slate-900 focus:border-[#0D6E52] focus:bg-white focus:outline-none"
+                />
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  {['+', '-', '*', '/', '(', ')'].map((op) => (
+                    <button
+                      key={op}
+                      type="button"
+                      onClick={() =>
+                        insertIntoFormula(op === '(' || op === ')' ? op : ` ${op} `)
+                      }
+                      className="h-5 min-w-[20px] rounded border border-slate-200 bg-white px-1 font-mono text-[10px] font-semibold text-slate-600 hover:border-[#0D6E52]/50 hover:text-[#065F46] cursor-pointer"
+                    >
+                      {op}
+                    </button>
+                  ))}
+                  {PIVOT_FORMULA_SNIPPETS.map((sn) => (
+                    <button
+                      key={sn.label}
+                      type="button"
+                      onClick={() => insertIntoFormula(sn.insert, sn.cursorOffset)}
+                      title={sn.title}
+                      className="h-5 rounded border border-slate-200 bg-white px-1.5 font-mono text-[9px] font-semibold text-slate-600 hover:border-[#0D6E52]/50 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                    >
+                      {sn.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Validation & Live Grand-Total Preview */}
+              <div className="min-h-[16px] text-[10px]">
+                {!calcFormula.trim() ? (
+                  <span className="text-slate-400">
+                    Unwrapped [Field] defaults to SUM([Field]) per group
+                  </span>
+                ) : calcPreview && !calcPreview.valid ? (
+                  <span className="text-amber-700 font-medium">{calcPreview.error}</span>
+                ) : calcPreview ? (
+                  <div className="flex items-center justify-between gap-2 text-slate-600">
+                    <span>
+                      Grand total preview
+                      {calcPreview.isFallback && calcPreview.error
+                        ? ` · ${calcPreview.error}`
+                        : ''}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums text-[#065F46]">
+                      {calcPreview.previewText}
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Format & Error Fallback */}
+              <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-2">
+                <div className="space-y-0.5">
+                  <label className="block text-[10px] font-medium text-slate-500">Format</label>
+                  <select
+                    value={calcFormat}
+                    onChange={(e) => setCalcFormat(e.target.value as NumberFormatType)}
+                    className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[11px] text-slate-700 focus:border-[#0D6E52] focus:outline-none"
+                  >
+                    {PIVOT_FORMAT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-0.5">
+                  <label
+                    className="block text-[10px] font-medium text-slate-500"
+                    title="Text displayed for divide-by-zero or invalid results (leave empty for blank)"
+                  >
+                    If error / ÷0
+                  </label>
+                  <input
+                    type="text"
+                    value={calcFallback}
+                    onChange={(e) => setCalcFallback(e.target.value)}
+                    placeholder="Blank"
+                    className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-800 focus:border-[#0D6E52] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Save / Cancel */}
+              <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCalcEditorOpen(false);
+                    setEditingCalcId(null);
+                  }}
+                  className="rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!calcName.trim() || !calcFormula.trim() || Boolean(calcPreview && !calcPreview.valid)}
+                  onClick={saveCalcField}
+                  className="rounded bg-[#0D6E52] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {editingCalcId ? 'Save field' : 'Add field'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pivot.values.length === 0 && !calcEditorOpen ? (
             <div className="rounded-md border border-dashed border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-400">
-              Click <span className="font-semibold">V</span> to aggregate a field
+              Click <span className="font-semibold">V</span> to aggregate a field or{' '}
+              <span className="font-semibold">+ Calculated</span> for a formula
             </div>
           ) : (
             <div className="space-y-1.5">
               {pivot.values.map((vf, idx) => {
                 const isExpanded = expandedValueId === vf.id;
+                const isCalc = vf.kind === 'calculated';
+                const calcHasMissing =
+                  isCalc &&
+                  extractPivotFormulaFields(vf.formula ?? '').some((rf) =>
+                    hasMissingSet.has(rf),
+                  );
+                const rowHasMissing = isCalc ? calcHasMissing : hasMissingSet.has(vf.field);
                 return (
                   <div
                     key={vf.id}
                     className={`rounded-md border p-2 space-y-1.5 ${
-                      hasMissingSet.has(vf.field)
+                      rowHasMissing
                         ? 'border-amber-300 bg-amber-50'
                         : 'border-slate-200 bg-slate-50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span
-                        className="truncate text-xs font-semibold text-slate-800"
-                        title={getDefaultValueLabel(vf)}
-                      >
-                        {vf.field}
-                      </span>
+                      {isCalc ? (
+                        <button
+                          type="button"
+                          onClick={() => openEditCalcField(vf)}
+                          className="flex min-w-0 items-center gap-1.5 text-left cursor-pointer group"
+                          title={`Edit formula: ${vf.formula ?? ''}`}
+                        >
+                          <span className="shrink-0 font-mono text-[10px] font-semibold text-[#0D6E52]">
+                            fx
+                          </span>
+                          <span className="truncate text-xs font-semibold text-slate-800 group-hover:text-[#0D6E52]">
+                            {vf.label?.trim() || vf.field}
+                          </span>
+                        </button>
+                      ) : (
+                        <span
+                          className="truncate text-xs font-semibold text-slate-800"
+                          title={getDefaultValueLabel(vf)}
+                        >
+                          {vf.field}
+                        </span>
+                      )}
                       <div className="flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
@@ -874,40 +1204,67 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            if (editingCalcId === vf.id) {
+                              setCalcEditorOpen(false);
+                              setEditingCalcId(null);
+                            }
                             onUpdatePivot(pivot.id, (prev) => ({
                               ...prev,
                               values: prev.values.filter((v) => v.id !== vf.id),
-                            }))
-                          }
+                            }));
+                          }}
                           className="rounded p-0.5 text-slate-400 hover:text-red-600 cursor-pointer"
                         >
                           <X className="h-3 w-3" />
                         </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        value={vf.agg}
-                        onChange={(e) =>
-                          updateValueField(vf.id, { agg: e.target.value as PivotAggFn })
-                        }
-                        className="flex-1 rounded border border-slate-200 bg-white px-1.5 py-1 text-[11px] font-medium text-slate-700 focus:border-[#0D6E52] focus:outline-none"
-                      >
-                        {PIVOT_AGG_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedValueId(isExpanded ? null : vf.id)}
-                        className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-medium text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
-                      >
-                        {isExpanded ? 'Less' : 'More'}
-                      </button>
-                    </div>
+
+                    {isCalc ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditCalcField(vf)}
+                          className="flex flex-1 min-w-0 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-1 font-mono text-[10px] text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                          title={vf.formula ?? ''}
+                        >
+                          <Pencil className="h-2.5 w-2.5 shrink-0 opacity-60" />
+                          <span className="truncate">{vf.formula || 'Edit formula'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedValueId(isExpanded ? null : vf.id)}
+                          className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-medium text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                        >
+                          {isExpanded ? 'Less' : 'More'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={vf.agg}
+                          onChange={(e) =>
+                            updateValueField(vf.id, { agg: e.target.value as PivotAggFn })
+                          }
+                          className="flex-1 rounded border border-slate-200 bg-white px-1.5 py-1 text-[11px] font-medium text-slate-700 focus:border-[#0D6E52] focus:outline-none"
+                        >
+                          {PIVOT_AGG_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedValueId(isExpanded ? null : vf.id)}
+                          className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-medium text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                        >
+                          {isExpanded ? 'Less' : 'More'}
+                        </button>
+                      </div>
+                    )}
+
                     {isExpanded && (
                       <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
                         <div className="flex items-center justify-between gap-2">
@@ -944,10 +1301,31 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
                             ))}
                           </select>
                         </div>
+                        {isCalc && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] text-slate-500">If error / ÷0</span>
+                            <input
+                              type="text"
+                              value={vf.errorFallback ?? ''}
+                              onChange={(e) =>
+                                updateValueField(vf.id, { errorFallback: e.target.value })
+                              }
+                              placeholder="Blank"
+                              className="w-28 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-800 focus:border-[#0D6E52] focus:outline-none"
+                            />
+                          </div>
+                        )}
                         <input
                           type="text"
                           value={vf.label ?? ''}
-                          onChange={(e) => updateValueField(vf.id, { label: e.target.value })}
+                          onChange={(e) =>
+                            updateValueField(
+                              vf.id,
+                              isCalc
+                                ? { label: e.target.value, field: e.target.value || vf.field }
+                                : { label: e.target.value },
+                            )
+                          }
                           placeholder="Custom label (optional)"
                           className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-800 focus:border-[#0D6E52] focus:outline-none"
                         />

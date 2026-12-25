@@ -27,6 +27,7 @@ import type { StorageBackend, WorkspaceEntry } from '../spreadsheet/types';
 import {
   MAX_SAVED_ROOT_FOLDERS,
   type SavedRootFolder,
+  getSidebarDisplayName,
   isSpreadsheetFile,
   isSqliteFile,
   supportsLocalFolderAccess,
@@ -283,6 +284,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
       const isSupported = isDir || isSpreadsheetFile(entry.name) || isDb;
       const isMenuOpen = menuPath === entry.path;
       const isDropOver = dropTarget === entry.path;
+      const displayName = getSidebarDisplayName(entry.name, entry.type);
 
       return (
         <div key={entry.path}>
@@ -361,7 +363,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
                   )}
                 </>
               )}
-              <span className="truncate">{entry.name}</span>
+              <span className="truncate">{displayName}</span>
               {isSecondary && secondarySide && (
                 <span
                   className="ml-auto shrink-0 text-[10px] font-semibold uppercase tracking-wide text-slate-400"
@@ -383,7 +385,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
                   ? 'opacity-100 bg-slate-200 text-slate-800'
                   : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 text-slate-400 hover:bg-slate-200/80 hover:text-slate-700'
               }`}
-              aria-label={`Actions for ${entry.name}`}
+              aria-label={`Actions for ${displayName}`}
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
@@ -892,7 +894,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
     const isDb = !isDir && isSqliteFile(entry.name);
     const isSheet = !isDir && isSpreadsheetFile(entry.name);
     const out: ContextMenuItem[] = [
-      { type: 'header', id: 'hdr', label: entry.name },
+      { type: 'header', id: 'hdr', label: getSidebarDisplayName(entry.name, entry.type) },
     ];
     if (isDir) {
       out.push(

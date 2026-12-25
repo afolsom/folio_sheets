@@ -4,6 +4,8 @@ import type { FileKind, WorkspaceEntry } from '../spreadsheet/types';
 import {
   baseNameOf,
   collectAllFolders,
+  getSidebarDisplayName,
+  getWorkbookExtension,
   joinPath,
   parentDirOf,
   resolveSaveAsFileName,
@@ -91,7 +93,7 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
     } else if (modal.type === 'move') {
       setDestDir(parentDirOf(modal.entry.path));
     } else if (modal.type === 'rename') {
-      setName(modal.entry.name);
+      setName(getSidebarDisplayName(modal.entry.name, modal.entry.type));
     } else if (modal.type === 'find-replace') {
       setFindStatus('');
     }
@@ -328,11 +330,20 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!name.trim() || name.trim() === baseNameOf(modal.entry.path)) {
+              const trimmed = name.trim();
+              if (!trimmed) {
                 onClose();
                 return;
               }
-              onRenameEntry(modal.entry, name.trim());
+              const origExt =
+                modal.entry.type === 'file' ? getWorkbookExtension(modal.entry.name) : null;
+              const nextName =
+                origExt && !getWorkbookExtension(trimmed) ? `${trimmed}${origExt}` : trimmed;
+              if (nextName === baseNameOf(modal.entry.path)) {
+                onClose();
+                return;
+              }
+              onRenameEntry(modal.entry, nextName);
               onClose();
             }}
           >

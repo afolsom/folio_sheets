@@ -11,6 +11,11 @@ import {
   getTableColumnFields,
   getTableDataBounds,
 } from './tableUtils';
+import {
+  type PivotAstNode,
+  evaluatePivotFormula,
+  parsePivotFormula,
+} from './pivotFormula';
 import type {
   CellAddress,
   CellData,
@@ -77,8 +82,10 @@ export function getAggShortLabel(agg: PivotAggFn): string {
 
 export function getDefaultValueLabel(vf: PivotValueField): string {
   const custom = vf.label?.trim();
-  if (custom) return custom;
-  const base = `${getAggLabel(vf.agg)} of ${vf.field}`;
+  const base =
+    vf.kind === 'calculated'
+      ? custom || vf.field.trim() || 'Calculated field'
+      : custom || `${getAggLabel(vf.agg)} of ${vf.field}`;
   if (vf.showAs === 'pct_total') return `${base} (% total)`;
   if (vf.showAs === 'pct_row') return `${base} (% row)`;
   if (vf.showAs === 'pct_col') return `${base} (% col)`;
@@ -486,7 +493,10 @@ export function formatPivotCellValue(val: number | null, vf: PivotValueField): s
     }).format(val);
   }
   // Auto
-  if (vf.agg === 'count' || vf.agg === 'counta' || vf.agg === 'distinct') {
+  if (
+    vf.kind !== 'calculated' &&
+    (vf.agg === 'count' || vf.agg === 'counta' || vf.agg === 'distinct')
+  ) {
     return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(val);
   }
   const rounded = Math.round(val * 1e6) / 1e6;
@@ -546,14 +556,40 @@ export function computePivotTable(
     }
   }
 
+  type CompiledValueEntry =
+    | { kind: 'field'; colIdx: number }
+    | { kind: 'calculated'; ast: PivotAstNode | null; hasMissingField: boolean };
+
   const activeValues: PivotValueField[] = [];
-  const valueFieldIndices: number[] = [];
+  const compiledValues: CompiledValueEntry[] = [];
   for (const vf of pivot.values) {
-    const idx = getFieldIdx(source, vf.field);
-    if (idx < 0) missingFieldsSet.add(vf.field);
-    else {
+    if (vf.kind === 'calculated') {
+      const parsed = parsePivotFormula(vf.formula ?? '');
+      if (!parsed.ok) {
+        activeValues.push(vf);
+        compiledValues.push({ kind: 'calculated', ast: null, hasMissingField: false });
+        continue;
+      }
+      let missingAny = false;
+      for (const refField of parsed.referencedFields) {
+        if (getFieldIdx(source, refField) < 0) {
+          missingFieldsSet.add(refField);
+          missingAny = true;
+        }
+      }
       activeValues.push(vf);
-      valueFieldIndices.push(idx);
+      compiledValues.push({
+        kind: 'calculated',
+        ast: missingAny ? null : parsed.ast,
+        hasMissingField: missingAny,
+      });
+    } else {
+      const idx = getFieldIdx(source, vf.field);
+      if (idx < 0) missingFieldsSet.add(vf.field);
+      else {
+        activeValues.push(vf);
+        compiledValues.push({ kind: 'field', colIdx: idx });
+      }
     }
   }
 
@@ -740,20 +776,57 @@ export function computePivotTable(
     }
   }
 
-  // Helper to aggregate a given set of row indices for a value field
-  const computeAgg = (indices: number[] | undefined, valueIdx: number): number | null => {
-    if (!indices || indices.length === 0) {
-      const agg = effectiveValues[valueIdx].agg;
-      return agg === 'count' || agg === 'counta' || agg === 'distinct' ? 0 : null;
+  // Helper to evaluate a given bucket of row indices for a value field (standard or calculated)
+  type BucketEval = { value: number | null; displayOverride?: string };
+  const computeBucketValue = (indices: number[] | undefined, valueIdx: number): BucketEval => {
+    const vf = effectiveValues[valueIdx];
+    const compiled = compiledValues[valueIdx];
+    if (compiled.kind === 'calculated') {
+      const fallback = vf.errorFallback ?? '';
+      if (!compiled.ast || compiled.hasMissingField) {
+        return { value: null, displayOverride: fallback };
+      }
+      const cache = new Map<string, number | null>();
+      const resolveAgg = (fieldName: string, aggFn: PivotAggFn): number | null => {
+        const cacheKey = `${fieldName.toLowerCase()}::${aggFn}`;
+        if (cache.has(cacheKey)) return cache.get(cacheKey)!;
+        const cIdx = getFieldIdx(source, fieldName);
+        let resultVal: number | null;
+        if (cIdx < 0) {
+          resultVal = null;
+        } else if (!indices || indices.length === 0) {
+          resultVal = aggFn === 'count' || aggFn === 'counta' || aggFn === 'distinct' ? 0 : null;
+        } else {
+          const cells = indices.map((ri) => filteredRows[ri][cIdx]);
+          resultVal = aggregateCells(cells, aggFn);
+        }
+        cache.set(cacheKey, resultVal);
+        return resultVal;
+      };
+      const evalRes = evaluatePivotFormula(compiled.ast, resolveAgg);
+      if (!evalRes.ok) {
+        return { value: null, displayOverride: fallback };
+      }
+      if (evalRes.displayText !== undefined) {
+        return { value: null, displayOverride: evalRes.displayText };
+      }
+      return { value: evalRes.value };
     }
-    const colIdx = valueFieldIndices[valueIdx];
-    const cells = indices.map((ri) => filteredRows[ri][colIdx]);
-    return aggregateCells(cells, effectiveValues[valueIdx].agg);
+
+    if (!indices || indices.length === 0) {
+      const agg = vf.agg;
+      return {
+        value: agg === 'count' || agg === 'counta' || agg === 'distinct' ? 0 : null,
+      };
+    }
+    const cells = indices.map((ri) => filteredRows[ri][compiled.colIdx]);
+    return { value: aggregateCells(cells, vf.agg) };
   };
 
   // Compute raw matrix values
   const allIndices = filteredRows.map((_, i) => i);
-  const grandTotalsByValue = effectiveValues.map((_, vi) => computeAgg(allIndices, vi));
+  const grandTotalsEval = effectiveValues.map((_, vi) => computeBucketValue(allIndices, vi));
+  const grandTotalsByValue = grandTotalsEval.map((e) => e.value);
 
   const rowSort: PivotRowSort = pivot.sortRows ?? 'asc';
   let rowKeys = Array.from(rowTupleMap.keys());
@@ -763,8 +836,8 @@ export function computePivotTable(
     // Sort by first value field's row total
     const dir = rowSort === 'value_desc' ? -1 : 1;
     rowKeys.sort((a, b) => {
-      const va = computeAgg(rowBuckets.get(a), 0);
-      const vb = computeAgg(rowBuckets.get(b), 0);
+      const va = computeBucketValue(rowBuckets.get(a), 0).value;
+      const vb = computeBucketValue(rowBuckets.get(b), 0).value;
       if (va === null && vb === null) return 0;
       if (va === null) return 1;
       if (vb === null) return -1;
@@ -772,37 +845,52 @@ export function computePivotTable(
     });
   }
 
-  const colTotalsRaw = colKeys.map((cKey) =>
-    effectiveValues.map((_, vi) => computeAgg(colBuckets.get(cKey), vi)),
+  const colTotalsEval = colKeys.map((cKey) =>
+    effectiveValues.map((_, vi) => computeBucketValue(colBuckets.get(cKey), vi)),
   );
 
   const colKeyIndexMap = new Map<string, number>();
   colKeys.forEach((ck, i) => colKeyIndexMap.set(ck, i));
 
-  const applyShowAs = (
-    rawVal: number | null,
+  const formatBucketResult = (
+    evalRes: BucketEval,
     vf: PivotValueField,
     rowTotalForVal: number | null,
     colTotalForVal: number | null,
     grandTotalForVal: number | null,
-  ): number | null => {
-    if (rawVal === null) return null;
+  ): { value: number | null; display: string } => {
     const mode = vf.showAs ?? 'value';
-    if (mode === 'value') return rawVal;
+    if (evalRes.displayOverride !== undefined) {
+      return { value: null, display: evalRes.displayOverride };
+    }
+    if (evalRes.value === null) {
+      return { value: null, display: '' };
+    }
+    if (mode === 'value') {
+      return { value: evalRes.value, display: formatPivotCellValue(evalRes.value, vf) };
+    }
     const denom =
       mode === 'pct_total'
         ? grandTotalForVal
         : mode === 'pct_row'
           ? rowTotalForVal
           : colTotalForVal;
-    if (denom === null || denom === 0) return null;
-    return rawVal / denom;
+    if (denom === null || denom === 0) {
+      return {
+        value: null,
+        display: vf.kind === 'calculated' ? (vf.errorFallback ?? '') : '',
+      };
+    }
+    const ratio = evalRes.value / denom;
+    return { value: ratio, display: formatPivotCellValue(ratio, vf) };
   };
 
   const dataRows: PivotComputedRow[] = rowKeys.map((rKey) => {
     const rTuple = rowTupleMap.get(rKey)!;
     const rMap = buckets.get(rKey);
-    const rowTotalsForVal = effectiveValues.map((_, vi) => computeAgg(rowBuckets.get(rKey), vi));
+    const rowTotalsEval = effectiveValues.map((_, vi) =>
+      computeBucketValue(rowBuckets.get(rKey), vi),
+    );
 
     const values: (number | null)[] = [];
     const displayValues: string[] = [];
@@ -811,29 +899,28 @@ export function computePivotTable(
       const vi = cd.valueIndex;
       const vf = cd.valueField;
       if (cd.isTotalCol) {
-        const raw = rowTotalsForVal[vi];
-        const finalVal = applyShowAs(
-          raw,
+        const res = formatBucketResult(
+          rowTotalsEval[vi],
           vf,
-          rowTotalsForVal[vi],
+          rowTotalsEval[vi].value,
           grandTotalsByValue[vi],
           grandTotalsByValue[vi],
         );
-        values.push(finalVal);
-        displayValues.push(formatPivotCellValue(finalVal, vf));
+        values.push(res.value);
+        displayValues.push(res.display);
       } else {
         const cKey = hasCols ? cd.colValues.join(KEY_SEP) : '__all__';
         const cIdx = colKeyIndexMap.get(cKey) ?? 0;
-        const raw = computeAgg(rMap?.get(cKey), vi);
-        const finalVal = applyShowAs(
-          raw,
+        const evalRes = computeBucketValue(rMap?.get(cKey), vi);
+        const res = formatBucketResult(
+          evalRes,
           vf,
-          rowTotalsForVal[vi],
-          colTotalsRaw[cIdx]?.[vi] ?? null,
+          rowTotalsEval[vi].value,
+          colTotalsEval[cIdx]?.[vi]?.value ?? null,
           grandTotalsByValue[vi],
         );
-        values.push(finalVal);
-        displayValues.push(formatPivotCellValue(finalVal, vf));
+        values.push(res.value);
+        displayValues.push(res.display);
       }
     }
 
@@ -854,29 +941,28 @@ export function computePivotTable(
       const vi = cd.valueIndex;
       const vf = cd.valueField;
       if (cd.isTotalCol) {
-        const raw = grandTotalsByValue[vi];
-        const finalVal = applyShowAs(
-          raw,
+        const res = formatBucketResult(
+          grandTotalsEval[vi],
           vf,
           grandTotalsByValue[vi],
           grandTotalsByValue[vi],
           grandTotalsByValue[vi],
         );
-        values.push(finalVal);
-        displayValues.push(formatPivotCellValue(finalVal, vf));
+        values.push(res.value);
+        displayValues.push(res.display);
       } else {
         const cKey = hasCols ? cd.colValues.join(KEY_SEP) : '__all__';
         const cIdx = colKeyIndexMap.get(cKey) ?? 0;
-        const raw = colTotalsRaw[cIdx]?.[vi] ?? null;
-        const finalVal = applyShowAs(
-          raw,
+        const colEval = colTotalsEval[cIdx]?.[vi] ?? { value: null };
+        const res = formatBucketResult(
+          colEval,
           vf,
           grandTotalsByValue[vi],
-          colTotalsRaw[cIdx]?.[vi] ?? null,
+          colEval.value,
           grandTotalsByValue[vi],
         );
-        values.push(finalVal);
-        displayValues.push(formatPivotCellValue(finalVal, vf));
+        values.push(res.value);
+        displayValues.push(res.display);
       }
     }
     grandTotalRow = {
@@ -901,6 +987,88 @@ export function computePivotTable(
     grandTotalRow,
     hasAnyConfig,
   };
+}
+
+/**
+ * Evaluates a draft calculated-field formula against the pivot's filtered grand-total bucket
+ * for live preview and validation in the Pivot Editor.
+ */
+export function previewCalculatedPivotFormula(
+  formula: string,
+  source: ResolvedPivotSource,
+  filters: SheetPivotTable['filters'],
+  numFormat: NumberFormatType = 'auto',
+  errorFallback = '',
+): { valid: boolean; error?: string; previewText: string; isFallback?: boolean } {
+  const parsed = parsePivotFormula(formula);
+  if (!parsed.ok) {
+    return { valid: false, error: parsed.error, previewText: '' };
+  }
+  const missing = parsed.referencedFields.filter((f) => getFieldIdx(source, f) < 0);
+  if (missing.length > 0) {
+    return {
+      valid: false,
+      error:
+        missing.length === 1
+          ? `Unknown field [${missing[0]}]`
+          : `Unknown fields: ${missing.map((f) => `[${f}]`).join(', ')}`,
+      previewText: '',
+    };
+  }
+  const activeFilterChecks = filters
+    .map((f) => ({ idx: getFieldIdx(source, f.field), allowed: f.allowedValues }))
+    .filter((f) => f.idx >= 0 && f.allowed !== null)
+    .map((f) => ({ idx: f.idx, allowedSet: new Set(f.allowed!) }));
+  const filtered =
+    activeFilterChecks.length === 0
+      ? source.rows
+      : source.rows.filter((row) =>
+          activeFilterChecks.every((chk) => chk.allowedSet.has(row[chk.idx]?.display ?? '')),
+        );
+
+  const cache = new Map<string, number | null>();
+  const resolveAgg = (fieldName: string, aggFn: PivotAggFn): number | null => {
+    const cacheKey = `${fieldName.toLowerCase()}::${aggFn}`;
+    if (cache.has(cacheKey)) return cache.get(cacheKey)!;
+    const cIdx = getFieldIdx(source, fieldName);
+    let val: number | null;
+    if (cIdx < 0) {
+      val = null;
+    } else if (filtered.length === 0) {
+      val = aggFn === 'count' || aggFn === 'counta' || aggFn === 'distinct' ? 0 : null;
+    } else {
+      val = aggregateCells(
+        filtered.map((r) => r[cIdx]),
+        aggFn,
+      );
+    }
+    cache.set(cacheKey, val);
+    return val;
+  };
+
+  const res = evaluatePivotFormula(parsed.ast, resolveAgg);
+  if (!res.ok) {
+    return {
+      valid: true,
+      previewText: errorFallback !== '' ? errorFallback : '(blank)',
+      isFallback: true,
+      error: res.error,
+    };
+  }
+  if (res.displayText !== undefined) {
+    return { valid: true, previewText: res.displayText || '(blank)' };
+  }
+  if (res.value === null) {
+    return { valid: true, previewText: '(blank)' };
+  }
+  const formatted = formatPivotCellValue(res.value, {
+    id: '__preview__',
+    field: '',
+    agg: 'sum',
+    kind: 'calculated',
+    numFormat,
+  });
+  return { valid: true, previewText: formatted || '(blank)' };
 }
 
 /**
@@ -1134,7 +1302,10 @@ function getStyleForPivotValue(vf: PivotValueField): CellStyle {
   if (fmt === 'percent') return { ...base, numFormat: 'percent', decimals: 1 };
   if (fmt === 'integer') return { ...base, numFormat: 'integer' };
   if (fmt === 'number') return { ...base, numFormat: 'number', decimals: 2 };
-  if (vf.agg === 'count' || vf.agg === 'counta' || vf.agg === 'distinct') {
+  if (
+    vf.kind !== 'calculated' &&
+    (vf.agg === 'count' || vf.agg === 'counta' || vf.agg === 'distinct')
+  ) {
     return { ...base, numFormat: 'integer' };
   }
   return { ...base, numFormat: 'auto' };
@@ -1307,8 +1478,11 @@ export function buildPivotCellDataMatrix(
       const cd = result.colDescriptors[vi];
       const valStyle = getStyleForPivotValue(cd.valueField);
       const isTotal = cd.isTotalCol;
+      const numVal = dr.values[vi];
+      const cellRaw =
+        numVal !== null ? numericRawString(numVal) : dr.displayValues[vi] ?? '';
       out.push({
-        raw: numericRawString(dr.values[vi]),
+        raw: cellRaw,
         style: {
           ...valStyle,
           bold: isTotal,
@@ -1343,8 +1517,11 @@ export function buildPivotCellDataMatrix(
       const cd = result.colDescriptors[vi];
       const valStyle = getStyleForPivotValue(cd.valueField);
       const isTotal = cd.isTotalCol;
+      const numVal = result.grandTotalRow.values[vi];
+      const cellRaw =
+        numVal !== null ? numericRawString(numVal) : result.grandTotalRow.displayValues[vi] ?? '';
       out.push({
-        raw: numericRawString(result.grandTotalRow.values[vi]),
+        raw: cellRaw,
         style: {
           ...valStyle,
           bold: true,

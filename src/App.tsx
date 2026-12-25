@@ -8727,15 +8727,6 @@ export default function App() {
                 >
                   <button
                     type="button"
-                    onClick={handleAddSheet}
-                    className="inline-flex h-8 w-8 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
-                    title="Add sheet"
-                    aria-label="Add sheet"
-                  >
-                    <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                  </button>
-                  <button
-                    type="button"
                     onClick={handleAddDashboard}
                     className="inline-flex h-8 sm:h-6 shrink-0 items-center gap-1 rounded-md border border-[#0D6E52]/35 bg-[#ECFDF5] px-2 text-[11px] font-semibold text-[#065F46] hover:bg-[#D1FAE5] hover:border-[#0D6E52]/60 transition-colors cursor-pointer"
                     title="Add a new Dashboard tab for charts and pivot tables"
@@ -8744,6 +8735,16 @@ export default function App() {
                     <Plus className="h-3 w-3 shrink-0" />
                     <LayoutDashboard className="h-3.5 w-3.5 sm:h-3 sm:w-3 shrink-0" />
                     <span className="hidden sm:inline">Dashboard</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddSheet}
+                    className="inline-flex h-8 sm:h-6 shrink-0 items-center gap-1 rounded-md border border-sky-300/80 bg-sky-50 px-2 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 hover:border-sky-400 dark:border-sky-700/60 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60 transition-colors cursor-pointer"
+                    title="Add sheet"
+                    aria-label="Add sheet"
+                  >
+                    <Plus className="h-3 w-3 shrink-0" />
+                    <span>Sheet</span>
                   </button>
                   <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-slate-300" />
 

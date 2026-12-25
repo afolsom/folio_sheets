@@ -176,6 +176,12 @@ export interface PivotValueField {
   label?: string;
   showAs?: PivotShowAs;
   numFormat?: NumberFormatType;
+  /** 'calculated' evaluates `formula` over bucket aggregates; omitted/'field' aggregates `field` */
+  kind?: 'field' | 'calculated';
+  /** Expression referencing bracketed source fields, e.g. ([Revenue] - [Cost]) / [Revenue] */
+  formula?: string;
+  /** Display text shown when a calculated field hits divide-by-zero or an error (defaults to blank) */
+  errorFallback?: string;
 }
 
 export interface PivotFilterField {

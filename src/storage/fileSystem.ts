@@ -224,6 +224,20 @@ export function supportsSaveFilePicker(): boolean {
   return typeof window !== 'undefined' && 'showSaveFilePicker' in window;
 }
 
+const WORKBOOK_EXT_RE = /\.(lgrid\.json|sheet\.json|lgrid)$/i;
+
+export function getWorkbookExtension(name: string): string | null {
+  const match = name.match(WORKBOOK_EXT_RE);
+  return match ? match[0] : null;
+}
+
+export function getSidebarDisplayName(name: string, type: 'file' | 'directory'): string {
+  if (type === 'directory') return name;
+  if (classifyFileKind(name) !== 'workbook') return name;
+  const stripped = name.replace(WORKBOOK_EXT_RE, '');
+  return stripped || name;
+}
+
 export function stripSpreadsheetExtension(name: string): string {
   return name.replace(/\.(lgrid\.json|sheet\.json|lgrid|csv|tsv)$/i, '') || 'Untitled';
 }

@@ -3221,7 +3221,32 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                       p.anchor.row >= 0 &&
                       typeof p.anchor.col === 'number' &&
                       p.anchor.col >= 0;
-                    return hasValidAnchor ? p : { ...p, anchor: { row: 0, col: 0 } };
+                    const sanitizedValues = p.values
+                      .filter(
+                        (v) =>
+                          v &&
+                          typeof v.id === 'string' &&
+                          typeof v.field === 'string' &&
+                          typeof v.agg === 'string',
+                      )
+                      .map((v) => {
+                        if (v.kind === 'calculated') {
+                          return {
+                            ...v,
+                            kind: 'calculated' as const,
+                            formula: typeof v.formula === 'string' ? v.formula : '',
+                            ...(typeof v.errorFallback === 'string'
+                              ? { errorFallback: v.errorFallback }
+                              : {}),
+                          };
+                        }
+                        return v;
+                      });
+                    return {
+                      ...p,
+                      anchor: hasValidAnchor ? p.anchor : { row: 0, col: 0 },
+                      values: sanitizedValues,
+                    };
                   }),
               }
             : {}),
