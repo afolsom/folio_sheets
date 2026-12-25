@@ -2,6 +2,7 @@ import {
   Check,
   Columns3,
   Copy,
+  Database,
   ListPlus,
   Plus,
   Table2,
@@ -95,6 +96,7 @@ export interface TableModalProps {
   onConvertToRange: (sheetId: string, tableId: string) => void;
   onJumpToTable: (sheetId: string, range: NormalizedRange) => void;
   onCopyText: (text: string, label: string) => void;
+  onSendToSqlite?: (tableId: string) => void;
 }
 
 const CUSTOM_OPTION_VALUE = '__foliogrid_custom_value__';
@@ -126,6 +128,7 @@ export const TableModal: React.FC<TableModalProps> = ({
   onConvertToRange,
   onJumpToTable,
   onCopyText,
+  onSendToSqlite,
 }) => {
   const [tab, setTab] = useState<TableModalMode>(initialMode);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(initialTableId ?? null);
@@ -1736,17 +1739,33 @@ export const TableModal: React.FC<TableModalProps> = ({
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onConvertToRange(selectedEntry.sheet.id, selectedEntry.table.id);
-                          onClose();
-                        }}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-md border border-red-200 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Convert to Range
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onConvertToRange(selectedEntry.sheet.id, selectedEntry.table.id);
+                            onClose();
+                          }}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-red-200 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Convert to Range
+                        </button>
+                        {onSendToSqlite && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const id = selectedEntry.table.id;
+                              onClose();
+                              onSendToSqlite(id);
+                            }}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] cursor-pointer"
+                          >
+                            <Database className="h-3.5 w-3.5" />
+                            Send to SQLite…
+                          </button>
+                        )}
+                      </div>
                       <div className="flex items-center gap-2">
                         <button
                           type="button"

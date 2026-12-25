@@ -94,6 +94,9 @@ const PivotEditorDrawer = React.lazy(() =>
 const DashboardView = React.lazy(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView })),
 );
+const SendToSqliteModal = React.lazy(() =>
+  import('./components/SendToSqliteModal').then((m) => ({ default: m.SendToSqliteModal })),
+);
 
 const EMPTY_HIDDEN_ROWS = new Set<number>();
 import {
@@ -351,6 +354,12 @@ export default function App() {
     editingPivotSheetId?: string | null;
   }>({ open: false, mode: 'create', defaultTableId: null, editingPivot: null, editingPivotSheetId: null });
   const [pivotEditorId, setPivotEditorId] = useState<string | null>(null);
+  const [sendToSqliteState, setSendToSqliteState] = useState<{
+    open: boolean;
+    sourceKind: 'table' | 'range';
+    tableId?: string | null;
+    range?: NormalizedRange | null;
+  }>({ open: false, sourceKind: 'range', tableId: null, range: null });
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -8098,6 +8107,16 @@ export default function App() {
             onDownloadSqlDump={handleDownloadSqliteSqlDump}
             onDatabaseChanged={handlePersistSqliteChanges}
             onDisconnect={handleDisconnectSqlite}
+            onSendFromSheet={() => {
+              const selNorm = normalizeRange(selection);
+              setSqliteOpen(false);
+              setSendToSqliteState({
+                open: true,
+                sourceKind: activeTable ? 'table' : 'range',
+                tableId: activeTable?.id ?? null,
+                range: selNorm,
+              });
+            }}
             onInsertResult={(result, tabName, mode, query, options) => {
               const createAsTable = options?.createAsTable ?? true;
               const rawTableLabel = options?.tableName?.trim() || tabName;
@@ -8247,6 +8266,57 @@ export default function App() {
             onConvertToRange={handleConvertTableToRange}
             onJumpToTable={handleJumpToTable}
             onCopyText={handleCopyTableText}
+            onSendToSqlite={(tableId) =>
+              setSendToSqliteState({
+                open: true,
+                sourceKind: 'table',
+                tableId,
+                range: null,
+              })
+            }
+          />
+        )}
+        {sendToSqliteState.open && activeSheet && doc && (
+          <SendToSqliteModal
+            open={sendToSqliteState.open}
+            workbook={doc.workbook}
+            activeSheet={activeSheet}
+            selection={normalizeRange(selection)}
+            initialSourceKind={sendToSqliteState.sourceKind}
+            initialTableId={sendToSqliteState.tableId ?? null}
+            initialRange={sendToSqliteState.range ?? null}
+            activeSqliteSession={sqliteSession}
+            workspaceDbFiles={workspaceDbFiles}
+            backend={backend}
+            localRoot={localRoot}
+            workspaceLabel={backend === 'local' && localRoot ? localRoot.name : 'Browser Workspace'}
+            onClose={() => setSendToSqliteState((prev) => ({ ...prev, open: false }))}
+            onDbUpdated={async ({ sourcePath, fileName, tableName, mode, insertedCount, openInExplorer }) => {
+              if (sqliteSessionRef.current && sourcePath && sqliteSessionRef.current.sourcePath === sourcePath) {
+                setSqliteTables(sqliteSessionRef.current.listTables());
+                setSqliteDirty(false);
+              } else if (sqliteSessionRef.current && !sourcePath) {
+                setSqliteTables(sqliteSessionRef.current.listTables());
+                setSqliteDirty(true);
+              }
+              await refreshTree();
+              if (!openInExplorer) {
+                showToast(
+                  mode === 'create-table'
+                    ? `Created “${tableName}” (${insertedCount.toLocaleString()} ${insertedCount === 1 ? 'row' : 'rows'}) in ${fileName}`
+                    : `Inserted ${insertedCount.toLocaleString()} ${insertedCount === 1 ? 'row' : 'rows'} into “${tableName}”`,
+                );
+              } else if (sourcePath) {
+                if (sqliteSessionRef.current?.sourcePath === sourcePath) {
+                  setSqliteTables(sqliteSessionRef.current.listTables());
+                  setSqliteOpen(true);
+                } else {
+                  await openFile(sourcePath);
+                }
+              } else if (sqliteSessionRef.current) {
+                setSqliteOpen(true);
+              }
+            }}
           />
         )}
         {pivotModalState.open && activeSheet && doc && (
@@ -8507,6 +8577,18 @@ export default function App() {
                     editingPivot: null,
                   }),
               },
+              {
+                id: 'tbl-send-sqlite',
+                label: 'Send table to SQLite…',
+                icon: <Database className="h-3.5 w-3.5" />,
+                onSelect: () =>
+                  setSendToSqliteState({
+                    open: true,
+                    sourceKind: 'table',
+                    tableId: clickedTable.id,
+                    range: null,
+                  }),
+              },
             );
           } else if (!isSingle) {
             items.push(
@@ -8536,6 +8618,18 @@ export default function App() {
                     mode: 'create',
                     defaultTableId: null,
                     editingPivot: null,
+                  }),
+              },
+              {
+                id: 'range-send-sqlite',
+                label: 'Send range to SQLite…',
+                icon: <Database className="h-3.5 w-3.5" />,
+                onSelect: () =>
+                  setSendToSqliteState({
+                    open: true,
+                    sourceKind: 'range',
+                    tableId: null,
+                    range: normalizeRange(selection),
                   }),
               },
             );

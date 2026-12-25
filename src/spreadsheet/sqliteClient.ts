@@ -370,6 +370,123 @@ export class SqliteSession {
     return this.db.getRowsModified();
   }
 
+  /**
+   * Insert many rows atomically inside a single transaction using a prepared
+   * parameterized statement. Skips generated/hidden columns via PRAGMA table_xinfo.
+   */
+  bulkInsertRows(
+    tableName: string,
+    columnNames: string[],
+    rows: Array<Array<string | number | Uint8Array | null>>,
+  ): number {
+    const tableInfo = this.listTableSchemas().find(
+      (t) => t.name === tableName && t.type === 'table',
+    );
+    if (!tableInfo) {
+      throw new Error(`Table "${tableName}" does not exist.`);
+    }
+    const insertableSet = new Set(this.getInsertableColumns(tableName));
+    const validColIndices: number[] = [];
+    const validColNames: string[] = [];
+    for (let i = 0; i < columnNames.length; i++) {
+      const col = columnNames[i];
+      if (!insertableSet.has(col)) {
+        throw new Error(`Column "${col}" is not insertable on table "${tableName}".`);
+      }
+      validColIndices.push(i);
+      validColNames.push(col);
+    }
+    if (rows.length === 0) return 0;
+
+    const sql =
+      validColNames.length === 0
+        ? `INSERT INTO ${escapeIdent(tableName)} DEFAULT VALUES;`
+        : `INSERT INTO ${escapeIdent(tableName)} (${validColNames.map(escapeIdent).join(', ')}) VALUES (${validColNames.map(() => '?').join(', ')});`;
+
+    this.db.run('BEGIN TRANSACTION;');
+    let inserted = 0;
+    try {
+      if (validColNames.length === 0) {
+        for (let r = 0; r < rows.length; r++) {
+          this.db.run(sql);
+          inserted += 1;
+        }
+      } else {
+        const stmt = this.db.prepare(sql);
+        try {
+          for (const row of rows) {
+            const params = validColIndices.map((idx) => (idx < row.length ? row[idx] : null));
+            stmt.run(params);
+            inserted += 1;
+          }
+        } finally {
+          stmt.free();
+        }
+      }
+      this.db.run('COMMIT;');
+      return inserted;
+    } catch (err) {
+      try {
+        this.db.run('ROLLBACK;');
+      } catch {
+        // Ignore rollback failure if transaction already aborted
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Atomically create a new table and insert all rows inside a single transaction.
+   * Rolls back the table creation if any row violates constraints (e.g. NOT NULL / PK).
+   */
+  createTableAndInsertRows(
+    tableName: string,
+    columns: NewColumnDef[],
+    insertColumnNames: string[],
+    rows: Array<Array<string | number | Uint8Array | null>>,
+  ): { sql: string; inserted: number } {
+    const cleanTable = tableName.trim();
+    if (!cleanTable) {
+      throw new Error('Enter a table name.');
+    }
+    if (/^sqlite_/i.test(cleanTable)) {
+      throw new Error('Table names starting with "sqlite_" are reserved by SQLite.');
+    }
+    const existing = this.listTableSchemas();
+    if (existing.some((t) => t.name.toLowerCase() === cleanTable.toLowerCase())) {
+      throw new Error(`A table or view named "${cleanTable}" already exists.`);
+    }
+
+    const ddl = buildCreateTableSql(cleanTable, columns);
+    this.db.run('BEGIN TRANSACTION;');
+    let inserted = 0;
+    try {
+      this.db.run(ddl);
+      if (rows.length > 0 && insertColumnNames.length > 0) {
+        const sql = `INSERT INTO ${escapeIdent(cleanTable)} (${insertColumnNames.map(escapeIdent).join(', ')}) VALUES (${insertColumnNames.map(() => '?').join(', ')});`;
+        const stmt = this.db.prepare(sql);
+        try {
+          for (const row of rows) {
+            const params = insertColumnNames.map((_, idx) => (idx < row.length ? row[idx] : null));
+            stmt.run(params);
+            inserted += 1;
+          }
+        } finally {
+          stmt.free();
+        }
+      }
+      this.db.run('COMMIT;');
+      return { sql: ddl, inserted };
+    } catch (err) {
+      try {
+        this.db.run('ROLLBACK;');
+      } catch {
+        // Ignore rollback failure if transaction already aborted
+      }
+      throw err;
+    }
+  }
+
   renameTable(oldName: string, newName: string): void {
     const cleanNew = newName.trim();
     if (!cleanNew) {
@@ -1024,4 +1141,119 @@ export function inferSheetNameFromSql(sql: string, fallback = 'SQL Query'): stri
   const raw = match ? (match[1] || match[2] || match[3] || match[4]) : '';
   const clean = raw.trim().slice(0, 32);
   return clean || fallback;
+}
+
+/**
+ * Convert a sheet/table/header label into a clean SQLite-friendly identifier.
+ */
+export function sanitizeSqlIdentifier(raw: string, fallback = 'column'): string {
+  let cleaned = raw
+    .trim()
+    .replace(/[\s\-/.]+/g, '_')
+    .replace(/[^A-Za-z0-9_]/g, '')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!cleaned) cleaned = fallback;
+  if (/^\d/.test(cleaned)) cleaned = `c_${cleaned}`;
+  if (/^sqlite_/i.test(cleaned)) cleaned = `tbl_${cleaned}`;
+  return cleaned;
+}
+
+/**
+ * Infer a reasonable SQLite column type from sample cell values.
+ * Checks up to 500 non-empty samples; skips null/undefined/blank/error values.
+ */
+export function inferSqliteColumnType(
+  values: Array<string | number | boolean | null | { error: string }>,
+): SqliteColumnType {
+  let seen = 0;
+  let allInt = true;
+  let allReal = true;
+
+  for (const val of values) {
+    if (seen >= 500) break;
+    if (val === null || val === undefined) continue;
+    if (typeof val === 'object' && 'error' in val) continue;
+    if (typeof val === 'boolean') {
+      seen += 1;
+      allReal = true;
+      continue;
+    }
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val)) continue;
+      seen += 1;
+      if (!Number.isInteger(val)) allInt = false;
+      continue;
+    }
+    const str = String(val).trim();
+    if (!str) continue;
+    seen += 1;
+    // Preserve leading-zero codes (e.g. ZIP codes, SKUs like "00123") as TEXT
+    if (/^0\d+$/.test(str)) {
+      allInt = false;
+      allReal = false;
+      break;
+    }
+    if (/^-?\d+$/.test(str)) {
+      continue;
+    }
+    if (/^-?\d+\.\d+$/.test(str)) {
+      allInt = false;
+      continue;
+    }
+    allInt = false;
+    allReal = false;
+    break;
+  }
+
+  if (seen === 0) return 'TEXT';
+  if (allInt) return 'INTEGER';
+  if (allReal) return 'REAL';
+  return 'TEXT';
+}
+
+/**
+ * Coerce a spreadsheet evaluated value into a SQLite parameter value for the target column affinity.
+ */
+export function coerceValueForSqlite(
+  raw: string | number | boolean | null | { error: string },
+  targetType: string,
+  options?: { emptyAsNull?: boolean; formattedText?: string },
+): string | number | null {
+  const emptyAsNull = options?.emptyAsNull ?? true;
+  const upperType = targetType.trim().toUpperCase();
+  const isInt = upperType.includes('INT');
+  const isNum = isInt || upperType.includes('REAL') || upperType.includes('FLOA') || upperType.includes('DOUB') || upperType.includes('NUM') || upperType.includes('DEC');
+
+  if (raw === null || raw === undefined) {
+    return emptyAsNull ? null : isNum ? null : '';
+  }
+  if (typeof raw === 'object' && 'error' in raw) {
+    return isNum ? null : emptyAsNull ? null : raw.error;
+  }
+  if (typeof raw === 'boolean') {
+    if (isNum) return raw ? 1 : 0;
+    return raw ? 'true' : 'false';
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    if (isInt) return Math.round(raw);
+    if (isNum) return raw;
+    return options?.formattedText !== undefined ? options.formattedText : String(raw);
+  }
+  const str = options?.formattedText !== undefined ? options.formattedText : String(raw);
+  if (str.trim() === '') {
+    return emptyAsNull ? null : isNum ? null : '';
+  }
+  if (isNum) {
+    const cleaned = str.trim().replace(/[$,%\s]/g, '').replace(/,/g, '');
+    if (/^-?\d+(\.\d+)?$/.test(cleaned)) {
+      const parsed = Number(cleaned);
+      if (Number.isFinite(parsed)) {
+        return isInt ? Math.round(parsed) : parsed;
+      }
+    }
+    return str;
+  }
+  return str;
 }

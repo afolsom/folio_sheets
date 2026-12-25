@@ -86,6 +86,7 @@ interface SqliteExplorerModalProps {
   editingLink?: EditingSqlLink | null;
   onCancelEditLink?: () => void;
   onSaveLinkedQuery?: (query: string, alsoRefresh: boolean) => void;
+  onSendFromSheet?: () => void;
 }
 
 interface BuilderColumn extends NewColumnDef {
@@ -167,6 +168,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   editingLink = null,
   onCancelEditLink,
   onSaveLinkedQuery,
+  onSendFromSheet,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const newDbInputRef = useRef<HTMLInputElement>(null);
@@ -1111,15 +1113,27 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                   Tables & Views{' '}
                   <span className="font-normal text-slate-400 tabular-nums">{tables.length}</span>
                 </span>
-                <button
-                  type="button"
-                  onClick={handleOpenCreateTableMode}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#0D6E52] hover:bg-[#D1FAE5] shrink-0 cursor-pointer"
-                  title="Create a new table"
-                >
-                  <Plus className="h-3 w-3" />
-                  New table
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  {hasActiveSheet && onSendFromSheet && (
+                    <button
+                      type="button"
+                      onClick={onSendFromSheet}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70 hover:text-[#0D6E52] shrink-0 cursor-pointer"
+                      title="Create table or insert rows from workbook table or cell range"
+                    >
+                      From sheet
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleOpenCreateTableMode}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#0D6E52] hover:bg-[#D1FAE5] shrink-0 cursor-pointer"
+                    title="Create a new table"
+                  >
+                    <Plus className="h-3 w-3" />
+                    New
+                  </button>
+                </div>
               </div>
 
               <div className="flex-1 overflow-y-auto p-1.5 grid-scroll">
