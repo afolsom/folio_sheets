@@ -11,12 +11,17 @@ import type {
   EvalValue,
   SheetChart,
   SheetData,
+  WorkbookData,
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
 
 interface FloatingChartsLayerProps {
   sheet: SheetData;
   evaluated: Record<string, EvalValue>;
+  workbook?: WorkbookData;
+  evalCache?: Map<string, Record<string, EvalValue>>;
+  /** When true (e.g. range picking), charts fade slightly and let pointer clicks pass through to cells */
+  disabled?: boolean;
   selectedChartId: string | null;
   onSelectChart: (chartId: string) => void;
   onEditChart: (chartId: string) => void;
@@ -40,6 +45,7 @@ interface FloatingChartCardProps {
   chart: SheetChart;
   sheet: SheetData;
   evaluated: Record<string, EvalValue>;
+  sourceLabelPrefix?: string;
   layout: ChartLayout;
   isSelected: boolean;
   isDragging: boolean;
@@ -63,6 +69,7 @@ const FloatingChartCard: React.FC<FloatingChartCardProps> = React.memo(
     chart,
     sheet,
     evaluated,
+    sourceLabelPrefix = '',
     layout,
     isSelected,
     isDragging,
@@ -83,11 +90,17 @@ const FloatingChartCard: React.FC<FloatingChartCardProps> = React.memo(
 
     const rangeLabel = useMemo(
       () =>
-        formatRangeLabel({
+        `${sourceLabelPrefix}${formatRangeLabel({
           start: { row: chart.range.minRow, col: chart.range.minCol },
           end: { row: chart.range.maxRow, col: chart.range.maxCol },
-        }),
-      [chart.range.minRow, chart.range.minCol, chart.range.maxRow, chart.range.maxCol],
+        })}`,
+      [
+        sourceLabelPrefix,
+        chart.range.minRow,
+        chart.range.minCol,
+        chart.range.maxRow,
+        chart.range.maxCol,
+      ],
     );
 
     const chartForRender = useMemo(
@@ -296,6 +309,9 @@ FloatingChartCard.displayName = 'FloatingChartCard';
 export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
   sheet,
   evaluated,
+  workbook,
+  evalCache,
+  disabled = false,
   selectedChartId,
   onSelectChart,
   onEditChart,
@@ -373,41 +389,60 @@ export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
   if (charts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none absolute top-0 left-0 z-[19]">
+    <div
+      className={`pointer-events-none absolute top-0 left-0 z-[19] transition-opacity duration-150 ${
+        disabled ? 'opacity-45 [&_[data-chart-card]]:!pointer-events-none' : ''
+      }`}
+    >
       {charts.map((chart) => {
         const baseLayout = resolvedLayouts.get(chart.id)!;
         const activeLayout = drag?.id === chart.id ? drag.liveLayout : baseLayout;
+        const resolvedSheet =
+          chart.sourceSheetId && workbook
+            ? workbook.sheets.find((s) => s.id === chart.sourceSheetId && !s.dashboard) ?? sheet
+            : sheet;
+        const resolvedEval =
+          resolvedSheet.id === sheet.id ? evaluated : (evalCache?.get(resolvedSheet.id) ?? {});
+        const sourcePrefix =
+          resolvedSheet.id !== sheet.id ? `${resolvedSheet.name}!` : '';
         return (
           <FloatingChartCard
             key={chart.id}
             chart={chart}
-            sheet={sheet}
-            evaluated={evaluated}
+            sheet={resolvedSheet}
+            evaluated={resolvedEval}
+            sourceLabelPrefix={sourcePrefix}
             layout={activeLayout}
-            isSelected={selectedChartId === chart.id}
+            isSelected={!disabled && selectedChartId === chart.id}
             isDragging={drag?.id === chart.id}
-            isConfirmingDelete={confirmDeleteId === chart.id}
+            isConfirmingDelete={!disabled && confirmDeleteId === chart.id}
             onSelect={() => {
+              if (disabled) return;
               if (selectedChartId !== chart.id) {
                 setConfirmDeleteId(null);
                 onSelectChart(chart.id);
               }
             }}
             onEdit={() => {
+              if (disabled) return;
               setConfirmDeleteId(null);
               onEditChart(chart.id);
             }}
             onDuplicate={() => {
+              if (disabled) return;
               setConfirmDeleteId(null);
               onDuplicateChart(chart.id);
             }}
-            onRequestDelete={() => setConfirmDeleteId(chart.id)}
+            onRequestDelete={() => {
+              if (!disabled) setConfirmDeleteId(chart.id);
+            }}
             onConfirmDelete={() => {
               setConfirmDeleteId(null);
               onDeleteChart(chart.id);
             }}
             onCancelDelete={() => setConfirmDeleteId(null)}
             onPointerStart={(e, mode, initialLayout) => {
+              if (disabled) return;
               e.stopPropagation();
               e.preventDefault();
               onSelectChart(chart.id);
@@ -423,7 +458,9 @@ export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
               });
             }}
             onContextMenu={
-              onChartContextMenu ? (e) => onChartContextMenu(e, chart.id) : undefined
+              !disabled && onChartContextMenu
+                ? (e) => onChartContextMenu(e, chart.id)
+                : undefined
             }
           />
         );

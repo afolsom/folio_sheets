@@ -29,6 +29,13 @@ import {
   type PivotComputationResult,
 } from '../spreadsheet/pivotTableUtils';
 import type {
+  DashCellRangeDraftSnapshot,
+  DashChartDraftSnapshot,
+  PivotModalDraftSnapshot,
+  RangePickDraftSnapshot,
+  RangePickKind,
+} from '../spreadsheet/rangePicker';
+import type {
   DashboardCellRange,
   DashboardConfig,
   DashboardInsight,
@@ -36,6 +43,7 @@ import type {
   DashboardTextBox,
   DashboardWidgetRef,
   EvalValue,
+  NormalizedRange,
   PivotSource,
   SheetChart,
   SheetData,
@@ -59,6 +67,17 @@ interface DashboardViewProps {
   sheet: SheetData;
   dashboard: DashboardConfig;
   workbook: WorkbookData;
+  pendingRestore?: RangePickDraftSnapshot | null;
+  onClearPendingRestore?: () => void;
+  onStartRangePick?: (
+    target: 'pivot-source' | 'dash-chart' | 'dash-cell-range',
+    kind: RangePickKind,
+    label: string,
+    initialSheetId: string,
+    initialRange: NormalizedRange,
+    snapshot: RangePickDraftSnapshot,
+    originInsightId: string | null,
+  ) => void;
   onUpdateDashboard: (updater: (prev: DashboardConfig) => DashboardConfig) => void;
   onJumpToWidget: (ref: DashboardWidgetRef) => void;
   onNotify?: (message: string, tone?: 'ok' | 'err') => void;
@@ -490,6 +509,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   sheet,
   dashboard,
   workbook,
+  pendingRestore = null,
+  onClearPendingRestore,
+  onStartRangePick,
   onUpdateDashboard,
   onJumpToWidget,
   onNotify,
@@ -544,17 +566,62 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
   const activeInsight = insights[activeInsightIdx] ?? insights[0];
 
+  const [restoredChartDraft, setRestoredChartDraft] = useState<DashChartDraftSnapshot | null>(null);
+  const [restoredPivotDraft, setRestoredPivotDraft] = useState<PivotModalDraftSnapshot | null>(null);
+  const [restoredCellRangeDraft, setRestoredCellRangeDraft] = useState<DashCellRangeDraftSnapshot | null>(null);
+
   // Reset dashboard-local UI state when switching to a different dashboard tab or Insight page
   useEffect(() => {
     setChartModal(null);
     setPivotModal(null);
     setCellRangeModal(null);
+    setRestoredChartDraft(null);
+    setRestoredPivotDraft(null);
+    setRestoredCellRangeDraft(null);
     setEditingInlinePivotId(null);
     setEditingTextBoxId(null);
     setPickerSlotIndex(null);
     setDragOverSlot(null);
     setDraggingFromSlot(null);
   }, [sheet.id, activeInsightId]);
+
+  // Restore modal with picked range/cell when returning from visual workbook picking
+  useEffect(() => {
+    if (!pendingRestore) return;
+    if (pendingRestore.target === 'dash-chart') {
+      const data = pendingRestore.data;
+      setRestoredChartDraft(data);
+      setChartModal({
+        open: true,
+        mode: data.mode,
+        targetSlotIdx: data.slotIndex,
+        inlineId: data.widgetId ?? undefined,
+        sourceSheetId: data.sourceSheetId,
+        sourceTableId: data.sourceKind === 'table' ? data.selectedTableId || undefined : undefined,
+        chart: data.draft,
+      });
+    } else if (pendingRestore.target === 'dash-cell-range') {
+      const data = pendingRestore.data;
+      setRestoredCellRangeDraft(data);
+      setCellRangeModal({
+        open: true,
+        mode: data.mode,
+        targetSlotIdx: data.slotIndex,
+        inlineId: data.widgetId ?? undefined,
+        cellRange: data.initialCellRange ?? undefined,
+      });
+    } else if (pendingRestore.target === 'pivot-source') {
+      const data = pendingRestore.data;
+      setRestoredPivotDraft(data);
+      setPivotModal({
+        open: true,
+        mode: data.mode === 'change-source' ? 'change-source' : 'create',
+        targetSlotIdx: data.dashSlotIndex ?? null,
+        inlineId: data.dashWidgetId ?? undefined,
+        editingPivot: data.editingPivot ?? undefined,
+      });
+    }
+  }, [pendingRestore]);
 
   useEffect(() => {
     setExportModalOpen(false);
@@ -1945,8 +2012,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         initialSourceSheetId={chartModal?.sourceSheetId}
         initialSourceTableId={chartModal?.sourceTableId}
         initialChart={chartModal?.chart}
+        restoredDraft={restoredChartDraft}
+        onStartRangePick={
+          onStartRangePick && chartModal
+            ? (initialSheetId, initialRange, partial) => {
+                const fullSnapshot: DashChartDraftSnapshot = {
+                  ...partial,
+                  mode: chartModal.mode,
+                  slotIndex: chartModal.targetSlotIdx,
+                  widgetId: chartModal.inlineId ?? null,
+                };
+                setChartModal(null);
+                setRestoredChartDraft(null);
+                onStartRangePick(
+                  'dash-chart',
+                  'range',
+                  'Pick chart data range',
+                  initialSheetId,
+                  initialRange,
+                  { target: 'dash-chart', data: fullSnapshot },
+                  activeInsightId ?? null,
+                );
+              }
+            : undefined
+        }
         onSave={handleSaveInlineChart}
-        onClose={() => setChartModal(null)}
+        onClose={() => {
+          setChartModal(null);
+          setRestoredChartDraft(null);
+          onClearPendingRestore?.();
+        }}
       />
 
       {/* Dashboard-owned Pivot Source Modal */}
@@ -1959,7 +2054,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         defaultSelection={null}
         editingPivot={pivotModal?.editingPivot ?? null}
         hideDestination
-        onClose={() => setPivotModal(null)}
+        restoredDraft={restoredPivotDraft}
+        onStartRangePick={
+          onStartRangePick && pivotModal
+            ? (_target, kind, label, initialSheetId, initialRange, snapshot) => {
+                const fullSnapshot: PivotModalDraftSnapshot = {
+                  ...snapshot,
+                  hideDestination: true,
+                  dashSlotIndex: pivotModal.targetSlotIdx,
+                  dashWidgetId: pivotModal.inlineId ?? null,
+                };
+                setPivotModal(null);
+                setRestoredPivotDraft(null);
+                onStartRangePick(
+                  'pivot-source',
+                  kind,
+                  label,
+                  initialSheetId,
+                  initialRange,
+                  { target: 'pivot-source', data: fullSnapshot },
+                  activeInsightId ?? null,
+                );
+              }
+            : undefined
+        }
+        onClose={() => {
+          setPivotModal(null);
+          setRestoredPivotDraft(null);
+          onClearPendingRestore?.();
+        }}
         onCreatePivot={handleCreateInlinePivot}
         onChangeSource={handleChangeInlinePivotSource}
         onMovePivot={() => {}}
@@ -1972,8 +2095,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         workbook={workbook}
         evalCache={evalCache}
         initialCellRange={cellRangeModal?.cellRange}
+        restoredDraft={restoredCellRangeDraft}
+        onStartRangePick={
+          onStartRangePick && cellRangeModal
+            ? (initialSheetId, initialRange, partial) => {
+                const fullSnapshot: DashCellRangeDraftSnapshot = {
+                  ...partial,
+                  mode: cellRangeModal.mode,
+                  slotIndex: cellRangeModal.targetSlotIdx,
+                  widgetId: cellRangeModal.inlineId ?? null,
+                  initialCellRange: cellRangeModal.cellRange ?? null,
+                };
+                setCellRangeModal(null);
+                setRestoredCellRangeDraft(null);
+                onStartRangePick(
+                  'dash-cell-range',
+                  'range',
+                  'Pick cell range to display',
+                  initialSheetId,
+                  initialRange,
+                  { target: 'dash-cell-range', data: fullSnapshot },
+                  activeInsightId ?? null,
+                );
+              }
+            : undefined
+        }
         onSave={handleSaveCellRange}
-        onClose={() => setCellRangeModal(null)}
+        onClose={() => {
+          setCellRangeModal(null);
+          setRestoredCellRangeDraft(null);
+          onClearPendingRestore?.();
+        }}
       />
 
       {/* Dashboard Export Modal (Landscape PDF or individual PNG/JPG images) */}

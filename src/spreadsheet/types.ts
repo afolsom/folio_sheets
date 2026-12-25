@@ -89,6 +89,8 @@ export interface SheetChart {
   id: string;
   title: string;
   type: ChartType;
+  /** Optional workbook sheet ID where chart data lives (omitted = owning sheet) */
+  sourceSheetId?: string;
   range: NormalizedRange;
   firstRowHeader: boolean;
   palette: ChartPaletteId;

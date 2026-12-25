@@ -65,6 +65,7 @@ import {
   getDropdownColorPreset,
   pickNextDropdownColor,
 } from './spreadsheet/dropdownUtils';
+import { FloatingRangePickerBar } from './components/FloatingRangePickerBar';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -76,6 +77,14 @@ import {
   type FormulaAutocompleteItem,
   analyzeFormulaAtCaret,
 } from './spreadsheet/formulaDocs';
+import {
+  type PivotModalDraftSnapshot,
+  type RangePickDraftSnapshot,
+  type RangePickKind,
+  type RangePickSession,
+  type SheetChartDraftSnapshot,
+  normalizePickedRange,
+} from './spreadsheet/rangePicker';
 
 function lazyWithRetry<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T }>,
@@ -207,6 +216,7 @@ import type {
   DashboardConfig,
   DashboardWidgetRef,
   HorizontalAlign,
+  EvalValue,
   NormalizedRange,
   NumberFormatType,
   OpenDocument,
@@ -447,6 +457,15 @@ export default function App() {
   } | null>(null);
   const [selectedChartId, setSelectedChartId] = useState<string | null>(null);
   const [editingChartId, setEditingChartId] = useState<string | null>(null);
+  const [rangePickSession, setRangePickSession] = useState<RangePickSession | null>(null);
+  const [pendingSheetChartDraft, setPendingSheetChartDraft] =
+    useState<SheetChartDraftSnapshot | null>(null);
+  const [pendingPivotDraft, setPendingPivotDraft] =
+    useState<PivotModalDraftSnapshot | null>(null);
+  const [pendingDashRestore, setPendingDashRestore] = useState<{
+    sheetId: string;
+    snapshot: RangePickDraftSnapshot;
+  } | null>(null);
   const [editSelectAllSeq, setEditSelectAllSeq] = useState(0);
   const [dropdownManagerOpen, setDropdownManagerOpen] = useState(false);
   const [dropdownAnchorRect, setDropdownAnchorRect] = useState<DOMRect | null>(null);
@@ -651,6 +670,34 @@ export default function App() {
     return result;
   }, [activeSheet, doc?.workbook]);
   const evaluated = evalResult.values;
+
+  // Eval cache for cross-sheet worksheet charts (only evaluates external sheets when needed)
+  const chartEvalCache = useMemo(() => {
+    const map = new Map<string, Record<string, EvalValue>>();
+    if (!activeSheet) return map;
+    map.set(activeSheet.id, evaluated);
+    if (!doc?.workbook) return map;
+    const neededIds = new Set<string>();
+    if (chartsOpen) {
+      for (const s of doc.workbook.sheets) {
+        if (!s.dashboard && s.id !== activeSheet.id) neededIds.add(s.id);
+      }
+    } else if (activeSheet.charts?.length) {
+      for (const c of activeSheet.charts) {
+        if (c.sourceSheetId && c.sourceSheetId !== activeSheet.id) {
+          neededIds.add(c.sourceSheetId);
+        }
+      }
+    }
+    if (neededIds.size > 0) {
+      for (const s of doc.workbook.sheets) {
+        if (neededIds.has(s.id)) {
+          map.set(s.id, evaluateSheetWithSpills(s, doc.workbook).values);
+        }
+      }
+    }
+    return map;
+  }, [activeSheet, evaluated, doc?.workbook, chartsOpen]);
 
   const workbookTableCount = useMemo(
     () => (doc?.workbook.sheets ?? []).reduce((sum, s) => sum + (s.tables?.length ?? 0), 0),
@@ -3338,8 +3385,11 @@ export default function App() {
   const selectedChartRange = useMemo(() => {
     if (!selectedChartId || !activeSheet?.charts) return null;
     const found = activeSheet.charts.find((c) => c.id === selectedChartId);
-    return found ? found.range : null;
-  }, [selectedChartId, activeSheet?.charts]);
+    if (!found) return null;
+    // Only highlight on the grid when the chart's source sheet is the currently active sheet
+    const resolvedSourceId = found.sourceSheetId ?? activeSheet.id;
+    return resolvedSourceId === activeSheet.id ? found.range : null;
+  }, [selectedChartId, activeSheet?.charts, activeSheet?.id]);
 
   const handleSaveChart = useCallback(
     (chart: SheetChart) => {
@@ -7282,6 +7332,258 @@ export default function App() {
     [updateActiveSheet],
   );
 
+  // --- Visual cross-workbook range & cell picker ---
+  const docPathForPickReset = doc?.path ?? null;
+  useEffect(() => {
+    setRangePickSession(null);
+    setPendingSheetChartDraft(null);
+    setPendingPivotDraft(null);
+    setPendingDashRestore(null);
+  }, [docPathForPickReset]);
+
+  // Keep live picked sheet & range synced with user clicks/drags and bottom tab switches
+  useEffect(() => {
+    if (!rangePickSession || !activeSheet || activeSheet.dashboard) return;
+    const norm = normalizePickedRange(normalizeRange(selection), rangePickSession.kind);
+    if (
+      rangePickSession.pickedSheetId !== activeSheet.id ||
+      rangePickSession.pickedRange.minRow !== norm.minRow ||
+      rangePickSession.pickedRange.maxRow !== norm.maxRow ||
+      rangePickSession.pickedRange.minCol !== norm.minCol ||
+      rangePickSession.pickedRange.maxCol !== norm.maxCol
+    ) {
+      setRangePickSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              pickedSheetId: activeSheet.id,
+              pickedRange: norm,
+            }
+          : null,
+      );
+    }
+  }, [rangePickSession, activeSheet, selection]);
+
+  const startRangePick = useCallback(
+    (params: {
+      target: RangePickSession['target'];
+      kind: RangePickKind;
+      label: string;
+      initialSheetId: string;
+      initialRange: NormalizedRange;
+      snapshot: RangePickDraftSnapshot;
+      originInsightId?: string | null;
+    }) => {
+      if (!doc || !activeSheet) return;
+      if (editingCell) cancelEdit();
+      setCellDropdownPopover(null);
+      setOpenFilterMenu(null);
+      setOpenTableFormatMenu(null);
+
+      const dataSheets = doc.workbook.sheets.filter((s) => !s.dashboard);
+      const targetSheet =
+        dataSheets.find((s) => s.id === params.initialSheetId) ?? dataSheets[0];
+      if (!targetSheet) return;
+
+      const rawNorm = normalizePickedRange(params.initialRange, params.kind);
+      const maxR = Math.max(0, targetSheet.rowCount - 1);
+      const maxC = Math.max(0, targetSheet.colCount - 1);
+      const clamped: NormalizedRange = {
+        minRow: Math.min(rawNorm.minRow, maxR),
+        maxRow: Math.min(rawNorm.maxRow, maxR),
+        minCol: Math.min(rawNorm.minCol, maxC),
+        maxCol: Math.min(rawNorm.maxCol, maxC),
+      };
+
+      setPendingSheetChartDraft(null);
+      setPendingPivotDraft(null);
+      setPendingDashRestore(null);
+
+      setRangePickSession({
+        target: params.target,
+        kind: params.kind,
+        label: params.label,
+        originSheetId: activeSheet.id,
+        originInsightId: params.originInsightId ?? null,
+        pickedSheetId: targetSheet.id,
+        pickedRange: clamped,
+        snapshot: params.snapshot,
+      });
+
+      if (targetSheet.id !== activeSheet.id) {
+        updateWorkbook((wb) => ({ ...wb, activeSheetId: targetSheet.id }), false);
+      }
+      setSelection({
+        start: { row: clamped.minRow, col: clamped.minCol },
+        end: { row: clamped.maxRow, col: clamped.maxCol },
+      });
+    },
+    [doc, activeSheet, editingCell, cancelEdit, updateWorkbook],
+  );
+
+  const restoreOriginAfterPick = useCallback(
+    (
+      session: RangePickSession,
+      snapshot: RangePickDraftSnapshot,
+    ) => {
+      if (!doc) return;
+      const originExists = doc.workbook.sheets.some((s) => s.id === session.originSheetId);
+      const targetOriginId = originExists
+        ? session.originSheetId
+        : doc.workbook.sheets[0]?.id ?? session.pickedSheetId;
+
+      if (
+        doc.workbook.activeSheetId !== targetOriginId ||
+        session.originInsightId
+      ) {
+        updateWorkbook(
+          (wb) => ({
+            ...wb,
+            activeSheetId: targetOriginId,
+            sheets: session.originInsightId
+              ? wb.sheets.map((s) =>
+                  s.id === targetOriginId && s.dashboard
+                    ? {
+                        ...s,
+                        dashboard: {
+                          ...s.dashboard,
+                          activeInsightId: session.originInsightId ?? s.dashboard.activeInsightId,
+                        },
+                      }
+                    : s,
+                )
+              : wb.sheets,
+          }),
+          false,
+        );
+      }
+
+      if (snapshot.target === 'sheet-chart') {
+        setPendingSheetChartDraft(snapshot.data);
+        setEditingChartId(snapshot.data.editingChartId);
+        setChartsOpen(true);
+      } else if (
+        (snapshot.target === 'pivot-source' || snapshot.target === 'pivot-dest') &&
+        snapshot.data.hideDestination
+      ) {
+        setPendingDashRestore({ sheetId: targetOriginId, snapshot });
+      } else if (snapshot.target === 'pivot-source' || snapshot.target === 'pivot-dest') {
+        setPendingPivotDraft(snapshot.data);
+        setPivotModalState({
+          open: true,
+          mode: snapshot.data.mode,
+          defaultTableId: snapshot.data.defaultTableId ?? null,
+          editingPivot: snapshot.data.editingPivot,
+          editingPivotSheetId: snapshot.data.editingPivotSheetId ?? null,
+        });
+      } else if (snapshot.target === 'dash-chart' || snapshot.target === 'dash-cell-range') {
+        setPendingDashRestore({ sheetId: targetOriginId, snapshot });
+      }
+    },
+    [doc, updateWorkbook],
+  );
+
+  const confirmRangePick = useCallback(() => {
+    if (!rangePickSession || !doc) return;
+    const session = rangePickSession;
+    const pickedSheet = doc.workbook.sheets.find((s) => s.id === session.pickedSheetId);
+    const pickedSheetName = pickedSheet?.name ?? 'Sheet';
+    const norm = normalizePickedRange(session.pickedRange, session.kind);
+    const a1 = formatRangeA1(norm);
+
+    let updatedSnapshot: RangePickDraftSnapshot = session.snapshot;
+    if (session.snapshot.target === 'sheet-chart') {
+      const data = session.snapshot.data;
+      const isCrossSheet = session.pickedSheetId !== session.originSheetId;
+      updatedSnapshot = {
+        target: 'sheet-chart',
+        data: {
+          ...data,
+          sourceSheetId: session.pickedSheetId,
+          rangeText: a1,
+          draft: {
+            ...data.draft,
+            sourceSheetId: isCrossSheet ? session.pickedSheetId : undefined,
+            range: norm,
+          },
+        },
+      };
+    } else if (session.snapshot.target === 'pivot-source') {
+      const data = session.snapshot.data;
+      updatedSnapshot = {
+        target: 'pivot-source',
+        data: {
+          ...data,
+          sourceKind: 'range',
+          selectedSheetId: session.pickedSheetId,
+          rangeInput: a1,
+        },
+      };
+    } else if (session.snapshot.target === 'pivot-dest') {
+      const data = session.snapshot.data;
+      updatedSnapshot = {
+        target: 'pivot-dest',
+        data: {
+          ...data,
+          destSheetId: session.pickedSheetId,
+          anchorInput: a1,
+        },
+      };
+    } else if (session.snapshot.target === 'dash-chart') {
+      const data = session.snapshot.data;
+      updatedSnapshot = {
+        target: 'dash-chart',
+        data: {
+          ...data,
+          sourceKind: 'range',
+          sourceSheetId: session.pickedSheetId,
+          rangeText: a1,
+          draft: { ...data.draft, range: norm },
+        },
+      };
+    } else if (session.snapshot.target === 'dash-cell-range') {
+      const data = session.snapshot.data;
+      updatedSnapshot = {
+        target: 'dash-cell-range',
+        data: {
+          ...data,
+          sourceKind: 'range',
+          sourceSheetId: session.pickedSheetId,
+          rangeText: a1,
+          title: data.titleEdited ? data.title : `${pickedSheetName} ${a1}`,
+        },
+      };
+    }
+
+    setRangePickSession(null);
+    restoreOriginAfterPick(session, updatedSnapshot);
+  }, [rangePickSession, doc, restoreOriginAfterPick]);
+
+  const cancelRangePick = useCallback(() => {
+    if (!rangePickSession) return;
+    const session = rangePickSession;
+    setRangePickSession(null);
+    restoreOriginAfterPick(session, session.snapshot);
+  }, [rangePickSession, restoreOriginAfterPick]);
+
+  // Capture Enter/Escape globally while visually picking a range/cell on the grid
+  useEffect(() => {
+    if (!rangePickSession) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        confirmRangePick();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelRangePick();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [rangePickSession, confirmRangePick, cancelRangePick]);
+
   const handleJumpToDashboardWidget = useCallback(
     (ref: DashboardWidgetRef) => {
       if (!doc) return;
@@ -8053,6 +8355,23 @@ export default function App() {
                     sheet={activeSheet}
                     dashboard={activeSheet.dashboard}
                     workbook={doc.workbook}
+                    pendingRestore={
+                      pendingDashRestore?.sheetId === activeSheet.id
+                        ? pendingDashRestore.snapshot
+                        : null
+                    }
+                    onClearPendingRestore={() => setPendingDashRestore(null)}
+                    onStartRangePick={(target, kind, label, initialSheetId, initialRange, snapshot, originInsightId) =>
+                      startRangePick({
+                        target,
+                        kind,
+                        label,
+                        initialSheetId,
+                        initialRange,
+                        snapshot,
+                        originInsightId,
+                      })
+                    }
                     onUpdateDashboard={handleUpdateDashboard}
                     onJumpToWidget={handleJumpToDashboardWidget}
                     onNotify={showToast}
@@ -8469,9 +8788,25 @@ export default function App() {
 
               {/* Active Grid + Optional Docked Pivot Editor Drawer */}
               <div className="flex flex-1 min-h-0 overflow-hidden relative">
+              {rangePickSession && (
+                <FloatingRangePickerBar
+                  label={rangePickSession.label}
+                  kind={rangePickSession.kind}
+                  sheetName={
+                    doc.workbook.sheets.find((s) => s.id === rangePickSession.pickedSheetId)?.name ??
+                    activeSheet.name
+                  }
+                  pickedRange={rangePickSession.pickedRange}
+                  onConfirm={confirmRangePick}
+                  onCancel={cancelRangePick}
+                />
+              )}
               <SpreadsheetGrid
                 sheet={activeSheet}
                 evaluated={evaluated}
+                workbook={doc.workbook}
+                evalCache={chartEvalCache}
+                isPickingRange={Boolean(rangePickSession)}
                 spilledFrom={evalResult.spilledFrom}
                 spillRanges={evalResult.spillRanges}
                 spillErrors={evalResult.spillErrors}
@@ -8727,8 +9062,13 @@ export default function App() {
                 >
                   <button
                     type="button"
+                    disabled={Boolean(rangePickSession)}
                     onClick={handleAddDashboard}
-                    className="inline-flex h-8 sm:h-6 shrink-0 items-center gap-1 rounded-md border border-[#0D6E52]/35 bg-[#ECFDF5] px-2 text-[11px] font-semibold text-[#065F46] hover:bg-[#D1FAE5] hover:border-[#0D6E52]/60 transition-colors cursor-pointer"
+                    className={`inline-flex h-8 sm:h-6 shrink-0 items-center gap-1 rounded-md border border-[#0D6E52]/35 bg-[#ECFDF5] px-2 text-[11px] font-semibold text-[#065F46] transition-colors ${
+                      rangePickSession
+                        ? 'opacity-40 cursor-not-allowed'
+                        : 'hover:bg-[#D1FAE5] hover:border-[#0D6E52]/60 cursor-pointer'
+                    }`}
                     title="Add a new Dashboard tab for charts and pivot tables"
                     aria-label="Add new Dashboard tab"
                   >
@@ -8738,8 +9078,13 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    disabled={Boolean(rangePickSession)}
                     onClick={handleAddSheet}
-                    className="inline-flex h-8 sm:h-6 shrink-0 items-center gap-1 rounded-md border border-sky-300/80 bg-sky-50 px-2 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 hover:border-sky-400 dark:border-sky-700/60 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60 transition-colors cursor-pointer"
+                    className={`inline-flex h-8 sm:h-6 shrink-0 items-center gap-1 rounded-md border border-sky-300/80 bg-sky-50 px-2 text-[11px] font-semibold text-sky-800 dark:border-sky-700/60 dark:bg-sky-950/50 dark:text-sky-300 transition-colors ${
+                      rangePickSession
+                        ? 'opacity-40 cursor-not-allowed'
+                        : 'hover:bg-sky-100 hover:border-sky-400 dark:hover:bg-sky-900/60 cursor-pointer'
+                    }`}
                     title="Add sheet"
                     aria-label="Add sheet"
                   >
@@ -8751,7 +9096,9 @@ export default function App() {
                   {doc.workbook.sheets.map((s) => {
                     const active = s.id === activeSheet.id;
                     const renaming = renamingSheetId === s.id;
-                    const canReorder = !renaming && doc.workbook.sheets.length > 1;
+                    const blockedByPick = Boolean(rangePickSession && s.dashboard);
+                    const canReorder =
+                      !renaming && !rangePickSession && doc.workbook.sheets.length > 1;
                     const isDraggingThis = draggingSheetId === s.id;
                     const isDropBefore =
                       sheetDropTarget?.sheetId === s.id && sheetDropTarget.side === 'before';
@@ -8819,6 +9166,7 @@ export default function App() {
                           };
                         }}
                         onContextMenu={(e) => {
+                          if (rangePickSession) return;
                           e.preventDefault();
                           e.stopPropagation();
                           setContextMenu({
@@ -8829,8 +9177,12 @@ export default function App() {
                         }}
                         className={`group relative flex items-center gap-1 rounded-md px-2.5 h-8 sm:h-7 text-xs shrink-0 transition-colors select-none ${
                           active
-                            ? 'bg-white text-[#065F46] font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-slate-200'
-                            : 'text-slate-600 hover:bg-slate-200/70'
+                            ? rangePickSession
+                              ? 'bg-white text-[#065F46] font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-[#0D6E52] ring-1 ring-[#0D6E52]/30'
+                              : 'bg-white text-[#065F46] font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.06)] border border-slate-200'
+                            : blockedByPick
+                              ? 'text-slate-400 opacity-45'
+                              : 'text-slate-600 hover:bg-slate-200/70'
                         } ${isDraggingThis ? 'opacity-45' : ''} ${
                           canReorder ? 'cursor-grab active:cursor-grabbing' : ''
                         }`}
@@ -8862,22 +9214,31 @@ export default function App() {
                         ) : (
                           <button
                             type="button"
+                            disabled={blockedByPick}
                             onClick={() => {
+                              if (blockedByPick) return;
                               if (editingCell) commitEdit('stay');
                               updateWorkbook((wb) => ({ ...wb, activeSheetId: s.id }), false);
                               setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
                             }}
                             onDoubleClick={() => {
+                              if (rangePickSession) return;
                               setRenamingSheetId(s.id);
                               setSheetRenameDraft(s.name);
                             }}
-                            className="inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                            className={`inline-flex items-center gap-1 whitespace-nowrap ${
+                              blockedByPick ? 'cursor-not-allowed' : 'cursor-pointer'
+                            }`}
                             title={
-                              s.dashboard
-                                ? 'Dashboard tab (double-click to rename)'
-                                : s.pivots?.length
-                                  ? 'Contains pivot table (double-click to rename)'
-                                  : 'Double-click to rename sheet'
+                              blockedByPick
+                                ? 'Switch to a data worksheet while picking a range'
+                                : rangePickSession
+                                  ? `Switch to ${s.name} to pick cells`
+                                  : s.dashboard
+                                    ? 'Dashboard tab (double-click to rename)'
+                                    : s.pivots?.length
+                                      ? 'Contains pivot table (double-click to rename)'
+                                      : 'Double-click to rename sheet'
                             }
                           >
                             {s.dashboard ? (
@@ -8888,7 +9249,7 @@ export default function App() {
                             {s.name}
                           </button>
                         )}
-                        {active && doc.workbook.sheets.length > 1 && !renaming && (
+                        {active && doc.workbook.sheets.length > 1 && !renaming && !rangePickSession && (
                           <button
                             type="button"
                             onClick={() => handleDeleteSheet(s.id)}
@@ -9344,6 +9705,8 @@ export default function App() {
             open={chartsOpen}
             sheet={activeSheet}
             evaluated={evaluated}
+            workbook={doc?.workbook}
+            evalCache={chartEvalCache}
             defaultRange={(() => {
               const selNorm = normalizeRange(selection);
               if (selNorm.maxRow > selNorm.minRow || selNorm.maxCol > selNorm.minCol) {
@@ -9352,11 +9715,25 @@ export default function App() {
               return findCurrentRegion(activeSheet, evaluated, selNorm.minRow, selNorm.minCol);
             })()}
             initialChartId={editingChartId}
+            restoredDraft={pendingSheetChartDraft}
+            onStartRangePick={(initialSheetId, initialRange, snapshot) => {
+              setChartsOpen(false);
+              setPendingSheetChartDraft(null);
+              startRangePick({
+                target: 'sheet-chart',
+                kind: 'range',
+                label: 'Pick chart data range',
+                initialSheetId,
+                initialRange,
+                snapshot: { target: 'sheet-chart', data: snapshot },
+              });
+            }}
             onSaveChart={handleSaveChart}
             onDeleteChart={handleDeleteChart}
             onClose={() => {
               setChartsOpen(false);
               setEditingChartId(null);
+              setPendingSheetChartDraft(null);
             }}
           />
         )}
@@ -9451,7 +9828,23 @@ export default function App() {
             defaultTableId={pivotModalState.defaultTableId}
             editingPivot={pivotModalState.editingPivot}
             editingPivotSheetId={pivotModalState.editingPivotSheetId}
-            onClose={() => setPivotModalState((prev) => ({ ...prev, open: false }))}
+            restoredDraft={pendingPivotDraft}
+            onStartRangePick={(target, kind, label, initialSheetId, initialRange, snapshot) => {
+              setPivotModalState((prev) => ({ ...prev, open: false }));
+              setPendingPivotDraft(null);
+              startRangePick({
+                target,
+                kind,
+                label,
+                initialSheetId,
+                initialRange,
+                snapshot: { target, data: snapshot },
+              });
+            }}
+            onClose={() => {
+              setPivotModalState((prev) => ({ ...prev, open: false }));
+              setPendingPivotDraft(null);
+            }}
             onCreatePivot={handleCreatePivot}
             onChangeSource={handleChangePivotSource}
             onMovePivot={handleMovePivot}

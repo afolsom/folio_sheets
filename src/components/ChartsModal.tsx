@@ -2,6 +2,7 @@ import {
   Activity,
   BarChart2,
   BarChart3,
+  Crosshair,
   Download,
   PieChart,
   Plus,
@@ -18,12 +19,14 @@ import {
   parseChartRangeString,
 } from '../spreadsheet/chartUtils';
 import { formatRangeLabel } from '../spreadsheet/formulaEngine';
+import type { SheetChartDraftSnapshot } from '../spreadsheet/rangePicker';
 import type {
   ChartType,
   EvalValue,
   NormalizedRange,
   SheetChart,
   SheetData,
+  WorkbookData,
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
 
@@ -31,10 +34,20 @@ interface ChartsModalProps {
   open: boolean;
   sheet: SheetData;
   evaluated: Record<string, EvalValue>;
+  workbook?: WorkbookData;
+  evalCache?: Map<string, Record<string, EvalValue>>;
   /** Initial range derived from current selection (or auto-expanded region) */
   defaultRange: NormalizedRange;
   /** Optional chart ID to pre-select when opening from a floating card's Edit action */
   initialChartId?: string | null;
+  /** Optional restored draft snapshot after returning from visual range picking */
+  restoredDraft?: SheetChartDraftSnapshot | null;
+  /** Launch visual floating range picker on the live workbook grid */
+  onStartRangePick?: (
+    initialSheetId: string,
+    initialRange: NormalizedRange,
+    snapshot: SheetChartDraftSnapshot,
+  ) => void;
   onSaveChart: (chart: SheetChart) => void;
   onDeleteChart: (chartId: string) => void;
   onClose: () => void;
@@ -52,12 +65,20 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
   open,
   sheet,
   evaluated,
+  workbook,
+  evalCache,
   defaultRange,
   initialChartId = null,
+  restoredDraft = null,
+  onStartRangePick,
   onSaveChart,
   onDeleteChart,
   onClose,
 }) => {
+  const dataSheets = useMemo(
+    () => (workbook ? workbook.sheets.filter((s) => !s.dashboard) : [sheet]),
+    [workbook, sheet],
+  );
   const savedCharts = sheet.charts ?? [];
   const [draft, setDraft] = useState<SheetChart>(() => {
     if (initialChartId) {
@@ -79,6 +100,13 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
   // Sync draft when opening modal
   useEffect(() => {
     if (!open) return;
+    if (restoredDraft) {
+      setDraft(restoredDraft.draft);
+      setRangeText(restoredDraft.rangeText);
+      setRangeError(null);
+      setConfirmDelete(false);
+      return;
+    }
     const matched = initialChartId
       ? savedCharts.find((c) => c.id === initialChartId)
       : undefined;
@@ -93,7 +121,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
     );
     setRangeError(null);
     setConfirmDelete(false);
-  }, [open, sheet.id, initialChartId]);
+  }, [open, sheet.id, initialChartId, restoredDraft]);
 
   // Close on Escape
   useEffect(() => {
@@ -109,9 +137,22 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [open, onClose]);
 
+  const effectiveSourceSheet = useMemo(() => {
+    if (draft.sourceSheetId) {
+      const matched = dataSheets.find((s) => s.id === draft.sourceSheetId);
+      if (matched) return matched;
+    }
+    return sheet;
+  }, [draft.sourceSheetId, dataSheets, sheet]);
+
+  const effectiveSourceEval =
+    effectiveSourceSheet.id === sheet.id
+      ? evaluated
+      : (evalCache?.get(effectiveSourceSheet.id) ?? {});
+
   const dataset = useMemo(
-    () => extractChartDataset(sheet, evaluated, draft),
-    [sheet, evaluated, draft],
+    () => extractChartDataset(effectiveSourceSheet, effectiveSourceEval, draft),
+    [effectiveSourceSheet, effectiveSourceEval, draft],
   );
 
   if (!open) return null;
@@ -138,7 +179,11 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
 
   const handleRangeChange = (nextText: string) => {
     setRangeText(nextText);
-    const parsed = parseChartRangeString(nextText, sheet.rowCount, sheet.colCount);
+    const parsed = parseChartRangeString(
+      nextText,
+      effectiveSourceSheet.rowCount,
+      effectiveSourceSheet.colCount,
+    );
     if (parsed) {
       setRangeError(null);
       setDraft((prev) => ({ ...prev, range: parsed }));
@@ -149,13 +194,30 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
 
   const handleUseSelection = () => {
     setRangeError(null);
-    setDraft((prev) => ({ ...prev, range: defaultRange }));
+    setDraft((prev) => ({ ...prev, sourceSheetId: undefined, range: defaultRange }));
     setRangeText(
       formatRangeLabel({
         start: { row: defaultRange.minRow, col: defaultRange.minCol },
         end: { row: defaultRange.maxRow, col: defaultRange.maxCol },
       }),
     );
+  };
+
+  const handleStartPick = () => {
+    if (!onStartRangePick) return;
+    const targetSheetId = effectiveSourceSheet.id;
+    const parsed =
+      parseChartRangeString(
+        rangeText,
+        effectiveSourceSheet.rowCount,
+        effectiveSourceSheet.colCount,
+      ) ?? draft.range;
+    onStartRangePick(targetSheetId, parsed, {
+      editingChartId: isExistingSaved ? draft.id : initialChartId,
+      draft,
+      rangeText,
+      sourceSheetId: targetSheetId,
+    });
   };
 
   const handleDownloadSvg = () => {
@@ -347,26 +409,72 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
                 >
                   Data range
                 </label>
-                <button
-                  type="button"
-                  onClick={handleUseSelection}
-                  className="text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer"
-                >
-                  Use selection
-                </button>
+                <div className="flex items-center gap-2">
+                  {onStartRangePick && (
+                    <button
+                      type="button"
+                      onClick={handleStartPick}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      <Crosshair className="h-3 w-3" />
+                      Pick on sheet
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleUseSelection}
+                    className="text-[11px] font-medium text-slate-500 hover:text-[#0D6E52] hover:underline cursor-pointer whitespace-nowrap"
+                  >
+                    Use selection
+                  </button>
+                </div>
               </div>
-              <input
-                id="chart-range-input"
-                type="text"
-                value={rangeText}
-                onChange={(e) => handleRangeChange(e.target.value)}
-                placeholder="A1:C10"
-                className={`w-full rounded-lg border bg-slate-50/70 px-2.5 py-1.5 font-mono text-base sm:text-xs text-slate-900 outline-none focus:bg-white focus:ring-2 ${
-                  rangeError
-                    ? 'border-red-400 focus:border-red-500 focus:ring-red-200'
-                    : 'border-slate-200 focus:border-[#0D6E52] focus:ring-[#0D6E52]/15'
-                }`}
-              />
+              {dataSheets.length > 1 && (
+                <select
+                  aria-label="Chart source sheet"
+                  value={effectiveSourceSheet.id}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setDraft((prev) => ({
+                      ...prev,
+                      sourceSheetId: nextId === sheet.id ? undefined : nextId,
+                    }));
+                    setRangeError(null);
+                  }}
+                  className="mb-1.5 w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-[#0D6E52] focus:bg-white"
+                >
+                  {dataSheets.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="chart-range-input"
+                  type="text"
+                  value={rangeText}
+                  onChange={(e) => handleRangeChange(e.target.value)}
+                  placeholder="A1:C10"
+                  className={`min-w-0 flex-1 rounded-lg border bg-slate-50/70 px-2.5 py-1.5 font-mono text-base sm:text-xs text-slate-900 outline-none focus:bg-white focus:ring-2 ${
+                    rangeError
+                      ? 'border-red-400 focus:border-red-500 focus:ring-red-200'
+                      : 'border-slate-200 focus:border-[#0D6E52] focus:ring-[#0D6E52]/15'
+                  }`}
+                />
+                {onStartRangePick && (
+                  <button
+                    type="button"
+                    onClick={handleStartPick}
+                    className="inline-flex h-[34px] w-[34px] sm:h-[30px] sm:w-[30px] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#0D6E52] cursor-pointer transition-colors"
+                    title="Select data range on sheet"
+                    aria-label="Select data range on sheet"
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
               {rangeError && <p className="mt-1 text-[11px] text-red-600">{rangeError}</p>}
               <label className="mt-2 flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                 <input

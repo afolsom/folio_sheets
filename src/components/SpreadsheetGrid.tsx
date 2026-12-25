@@ -41,6 +41,7 @@ import type {
   SheetAutoFilter,
   SheetData,
   SpillRangeInfo,
+  WorkbookData,
 } from '../spreadsheet/types';
 import { TableFormatIcon, getTableFormatMeta } from './TableColumnFormatPopover';
 import { FloatingChartsLayer } from './FloatingChartsLayer';
@@ -273,6 +274,10 @@ interface SpreadsheetGridProps {
   dropdowns?: CellDropdown[];
   onOpenCellDropdown?: (addr: CellAddress, dropdownId: string, anchorRect: DOMRect) => void;
   editSelectAllSeq?: number;
+  workbook?: WorkbookData;
+  evalCache?: Map<string, Record<string, EvalValue>>;
+  /** When true, grid operates purely as a visual range/cell picker (no editing, fill handle, or chart drags) */
+  isPickingRange?: boolean;
 }
 
 interface TouchDragState {
@@ -357,6 +362,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onDuplicateChart,
   onDeleteChart,
   onCommitChartLayout,
+  workbook,
+  evalCache,
+  isPickingRange = false,
   onCellContextMenu,
   onColHeaderContextMenu,
   onRowHeaderContextMenu,
@@ -554,6 +562,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     totalFrozenColWidth,
     frozenVisibleRowHeights,
     frozenColEnds,
+    isPickingRange,
   });
   latestRef.current = {
     onSelect,
@@ -575,6 +584,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     totalFrozenColWidth,
     frozenVisibleRowHeights,
     frozenColEnds,
+    isPickingRange,
   };
 
   useEffect(() => {
@@ -879,7 +889,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         const shouldStartEdit = state.wasAlreadyActiveSingle && dx * dx + dy * dy <= 64;
         const anchor = state.anchor;
         clearTouchState(state);
-        if (shouldStartEdit) {
+        if (shouldStartEdit && !latestRef.current.isPickingRange) {
           e.preventDefault();
           suppressMouseUntilRef.current = Date.now() + 500;
           latestRef.current.onStartEdit(anchor);
@@ -1871,13 +1881,13 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       onMouseEnter={() => handleCellMouseEnter(r, c)}
                       onTouchStart={(e) => handleCellTouchStart(e, r, c)}
                       onContextMenu={(e) => {
-                        if (!onCellContextMenu || isEditing) return;
+                        if (!onCellContextMenu || isEditing || isPickingRange) return;
                         e.preventDefault();
                         e.stopPropagation();
                         onCellContextMenu(e, { row: r, col: c });
                       }}
                       onDoubleClick={(e) => {
-                        if (isFormulaMode) return;
+                        if (isFormulaMode || isPickingRange) return;
                         if (
                           cellDropdown &&
                           onOpenCellDropdown &&
@@ -2296,14 +2306,27 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         />
                       )}
 
-                      {/* Crisp selection box borders */}
+                      {/* Crisp selection box borders (dashed emerald tint while picking ranges) */}
                       {selected && !isEditing && (
-                        <>
-                          {selTop && <span className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#0D6E52] z-10" />}
-                          {selBottom && <span className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[#0D6E52] z-10" />}
-                          {selLeft && <span className="pointer-events-none absolute inset-y-0 left-0 w-[2px] bg-[#0D6E52] z-10" />}
-                          {selRight && <span className="pointer-events-none absolute inset-y-0 right-0 w-[2px] bg-[#0D6E52] z-10" />}
-                        </>
+                        isPickingRange ? (
+                          <span
+                            className="pointer-events-none absolute inset-0 z-[13]"
+                            style={{
+                              backgroundColor: 'rgba(13, 110, 82, 0.10)',
+                              borderTop: selTop ? '2px dashed #0D6E52' : undefined,
+                              borderBottom: selBottom ? '2px dashed #0D6E52' : undefined,
+                              borderLeft: selLeft ? '2px dashed #0D6E52' : undefined,
+                              borderRight: selRight ? '2px dashed #0D6E52' : undefined,
+                            }}
+                          />
+                        ) : (
+                          <>
+                            {selTop && <span className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#0D6E52] z-10" />}
+                            {selBottom && <span className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[#0D6E52] z-10" />}
+                            {selLeft && <span className="pointer-events-none absolute inset-y-0 left-0 w-[2px] bg-[#0D6E52] z-10" />}
+                            {selRight && <span className="pointer-events-none absolute inset-y-0 right-0 w-[2px] bg-[#0D6E52] z-10" />}
+                          </>
+                        )
                       )}
 
                       {/* Active Chart Source Range Highlight */}
@@ -2410,7 +2433,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       )}
 
                       {/* Desktop Fill Handle (Drag to fill, or double-click to auto-fill down) */}
-                      {!isTouch && isRangeCorner && (
+                      {!isTouch && !isPickingRange && isRangeCorner && (
                         <span
                           onMouseDown={(e) => {
                             e.stopPropagation();
@@ -2539,6 +2562,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
           <FloatingChartsLayer
             sheet={sheet}
             evaluated={evaluated}
+            workbook={workbook}
+            evalCache={evalCache}
+            disabled={isPickingRange}
             selectedChartId={selectedChartId}
             onSelectChart={(id) => onSelectChart(id)}
             onEditChart={onEditChart}

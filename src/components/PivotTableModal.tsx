@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Grid3x3, MapPin, Table2, TableProperties, X } from 'lucide-react';
+import { AlertCircle, Check, Crosshair, Grid3x3, MapPin, Table2, TableProperties, X } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   NEW_SHEET_DEST_ID,
@@ -6,6 +6,7 @@ import {
   resolvePivotSource,
   suggestPivotAnchor,
 } from '../spreadsheet/pivotTableUtils';
+import type { PivotModalDraftSnapshot, RangePickKind } from '../spreadsheet/rangePicker';
 import {
   formatRangeA1,
   getAllWorkbookTables,
@@ -36,6 +37,17 @@ interface PivotTableModalProps {
   editingPivotSheetId?: string | null;
   /** When true in create mode, creates a dashboard-owned pivot without placing cells on a worksheet */
   hideDestination?: boolean;
+  /** Optional restored draft snapshot after returning from visual range/cell picking */
+  restoredDraft?: PivotModalDraftSnapshot | null;
+  /** Launch visual floating range/cell picker on the live workbook grid */
+  onStartRangePick?: (
+    target: 'pivot-source' | 'pivot-dest',
+    kind: RangePickKind,
+    label: string,
+    initialSheetId: string,
+    initialRange: NormalizedRange,
+    snapshot: PivotModalDraftSnapshot,
+  ) => void;
   onClose: () => void;
   onCreatePivot: (
     name: string,
@@ -58,6 +70,8 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
   editingPivot,
   editingPivotSheetId,
   hideDestination = false,
+  restoredDraft = null,
+  onStartRangePick,
   onClose,
   onCreatePivot,
   onChangeSource,
@@ -86,6 +100,18 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setError(null);
+
+    if (restoredDraft) {
+      setName(restoredDraft.name);
+      setSourceKind(restoredDraft.sourceKind);
+      setSelectedTableId(restoredDraft.selectedTableId);
+      setSelectedSheetId(restoredDraft.selectedSheetId);
+      setRangeInput(restoredDraft.rangeInput);
+      setHasHeaders(restoredDraft.hasHeaders);
+      setDestSheetId(restoredDraft.destSheetId);
+      setAnchorInput(restoredDraft.anchorInput);
+      return;
+    }
 
     if (mode === 'move' && editingPivot) {
       setName(editingPivot.name);
@@ -187,7 +213,66 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
     defaultRange,
     defaultSelection,
     defaultTableId,
+    restoredDraft,
   ]);
+
+  const buildSnapshot = (): PivotModalDraftSnapshot => ({
+    mode,
+    editingPivot: editingPivot ?? null,
+    editingPivotSheetId: editingPivotSheetId ?? null,
+    defaultTableId: defaultTableId ?? null,
+    name,
+    sourceKind,
+    selectedTableId,
+    selectedSheetId,
+    rangeInput,
+    hasHeaders,
+    destSheetId,
+    anchorInput,
+    hideDestination,
+  });
+
+  const triggerSourcePick = () => {
+    if (!onStartRangePick || sheets.length === 0) return;
+    const initSheetId = sheets.some((s) => s.id === selectedSheetId)
+      ? selectedSheetId
+      : sheets[0].id;
+    const parsed = parseA1RangeInput(rangeInput);
+    const initRange: NormalizedRange = parsed ?? {
+      minRow: 0,
+      maxRow: 9,
+      minCol: 0,
+      maxCol: 3,
+    };
+    onStartRangePick(
+      'pivot-source',
+      'range',
+      'Pick pivot source range',
+      initSheetId,
+      initRange,
+      { ...buildSnapshot(), sourceKind: 'range', selectedSheetId: initSheetId },
+    );
+  };
+
+  const triggerDestPick = () => {
+    if (!onStartRangePick || sheets.length === 0) return;
+    const initSheetId =
+      destSheetId && destSheetId !== NEW_SHEET_DEST_ID && sheets.some((s) => s.id === destSheetId)
+        ? destSheetId
+        : sheets.find((s) => s.id === activeSheet.id)?.id ?? sheets[0].id;
+    const parsed = parseA1CellInput(anchorInput);
+    const initCell: NormalizedRange = parsed
+      ? { minRow: parsed.row, maxRow: parsed.row, minCol: parsed.col, maxCol: parsed.col }
+      : { minRow: 0, maxRow: 0, minCol: 0, maxCol: 0 };
+    onStartRangePick(
+      'pivot-dest',
+      'cell',
+      'Pick pivot starting cell',
+      initSheetId,
+      initCell,
+      { ...buildSnapshot(), destSheetId: initSheetId },
+    );
+  };
 
   const candidateSource = useMemo<PivotSource | null>(() => {
     if (mode === 'move') return null;
@@ -507,19 +592,44 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Cell range (A1)
-                      </label>
-                      <input
-                        type="text"
-                        value={rangeInput}
-                        onChange={(e) => {
-                          setRangeInput(e.target.value);
-                          setError(null);
-                        }}
-                        placeholder="e.g. A1:F100"
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
-                      />
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Cell range (A1)
+                        </label>
+                        {onStartRangePick && sheets.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={triggerSourcePick}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            <Crosshair className="h-3 w-3" />
+                            Pick on sheet
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={rangeInput}
+                          onChange={(e) => {
+                            setRangeInput(e.target.value);
+                            setError(null);
+                          }}
+                          placeholder="e.g. A1:F100"
+                          className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                        />
+                        {onStartRangePick && sheets.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={triggerSourcePick}
+                            className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#0D6E52] cursor-pointer transition-colors"
+                            title="Select source range on sheet"
+                            aria-label="Select source range on sheet"
+                          >
+                            <Crosshair className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
@@ -582,17 +692,30 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
                     Starting cell
                   </label>
-                  <input
-                    type="text"
-                    value={destSheetId === NEW_SHEET_DEST_ID ? 'A1' : anchorInput}
-                    disabled={destSheetId === NEW_SHEET_DEST_ID}
-                    onChange={(e) => {
-                      setAnchorInput(e.target.value.toUpperCase());
-                      setError(null);
-                    }}
-                    placeholder="e.g. G1"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 disabled:opacity-50 focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={destSheetId === NEW_SHEET_DEST_ID ? 'A1' : anchorInput}
+                      disabled={destSheetId === NEW_SHEET_DEST_ID}
+                      onChange={(e) => {
+                        setAnchorInput(e.target.value.toUpperCase());
+                        setError(null);
+                      }}
+                      placeholder="e.g. G1"
+                      className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 disabled:opacity-50 focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
+                    />
+                    {onStartRangePick && sheets.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={triggerDestPick}
+                        className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#0D6E52] cursor-pointer transition-colors"
+                        title="Select destination cell on sheet"
+                        aria-label="Select destination cell on sheet"
+                      >
+                        <Crosshair className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
               {destOverlap?.overlapsPivot && (
