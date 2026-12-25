@@ -193,3 +193,54 @@ export function computeDropdownUsageCounts(
   }
   return counts;
 }
+
+/**
+ * Validates and sanitizes a serialized `WorkbookData.dropdowns` array.
+ * Drops malformed entries while preserving empty options lists so managed
+ * dropdowns never silently vanish on reload or file switch.
+ */
+export function sanitizeWorkbookDropdowns(raw: unknown): CellDropdown[] {
+  if (!Array.isArray(raw)) return [];
+  const validColors = new Set(DROPDOWN_COLOR_PRESETS.map((p) => p.id));
+  const seenIds = new Set<string>();
+  const out: CellDropdown[] = [];
+
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const name =
+      typeof rec.name === 'string' && rec.name.trim().length > 0
+        ? rec.name.trim()
+        : 'Dropdown';
+
+    const options: DropdownOption[] = [];
+    const seenOptIds = new Set<string>();
+    if (Array.isArray(rec.options)) {
+      for (let i = 0; i < rec.options.length; i++) {
+        const opt = rec.options[i];
+        if (!opt || typeof opt !== 'object') continue;
+        const optRec = opt as Record<string, unknown>;
+        const optLabel = typeof optRec.label === 'string' ? optRec.label : '';
+        const optId =
+          typeof optRec.id === 'string' && optRec.id.trim().length > 0
+            ? optRec.id.trim()
+            : createDropdownOptionId();
+        if (seenOptIds.has(optId)) continue;
+        seenOptIds.add(optId);
+        const color =
+          typeof optRec.color === 'string' && validColors.has(optRec.color)
+            ? optRec.color
+            : pickNextDropdownColor(i);
+        options.push({ id: optId, label: optLabel, color });
+      }
+    }
+
+    out.push({ id, name, options });
+  }
+
+  return out;
+}

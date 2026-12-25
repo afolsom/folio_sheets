@@ -1,3 +1,4 @@
+import { sanitizeWorkbookDropdowns } from './dropdownUtils';
 import { parseCellRef } from './formulaEngine';
 import type { SelectionRange, SheetData, WorkbookData } from './types';
 
@@ -195,6 +196,10 @@ export async function decodeSnapshotPayload(encoded: string): Promise<ShareSnaps
         typeof parsed.workbook.updatedAt === 'string'
           ? parsed.workbook.updatedAt
           : new Date().toISOString(),
+      ...(() => {
+        const dropdowns = sanitizeWorkbookDropdowns(parsed.workbook.dropdowns);
+        return dropdowns.length > 0 ? { dropdowns } : {};
+      })(),
     },
     ...(typeof parsed.sheet === 'string' && parsed.sheet.trim()
       ? { sheet: parsed.sheet.trim() }
@@ -268,13 +273,31 @@ export async function buildSnapshotShareUrl(params: {
 
   const scopedWorkbook: WorkbookData =
     params.scope === 'active-sheet' && targetSheet
-      ? {
-          format: 'ledgergrid',
-          version: 1,
-          sheets: [targetSheet],
-          activeSheetId: targetSheet.id,
-          updatedAt: params.workbook.updatedAt,
-        }
+      ? (() => {
+          const allDropdowns = sanitizeWorkbookDropdowns(params.workbook.dropdowns);
+          let sheetDropdowns = allDropdowns;
+          if (allDropdowns.length > 0) {
+            const referenced = new Set<string>();
+            for (const cell of Object.values(targetSheet.cells)) {
+              if (cell.dropdownId) referenced.add(cell.dropdownId);
+            }
+            for (const tbl of targetSheet.tables ?? []) {
+              if (!tbl.columnDropdowns) continue;
+              for (const id of Object.values(tbl.columnDropdowns)) {
+                if (id) referenced.add(id);
+              }
+            }
+            sheetDropdowns = allDropdowns.filter((d) => referenced.has(d.id));
+          }
+          return {
+            format: 'ledgergrid',
+            version: 1,
+            sheets: [targetSheet],
+            activeSheetId: targetSheet.id,
+            updatedAt: params.workbook.updatedAt,
+            ...(sheetDropdowns.length > 0 ? { dropdowns: sheetDropdowns } : {}),
+          };
+        })()
       : {
           ...params.workbook,
           format: 'ledgergrid',

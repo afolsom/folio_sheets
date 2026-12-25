@@ -450,6 +450,9 @@ export default function App() {
   const [dropdownManagerOpen, setDropdownManagerOpen] = useState(false);
   const [dropdownAnchorRect, setDropdownAnchorRect] = useState<DOMRect | null>(null);
   const [activeDropdownId, setActiveDropdownId] = useState<string | null>(null);
+  const [dismissedCsvDropdownNoticePath, setDismissedCsvDropdownNoticePath] = useState<string | null>(
+    null,
+  );
   const [cellDropdownPopover, setCellDropdownPopover] = useState<{
     row: number;
     col: number;
@@ -515,6 +518,7 @@ export default function App() {
   const fnMenuRef = useRef<HTMLDivElement>(null);
   const formulaBarRef = useRef<HTMLInputElement>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
+  const saveDocumentRef = useRef<((targetDoc?: OpenDocument) => Promise<void>) | null>(null);
   const deletedPathsRef = useRef<Set<string>>(new Set());
 
   // Split-screen secondary file state
@@ -1033,6 +1037,14 @@ export default function App() {
           showToast('Only .lgrid.json, .csv, .tsv, and SQLite .db files can be opened', 'err');
           return;
         }
+        if (autoSaveTimerRef.current !== null) {
+          window.clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        const prevDoc = docRef.current;
+        if (prevDoc && prevDoc.isDirty && !prevDoc.isPreview) {
+          await saveDocumentRef.current?.(prevDoc);
+        }
         const content = await readWorkspaceFile(useBackend, handle, entryPath);
         const sheetName = name.replace(/\.(lgrid\.json|sheet\.json|lgrid|csv|tsv)$/i, '') || 'Sheet 1';
         const workbook = parseWorkbookContent(content, kind, sheetName);
@@ -1067,6 +1079,12 @@ export default function App() {
         setHistory([]);
         setFuture([]);
         setEditingCell(null);
+        setOpenFilterMenu(null);
+        setOpenTableFormatMenu(null);
+        setCellDropdownPopover(null);
+        setDropdownManagerOpen(false);
+        setActiveDropdownId(null);
+        setDropdownAnchorRect(null);
         setConfirmDiscardPreview(false);
         setMissingLinkPath(null);
         setSelection(nextSelection);
@@ -1362,6 +1380,7 @@ export default function App() {
     },
     [doc, localRoot, showToast, isPathDeleted, handleSavePreviewCopy],
   );
+  saveDocumentRef.current = saveDocument;
 
   const openSaveAsModal = useCallback(() => {
     if (!doc) return;
@@ -1450,12 +1469,38 @@ export default function App() {
     if (!doc || !doc.isDirty || doc.isPreview) return;
     if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
       void saveDocument(doc);
     }, 650);
     return () => {
-      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
     };
   }, [doc, saveDocument]);
+
+  // Flush pending dirty document immediately when the tab is hidden or closing
+  useEffect(() => {
+    const flushOnExit = () => {
+      const current = docRef.current;
+      if (!current || !current.isDirty || current.isPreview) return;
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      void saveDocumentRef.current?.(current);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushOnExit();
+    };
+    window.addEventListener('pagehide', flushOnExit);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushOnExit);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   // --- PWA launchQueue listener for installed desktop/mobile app link launches ---
   useEffect(() => {
@@ -3170,7 +3215,15 @@ export default function App() {
         }),
       }));
 
-      showToast(`Created “${created.name}” dropdown for “${fieldName}”`);
+      const isDelimitedFile = doc.fileType === 'csv' || doc.fileType === 'tsv';
+      if (isDelimitedFile) {
+        setDismissedCsvDropdownNoticePath((prev) => (prev === doc.path ? null : prev));
+      }
+      showToast(
+        isDelimitedFile
+          ? `Created “${created.name}” — save as a workbook to keep dropdowns`
+          : `Created “${created.name}” dropdown for “${fieldName}”`,
+      );
       return created.id;
     },
     [doc, updateWorkbook, showToast],
@@ -5629,10 +5682,16 @@ export default function App() {
       if (btnRect) setDropdownAnchorRect(btnRect);
       setActiveDropdownId(created.id);
       setDropdownManagerOpen(true);
+      const isDelimitedFile = doc.fileType === 'csv' || doc.fileType === 'tsv';
+      if (isDelimitedFile) {
+        setDismissedCsvDropdownNoticePath((prev) => (prev === doc.path ? null : prev));
+      }
       showToast(
-        applyToSelection
-          ? `Created “${created.name}” and inserted into selection`
-          : `Created “${created.name}” dropdown`,
+        isDelimitedFile
+          ? `Created “${created.name}” — save as a workbook to keep dropdowns`
+          : applyToSelection
+            ? `Created “${created.name}” and inserted into selection`
+            : `Created “${created.name}” dropdown`,
       );
     },
     [doc, activeSheet, getTargetRanges, updateWorkbook, showToast],
@@ -8092,6 +8151,39 @@ export default function App() {
                   </div>
                 </div>
               )}
+
+              {/* CSV/TSV Dropdown Persistence Notice */}
+              {!doc.isPreview &&
+                (doc.fileType === 'csv' || doc.fileType === 'tsv') &&
+                workbookDropdowns.length > 0 &&
+                dismissedCsvDropdownNoticePath !== doc.path && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 shrink-0">
+                    <div className="min-w-0">
+                      <span className="font-semibold">
+                        {doc.fileType.toUpperCase()} files cannot save managed dropdowns.
+                      </span>{' '}
+                      <span className="text-amber-800">
+                        Save this file as a FolioSheets workbook to keep your dropdowns across sessions.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={openSaveAsModal}
+                        className="rounded-md bg-[#0D6E52] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0A5842] whitespace-nowrap cursor-pointer"
+                      >
+                        Save as workbook…
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDismissedCsvDropdownNoticePath(doc.path)}
+                        className="rounded-md border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               {/* Formula Bar */}
               <div className="relative flex h-11 sm:h-9 shrink-0 items-center border-b border-slate-200 bg-white">

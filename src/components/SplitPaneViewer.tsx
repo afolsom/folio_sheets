@@ -180,6 +180,27 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
     useImperativeHandle(ref, () => ({ flushSave }), [flushSave]);
 
     useEffect(() => {
+      const flushOnExit = () => {
+        const current = docRef.current;
+        if (!current || !current.isDirty) return;
+        if (autoSaveTimerRef.current !== null) {
+          window.clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        void persistDoc(current);
+      };
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') flushOnExit();
+      };
+      window.addEventListener('pagehide', flushOnExit);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      return () => {
+        window.removeEventListener('pagehide', flushOnExit);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      };
+    }, [persistDoc]);
+
+    useEffect(() => {
       onDirtyChange?.(Boolean(doc?.isDirty));
     }, [doc?.isDirty, onDirtyChange]);
 

@@ -10,8 +10,13 @@ import type {
   SpillRangeInfo,
   WorkbookData,
 } from './types';
+import { sanitizeWorkbookDropdowns } from './dropdownUtils';
 import { evaluatePivotBy, isPivotByAggregator } from './pivotBy';
-import { findTableByName, resolveStructuredReference } from './tableUtils';
+import {
+  cleanColumnDropdownsMap,
+  findTableByName,
+  resolveStructuredReference,
+} from './tableUtils';
 import {
   type ParsedDate,
   addMonthsToDate,
@@ -3161,17 +3166,30 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                       t.range.maxCol >= t.range.minCol,
                   )
                   .map((t) => {
-                    if (
+                    const hasValidSql =
                       t.sqlSource &&
                       typeof t.sqlSource.query === 'string' &&
-                      typeof t.sqlSource.fileName === 'string'
-                    ) {
+                      typeof t.sqlSource.fileName === 'string';
+                    const cleanedDropdowns = cleanColumnDropdownsMap(t.columnDropdowns);
+                    const needsSqlStrip = t.sqlSource !== undefined && !hasValidSql;
+                    const needsDropdownUpdate =
+                      t.columnDropdowns !== undefined &&
+                      cleanedDropdowns === undefined;
+                    if (!needsSqlStrip && !needsDropdownUpdate && (cleanedDropdowns === t.columnDropdowns)) {
                       return t;
                     }
-                    if (t.sqlSource === undefined) return t;
-                    const { sqlSource: _omit, ...rest } = t;
-                    void _omit;
-                    return rest;
+                    const {
+                      sqlSource: _omitSql,
+                      columnDropdowns: _omitDd,
+                      ...rest
+                    } = t;
+                    void _omitSql;
+                    void _omitDd;
+                    return {
+                      ...rest,
+                      ...(hasValidSql ? { sqlSource: t.sqlSource } : {}),
+                      ...(cleanedDropdowns ? { columnDropdowns: cleanedDropdowns } : {}),
+                    };
                   }),
               }
             : {}),
@@ -3330,6 +3348,10 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
         })),
         activeSheetId: parsed.activeSheetId || parsed.sheets[0].id,
         updatedAt: parsed.updatedAt || new Date().toISOString(),
+        ...(() => {
+          const dropdowns = sanitizeWorkbookDropdowns(parsed.dropdowns);
+          return dropdowns.length > 0 ? { dropdowns } : {};
+        })(),
       };
     }
     throw new Error('Invalid FolioSheets workbook format');
