@@ -1166,7 +1166,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                 });
               }}
               onContextMenu={(e) => {
-                if (!onCornerContextMenu) return;
+                if (!onCornerContextMenu || isPickingRange) return;
                 e.preventDefault();
                 e.stopPropagation();
                 onCornerContextMenu(e);
@@ -1264,7 +1264,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     });
                   }}
                   onContextMenu={(e) => {
-                    if (!onColHeaderContextMenu) return;
+                    if (!onColHeaderContextMenu || isPickingRange) return;
                     e.preventDefault();
                     e.stopPropagation();
                     suppressNextScrollRef.current = true;
@@ -1428,7 +1428,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     });
                   }}
                   onContextMenu={(e) => {
-                    if (!onRowHeaderContextMenu) return;
+                    if (!onRowHeaderContextMenu || isPickingRange) return;
                     e.preventDefault();
                     e.stopPropagation();
                     suppressNextScrollRef.current = true;
@@ -1651,6 +1651,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       selection.start.col >= cellTable.range.minCol &&
                       selection.start.col <= cellTable.range.maxCol &&
                       !isFormulaMode &&
+                      !isPickingRange &&
                       !isEditing,
                   );
                   const isLastSheetCol = mergeEndCol === sheet.colCount - 1;
@@ -1846,7 +1847,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     ? getDropdownColorPreset(dropdownOpt.color)
                     : undefined;
                   const showDropdownTrigger = Boolean(
-                    cellDropdown && onOpenCellDropdown && !isFilterHeaderCell,
+                    cellDropdown && onOpenCellDropdown && !isFilterHeaderCell && !isPickingRange,
                   );
                   const temporalHint =
                     temporalFmt && !cell?.raw?.startsWith('=')
@@ -2054,6 +2055,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                                   }}
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    if (isPickingRange) return;
                                     onOpenTableFormatMenu(
                                       cellTable.id,
                                       c,
@@ -2250,6 +2252,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                               }}
                               onClick={(e) => {
                                 e.stopPropagation();
+                                if (isPickingRange) return;
                                 onOpenFilterMenu(c, e.currentTarget.getBoundingClientRect());
                               }}
                               className={`absolute right-1 top-1/2 -translate-y-1/2 z-[14] flex h-[18px] w-[18px] items-center justify-center rounded border transition-colors cursor-pointer ${

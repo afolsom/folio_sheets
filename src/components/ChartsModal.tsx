@@ -53,6 +53,8 @@ interface ChartsModalProps {
   onClose: () => void;
 }
 
+const EMPTY_EVAL: Record<string, EvalValue> = {};
+
 const CHART_TYPES: Array<{ id: ChartType; label: string; icon: React.ReactNode }> = [
   { id: 'column', label: 'Column', icon: <BarChart3 className="h-4 w-4" /> },
   { id: 'bar', label: 'Bar', icon: <BarChart2 className="h-4 w-4 rotate-90" /> },
@@ -148,7 +150,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
   const effectiveSourceEval =
     effectiveSourceSheet.id === sheet.id
       ? evaluated
-      : (evalCache?.get(effectiveSourceSheet.id) ?? {});
+      : (evalCache?.get(effectiveSourceSheet.id) ?? EMPTY_EVAL);
 
   const dataset = useMemo(
     () => extractChartDataset(effectiveSourceSheet, effectiveSourceEval, draft),
@@ -213,7 +215,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
         effectiveSourceSheet.colCount,
       ) ?? draft.range;
     onStartRangePick(targetSheetId, parsed, {
-      editingChartId: isExistingSaved ? draft.id : initialChartId,
+      editingChartId: isExistingSaved ? draft.id : null,
       draft,
       rangeText,
       sourceSheetId: targetSheetId,

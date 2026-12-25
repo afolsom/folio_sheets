@@ -339,7 +339,9 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
       ...editingPivot.rows,
       ...editingPivot.columns,
       ...editingPivot.filters.map((f) => f.field),
-      ...editingPivot.values.map((v) => v.field),
+      ...editingPivot.values
+        .filter((v) => v.kind !== 'calculated')
+        .map((v) => v.field),
     ]);
     const missing: string[] = [];
     referenced.forEach((f) => {

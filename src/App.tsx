@@ -671,15 +671,32 @@ export default function App() {
   }, [activeSheet, doc?.workbook]);
   const evaluated = evalResult.values;
 
-  // Eval cache for cross-sheet worksheet charts (only evaluates external sheets when needed)
+  // Eval cache for cross-sheet worksheet charts (only re-evaluates external sheets when formula inputs change)
+  const chartEvalCacheRef = useRef<{
+    deps: Array<{
+      id: string;
+      name: string;
+      rowCount: number;
+      colCount: number;
+      cells: SheetData['cells'];
+      tables: SheetData['tables'];
+    }>;
+    cache: Map<string, Record<string, EvalValue>>;
+    activeSheetId: string;
+    activeEvaluated: Record<string, EvalValue>;
+    neededKey: string;
+  } | null>(null);
+
   const chartEvalCache = useMemo(() => {
-    const map = new Map<string, Record<string, EvalValue>>();
-    if (!activeSheet) return map;
-    map.set(activeSheet.id, evaluated);
-    if (!doc?.workbook) return map;
+    const empty = new Map<string, Record<string, EvalValue>>();
+    if (!activeSheet) {
+      chartEvalCacheRef.current = null;
+      return empty;
+    }
+    const sheets = doc?.workbook.sheets ?? [activeSheet];
     const neededIds = new Set<string>();
     if (chartsOpen) {
-      for (const s of doc.workbook.sheets) {
+      for (const s of sheets) {
         if (!s.dashboard && s.id !== activeSheet.id) neededIds.add(s.id);
       }
     } else if (activeSheet.charts?.length) {
@@ -689,14 +706,59 @@ export default function App() {
         }
       }
     }
-    if (neededIds.size > 0) {
-      for (const s of doc.workbook.sheets) {
-        if (neededIds.has(s.id)) {
-          map.set(s.id, evaluateSheetWithSpills(s, doc.workbook).values);
+    const neededKey = Array.from(neededIds).sort().join('|');
+    const prev = chartEvalCacheRef.current;
+    const dataUnchanged =
+      prev !== null &&
+      prev.deps.length === sheets.length &&
+      sheets.every(
+        (s, i) =>
+          prev.deps[i].id === s.id &&
+          prev.deps[i].name === s.name &&
+          prev.deps[i].rowCount === s.rowCount &&
+          prev.deps[i].colCount === s.colCount &&
+          prev.deps[i].cells === s.cells &&
+          prev.deps[i].tables === s.tables,
+      );
+
+    if (
+      dataUnchanged &&
+      prev &&
+      prev.activeSheetId === activeSheet.id &&
+      prev.activeEvaluated === evaluated &&
+      prev.neededKey === neededKey
+    ) {
+      return prev.cache;
+    }
+
+    const nextCache = dataUnchanged && prev
+      ? new Map(prev.cache)
+      : new Map<string, Record<string, EvalValue>>();
+    nextCache.set(activeSheet.id, evaluated);
+
+    if (neededIds.size > 0 && doc?.workbook) {
+      for (const s of sheets) {
+        if (neededIds.has(s.id) && !nextCache.has(s.id)) {
+          nextCache.set(s.id, evaluateSheetWithSpills(s, doc.workbook).values);
         }
       }
     }
-    return map;
+
+    chartEvalCacheRef.current = {
+      deps: sheets.map((s) => ({
+        id: s.id,
+        name: s.name,
+        rowCount: s.rowCount,
+        colCount: s.colCount,
+        cells: s.cells,
+        tables: s.tables,
+      })),
+      cache: nextCache,
+      activeSheetId: activeSheet.id,
+      activeEvaluated: evaluated,
+      neededKey,
+    };
+    return nextCache;
   }, [activeSheet, evaluated, doc?.workbook, chartsOpen]);
 
   const workbookTableCount = useMemo(
@@ -6498,8 +6560,11 @@ export default function App() {
     for (let r = 0; r < activeSheet.rowCount; r++) {
       for (let c = 0; c < activeSheet.colCount; c++) {
         const k = cellKey(r, c);
-        const raw = activeSheet.cells[k]?.raw ?? '';
-        const disp = formatDisplayValue(evaluated[k] ?? null, activeSheet.cells[k]?.style);
+        const cell = activeSheet.cells[k];
+        const evalVal = evaluated[k];
+        if (!cell && evalVal == null) continue;
+        const raw = cell?.raw ?? '';
+        const disp = formatDisplayValue(evalVal ?? null, cell?.style);
         if (raw.toLowerCase().includes(q) || disp.toLowerCase().includes(q)) {
           if (!firstMatch) firstMatch = { row: r, col: c };
           if (r * activeSheet.colCount + c > curIndex) {
@@ -6519,11 +6584,12 @@ export default function App() {
   const handleReplaceAll = (query: string, replacement: string): number => {
     if (!activeSheet || !query) return 0;
     let count = 0;
+    const q = query.toLowerCase();
     const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
     updateActiveSheet((sheet) => {
       const cells = { ...sheet.cells };
       for (const [k, cell] of Object.entries(cells)) {
-        if (cell.raw.toLowerCase().includes(query.toLowerCase())) {
+        if (cell.raw.toLowerCase().includes(q)) {
           cells[k] = { ...cell, raw: cell.raw.replace(re, replacement) };
           count++;
         }
@@ -6551,7 +6617,34 @@ export default function App() {
         return;
       }
 
-      if (functionDocsState.open || chartsOpen || tableModalState.open || dataEntryOpen) return;
+      if (
+        functionDocsState.open ||
+        chartsOpen ||
+        tableModalState.open ||
+        dataEntryOpen ||
+        pivotModalState.open ||
+        sendToSqliteState.open ||
+        shareModalOpen ||
+        sqliteOpen
+      ) {
+        return;
+      }
+
+      if (rangePickSession) {
+        // Allow only non-mutating range/sheet navigation shortcuts while visually picking cells
+        const isNavKey =
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'Home' ||
+          e.key === 'End' ||
+          e.key === 'PageUp' ||
+          e.key === 'PageDown';
+        if (!isNavKey) {
+          return;
+        }
+      }
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -6783,14 +6876,17 @@ export default function App() {
       if (mod && (e.key === 'PageDown' || e.key === 'PageUp')) {
         if (doc && doc.workbook.sheets.length > 1) {
           e.preventDefault();
-          const sheets = doc.workbook.sheets;
-          const idx = sheets.findIndex((s) => s.id === doc.workbook.activeSheetId);
+          const candidateSheets = rangePickSession
+            ? doc.workbook.sheets.filter((s) => !s.dashboard)
+            : doc.workbook.sheets;
+          if (candidateSheets.length <= 1) return;
+          const idx = candidateSheets.findIndex((s) => s.id === doc.workbook.activeSheetId);
           const nextIdx =
             e.key === 'PageDown'
-              ? Math.min(sheets.length - 1, idx + 1)
+              ? Math.min(candidateSheets.length - 1, idx + 1)
               : Math.max(0, idx - 1);
-          if (nextIdx !== idx) {
-            updateWorkbook((wb) => ({ ...wb, activeSheetId: sheets[nextIdx].id }), false);
+          if (nextIdx !== idx && nextIdx >= 0) {
+            updateWorkbook((wb) => ({ ...wb, activeSheetId: candidateSheets[nextIdx].id }), false);
             setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
           }
         }
@@ -6938,7 +7034,22 @@ export default function App() {
       ) {
         return;
       }
-      if (!activeSheet || editingCell || modal.type !== 'none') return;
+      if (
+        !activeSheet ||
+        editingCell ||
+        modal.type !== 'none' ||
+        Boolean(rangePickSession) ||
+        functionDocsState.open ||
+        chartsOpen ||
+        tableModalState.open ||
+        dataEntryOpen ||
+        pivotModalState.open ||
+        sendToSqliteState.open ||
+        shareModalOpen ||
+        sqliteOpen
+      ) {
+        return;
+      }
       const text = e.clipboardData?.getData('text/plain');
       if (!text) return;
       e.preventDefault();
@@ -8380,6 +8491,10 @@ export default function App() {
               ) : (
                 <>
               {/* Formatting Toolbar */}
+              <div
+                aria-disabled={Boolean(rangePickSession) || undefined}
+                className={rangePickSession ? 'pointer-events-none opacity-55 shrink-0 transition-opacity' : 'contents'}
+              >
               <FormatToolbar
                 activeStyle={activeStyle}
                 canUndo={history.length > 0}
@@ -8427,6 +8542,7 @@ export default function App() {
                 onToggleDropdownManager={handleToggleDropdownManager}
                 onOpenFunctionDocs={handleOpenDocsToolbar}
               />
+              </div>
 
               {dropdownManagerOpen && (
                 <DropdownManagerBar
@@ -8541,7 +8657,12 @@ export default function App() {
                 )}
 
               {/* Formula Bar */}
-              <div className="relative flex h-11 sm:h-9 shrink-0 items-center border-b border-slate-200 bg-white">
+              <div
+                aria-disabled={Boolean(rangePickSession) || undefined}
+                className={`relative flex h-11 sm:h-9 shrink-0 items-center border-b border-slate-200 bg-white transition-opacity ${
+                  rangePickSession ? 'pointer-events-none opacity-55' : ''
+                }`}
+              >
                 <form onSubmit={handleAddressJump} className="shrink-0">
                   <input
                     value={addressDraft}

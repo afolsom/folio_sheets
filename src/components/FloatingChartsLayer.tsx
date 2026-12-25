@@ -15,6 +15,8 @@ import type {
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
 
+const EMPTY_EVAL: Record<string, EvalValue> = {};
+
 interface FloatingChartsLayerProps {
   sheet: SheetData;
   evaluated: Record<string, EvalValue>;
@@ -402,7 +404,7 @@ export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
             ? workbook.sheets.find((s) => s.id === chart.sourceSheetId && !s.dashboard) ?? sheet
             : sheet;
         const resolvedEval =
-          resolvedSheet.id === sheet.id ? evaluated : (evalCache?.get(resolvedSheet.id) ?? {});
+          resolvedSheet.id === sheet.id ? evaluated : (evalCache?.get(resolvedSheet.id) ?? EMPTY_EVAL);
         const sourcePrefix =
           resolvedSheet.id !== sheet.id ? `${resolvedSheet.name}!` : '';
         return (
