@@ -73,7 +73,35 @@ export interface SheetAutoFilter {
   columns: Record<number, string[]>;
 }
 
-export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie';
+export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'combo';
+
+export type ChartSeriesRenderType = 'column' | 'line' | 'area';
+
+export type ChartAxisSide = 'left' | 'right';
+
+export interface ChartAxisRangeConfig {
+  /** Optional workbook sheet ID where axis labels live (omitted = chart's owning/default sheet) */
+  sourceSheetId?: string;
+  range: NormalizedRange;
+  /** Whether the first cell in the range is a header label to skip */
+  hasHeader?: boolean;
+}
+
+export interface ChartSeriesConfig {
+  id: string;
+  name?: string;
+  /** Optional workbook sheet ID where series values live (omitted = chart's owning/default sheet) */
+  sourceSheetId?: string;
+  range?: NormalizedRange;
+  /** Whether the first cell in the range is a header label used as the default series name */
+  hasHeader?: boolean;
+  /** Visual type used for this series in combo charts */
+  renderType?: ChartSeriesRenderType;
+  /** Target Y-axis side for this series */
+  yAxis?: ChartAxisSide;
+  /** Optional per-series color override */
+  color?: string;
+}
 
 export type ChartPaletteId = 'emerald' | 'ocean' | 'sunset' | 'slate' | 'berry' | 'earth';
 
@@ -93,6 +121,14 @@ export interface SheetChart {
   sourceSheetId?: string;
   range: NormalizedRange;
   firstRowHeader: boolean;
+  /** When true in Quick range mode, rows are plotted as series and columns as categories */
+  switchRowsCols?: boolean;
+  /** 'range' (default single table range) or 'series' (custom X-axis + per-series Y ranges) */
+  dataMode?: 'range' | 'series';
+  /** Optional custom X-axis label range (used in 'series' mode) */
+  xAxisRange?: ChartAxisRangeConfig;
+  /** Per-series definitions (full ranges in 'series' mode, or visual/axis/color overrides in 'range' mode) */
+  seriesConfigs?: ChartSeriesConfig[];
   palette: ChartPaletteId;
   /** Optional single-color override used for single-series charts (column/bar/line/area) */
   accentColor?: string;
@@ -102,6 +138,8 @@ export interface SheetChart {
   donut?: boolean;
   xLabel?: string;
   yLabel?: string;
+  /** Optional label for the secondary right Y-axis when any series uses yAxis: 'right' */
+  yRightLabel?: string;
   /** Optional floating card position & size over the spreadsheet canvas */
   layout?: ChartLayout;
 }

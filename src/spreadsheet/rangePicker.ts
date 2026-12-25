@@ -34,11 +34,17 @@ export interface PivotModalDraftSnapshot {
   dashWidgetId?: string | null;
 }
 
+export type ChartPickField =
+  | { kind: 'data-range' }
+  | { kind: 'x-axis' }
+  | { kind: 'series'; seriesId: string };
+
 export interface SheetChartDraftSnapshot {
   editingChartId: string | null;
   draft: SheetChart;
   rangeText: string;
   sourceSheetId: string;
+  chartPickField?: ChartPickField;
 }
 
 export interface DashChartDraftSnapshot {
@@ -50,6 +56,7 @@ export interface DashChartDraftSnapshot {
   sourceSheetId: string;
   rangeText: string;
   draft: SheetChart;
+  chartPickField?: ChartPickField;
 }
 
 export interface DashCellRangeDraftSnapshot {
@@ -88,6 +95,8 @@ export interface RangePickSession {
   pickedRange: NormalizedRange;
   /** Unsaved modal form draft preserved across sheet switches */
   snapshot: RangePickDraftSnapshot;
+  /** For chart picks, identifies whether the user is picking the main range, X-axis, or a series row */
+  chartPickField?: ChartPickField;
 }
 
 export function normalizePickedRange(

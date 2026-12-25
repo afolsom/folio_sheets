@@ -19,6 +19,7 @@ interface ChartRendererProps {
 interface TooltipState {
   label: string;
   seriesName?: string;
+  axisTag?: string;
   valueText: string;
   color: string;
   xPct: number;
@@ -79,6 +80,16 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
     [dataset.minValue, dataset.maxValue],
   );
 
+  const leftScale = useMemo(
+    () => computeNiceAxisScale(dataset.leftMinValue, dataset.leftMaxValue, 5),
+    [dataset.leftMinValue, dataset.leftMaxValue],
+  );
+
+  const rightScale = useMemo(
+    () => computeNiceAxisScale(dataset.rightMinValue, dataset.rightMaxValue, 5),
+    [dataset.rightMinValue, dataset.rightMaxValue],
+  );
+
   const pieColors = useMemo(
     () => getPaletteColors(chart.palette, undefined, Math.max(2, dataset.categories.length)),
     [chart.palette, dataset.categories.length],
@@ -119,26 +130,70 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
   }
 
   const isPie = chart.type === 'pie';
+  const isCartesianVertical =
+    chart.type === 'column' ||
+    chart.type === 'line' ||
+    chart.type === 'area' ||
+    chart.type === 'combo';
+  const hasDualAxis = chart.type === 'combo' && dataset.hasRightAxis;
+  const showLeftAxis = isCartesianVertical
+    ? chart.type !== 'combo' || dataset.hasLeftAxis || !dataset.hasRightAxis
+    : true;
+  const showRightAxis = chart.type === 'combo' && dataset.hasRightAxis;
+  const showAxisInTooltip = showLeftAxis && showRightAxis;
+
   const showLegend =
     chart.showLegend && (isPie ? pieData.slices.length > 0 : dataset.series.length > 0);
 
   const titleOffset = chart.title.trim() ? 38 : 16;
   const legendItems = isPie
-    ? pieData.slices.slice(0, 12).map((s) => ({ label: s.label, color: s.color }))
-    : dataset.series.map((s) => ({ label: s.name, color: s.color }));
+    ? pieData.slices.slice(0, 12).map((s) => ({ label: s.label, color: s.color, marker: 'rect' as const }))
+    : dataset.series.map((s) => ({
+        label: hasDualAxis && s.yAxis === 'right' ? `${s.name} (R)` : s.name,
+        color: s.color,
+        marker:
+          chart.type === 'combo'
+            ? s.renderType === 'line'
+              ? ('line' as const)
+              : ('rect' as const)
+            : ('rect' as const),
+      }));
 
-  const padLeft = chart.type === 'bar' ? 112 : chart.yLabel ? 72 : 56;
-  const padRight = chart.type === 'bar' ? 38 : 24;
+  const padLeft =
+    chart.type === 'bar'
+      ? 112
+      : !showLeftAxis && showRightAxis
+        ? 24
+        : chart.yLabel
+          ? 72
+          : 56;
+  const padRight =
+    chart.type === 'bar'
+      ? 38
+      : showRightAxis
+        ? chart.yRightLabel
+          ? 72
+          : 56
+        : 24;
   const padTop = titleOffset + 12;
   const padBottom = (chart.xLabel ? 58 : 42) + (showLegend ? 28 : 4);
   const plotW = VB_W - padLeft - padRight;
   const plotH = VB_H - padTop - padBottom;
 
-  const span = Math.max(1e-9, scale.max - scale.min);
-  const valueToY = (v: number) => padTop + plotH - ((v - scale.min) / span) * plotH;
-  const valueToX = (v: number) => padLeft + ((v - scale.min) / span) * plotW;
-  const zeroY = valueToY(Math.max(scale.min, Math.min(scale.max, 0)));
+  const barSpan = Math.max(1e-9, scale.max - scale.min);
+  const leftSpan = Math.max(1e-9, leftScale.max - leftScale.min);
+  const rightSpan = Math.max(1e-9, rightScale.max - rightScale.min);
+
+  const leftValueToY = (v: number) => padTop + plotH - ((v - leftScale.min) / leftSpan) * plotH;
+  const rightValueToY = (v: number) => padTop + plotH - ((v - rightScale.min) / rightSpan) * plotH;
+  const valueToX = (v: number) => padLeft + ((v - scale.min) / barSpan) * plotW;
+
+  const leftZeroY = leftValueToY(Math.max(leftScale.min, Math.min(leftScale.max, 0)));
+  const rightZeroY = rightValueToY(Math.max(rightScale.min, Math.min(rightScale.max, 0)));
   const zeroX = valueToX(Math.max(scale.min, Math.min(scale.max, 0)));
+
+  const gridScale = showLeftAxis ? leftScale : rightScale;
+  const gridValueToY = showLeftAxis ? leftValueToY : rightValueToY;
 
   const numCats = dataset.categories.length;
   const numSeries = dataset.series.length;
@@ -151,12 +206,14 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
     valueText: string,
     color: string,
     seriesName?: string,
+    axisTag?: string,
   ) => {
     setTooltip({
       xPct: Math.max(12, Math.min(88, (svgX / VB_W) * 100)),
       yPct: Math.max(10, Math.min(86, (svgY / VB_H) * 100)),
       label,
       seriesName,
+      axisTag,
       valueText,
       color,
     });
@@ -312,218 +369,290 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
           );
         })()}
 
-        {/* VERTICAL COLUMN / LINE / AREA */}
-        {(chart.type === 'column' || chart.type === 'line' || chart.type === 'area') && (
-          <g>
-            {/* Horizontal gridlines & Y ticks */}
-            {scale.ticks.map((tick) => {
-              const y = valueToY(tick);
-              const isZero = tick === 0;
-              return (
-                <g key={tick}>
-                  {(chart.showGridlines || isZero) && (
-                    <line
-                      x1={padLeft}
-                      y1={y}
-                      x2={padLeft + plotW}
-                      y2={y}
-                      stroke={isZero ? 'var(--fs-chart-zero, #94A3B8)' : 'var(--fs-chart-grid, #E2E8F0)'}
-                      strokeWidth={isZero ? 1.2 : 1}
-                    />
-                  )}
-                  <text
-                    x={padLeft - 8}
-                    y={y + 4}
-                    textAnchor="end"
-                    fontSize={11}
-                    fill="var(--fs-chart-muted, #64748B)"
-                  >
-                    {formatAxisTick(tick)}
-                  </text>
-                </g>
-              );
-            })}
+        {/* VERTICAL COLUMN / LINE / AREA / COMBO */}
+        {isCartesianVertical && (() => {
+          const resolveRenderType = (s: (typeof dataset.series)[number]) =>
+            chart.type === 'combo' ? s.renderType : chart.type === 'line' ? 'line' : chart.type === 'area' ? 'area' : 'column';
 
-            {/* X-axis category labels */}
-            {dataset.categories.map((cat, idx) => {
-              if (idx % labelSkip !== 0 && idx !== numCats - 1) return null;
-              const cx = padLeft + (idx + 0.5) * (plotW / Math.max(1, numCats));
-              return (
+          const areaSeries = dataset.series
+            .map((s, idx) => ({ s, idx, kind: resolveRenderType(s) }))
+            .filter((entry) => entry.kind === 'area');
+          const columnSeries = dataset.series
+            .map((s, idx) => ({ s, idx, kind: resolveRenderType(s) }))
+            .filter((entry) => entry.kind === 'column');
+          const lineSeries = dataset.series
+            .map((s, idx) => ({ s, idx, kind: resolveRenderType(s) }))
+            .filter((entry) => entry.kind === 'line');
+
+          const getY = (axis: 'left' | 'right', val: number) =>
+            axis === 'right' ? rightValueToY(val) : leftValueToY(val);
+          const getZeroY = (axis: 'left' | 'right') =>
+            axis === 'right' ? rightZeroY : leftZeroY;
+
+          const colCount = columnSeries.length;
+          const groupW = plotW / Math.max(1, numCats);
+          const innerW = groupW * 0.72;
+          const barGap = colCount > 1 ? 3 : 0;
+          const barW = Math.max(4, (innerW - barGap * (colCount - 1)) / Math.max(1, colCount));
+
+          const renderLineOrArea = (
+            entry: { s: (typeof dataset.series)[number]; idx: number; kind: 'line' | 'area' },
+          ) => {
+            const { s: series, idx: sIdx, kind } = entry;
+            const zeroY = getZeroY(series.yAxis);
+            const points = series.values
+              .map((val, cIdx) => {
+                if (val === null) return null;
+                return {
+                  x: padLeft + (cIdx + 0.5) * (plotW / Math.max(1, numCats)),
+                  y: getY(series.yAxis, val),
+                  val,
+                  cat: dataset.categories[cIdx],
+                };
+              })
+              .filter((p): p is NonNullable<typeof p> => p !== null);
+
+            if (points.length === 0) return null;
+            const linePath = points
+              .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`)
+              .join(' ');
+            const areaPath =
+              kind === 'area'
+                ? `${linePath} L ${points[points.length - 1].x} ${zeroY} L ${points[0].x} ${zeroY} Z`
+                : '';
+
+            return (
+              <g key={`${kind}-${series.id ?? series.name}-${sIdx}`}>
+                {kind === 'area' && (
+                  <path d={areaPath} fill={series.color} fillOpacity={0.14} pointerEvents="none" />
+                )}
+                <path
+                  d={linePath}
+                  fill="none"
+                  stroke={series.color}
+                  strokeWidth={2.5}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  pointerEvents="none"
+                />
+                {points.map((p, i) => (
+                  <g key={i}>
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={4}
+                      fill="var(--fs-chart-bg, #FFFFFF)"
+                      stroke={series.color}
+                      strokeWidth={2.2}
+                      className="cursor-pointer"
+                      onMouseMove={() =>
+                        setTip(
+                          p.x,
+                          p.y,
+                          p.cat,
+                          formatTooltipValue(p.val),
+                          series.color,
+                          numSeries > 1 ? series.name : undefined,
+                          showAxisInTooltip ? (series.yAxis === 'right' ? 'Right axis' : 'Left axis') : undefined,
+                        )
+                      }
+                    />
+                    {chart.showValues && (
+                      <text
+                        x={p.x}
+                        y={p.y - 9}
+                        textAnchor="middle"
+                        fontSize={10}
+                        fontWeight={500}
+                        fill="var(--fs-chart-value, #334155)"
+                        pointerEvents="none"
+                      >
+                        {formatAxisTick(p.val)}
+                      </text>
+                    )}
+                  </g>
+                ))}
+              </g>
+            );
+          };
+
+          return (
+            <g>
+              {/* Horizontal gridlines */}
+              {gridScale.ticks.map((tick) => {
+                const y = gridValueToY(tick);
+                const isZero = tick === 0;
+                if (!chart.showGridlines && !isZero) return null;
+                return (
+                  <line
+                    key={`grid-${tick}`}
+                    x1={padLeft}
+                    y1={y}
+                    x2={padLeft + plotW}
+                    y2={y}
+                    stroke={isZero ? 'var(--fs-chart-zero, #94A3B8)' : 'var(--fs-chart-grid, #E2E8F0)'}
+                    strokeWidth={isZero ? 1.2 : 1}
+                  />
+                );
+              })}
+
+              {/* Left Y-axis ticks */}
+              {showLeftAxis &&
+                leftScale.ticks.map((tick) => {
+                  const y = leftValueToY(tick);
+                  return (
+                    <text
+                      key={`lt-${tick}`}
+                      x={padLeft - 8}
+                      y={y + 4}
+                      textAnchor="end"
+                      fontSize={11}
+                      fill="var(--fs-chart-muted, #64748B)"
+                    >
+                      {formatAxisTick(tick)}
+                    </text>
+                  );
+                })}
+
+              {/* Right Y-axis ticks */}
+              {showRightAxis &&
+                rightScale.ticks.map((tick) => {
+                  const y = rightValueToY(tick);
+                  return (
+                    <text
+                      key={`rt-${tick}`}
+                      x={padLeft + plotW + 8}
+                      y={y + 4}
+                      textAnchor="start"
+                      fontSize={11}
+                      fill="var(--fs-chart-muted, #64748B)"
+                    >
+                      {formatAxisTick(tick)}
+                    </text>
+                  );
+                })}
+
+              {/* X-axis category labels */}
+              {dataset.categories.map((cat, idx) => {
+                if (idx % labelSkip !== 0 && idx !== numCats - 1) return null;
+                const cx = padLeft + (idx + 0.5) * (plotW / Math.max(1, numCats));
+                return (
+                  <text
+                    key={`${cat}-${idx}`}
+                    x={cx}
+                    y={padTop + plotH + 18}
+                    textAnchor="middle"
+                    fontSize={11}
+                    fill="var(--fs-chart-label, #475569)"
+                  >
+                    {truncateLabel(cat, numCats > 8 ? 10 : 14)}
+                  </text>
+                );
+              })}
+
+              {/* Axis labels */}
+              {showLeftAxis && chart.yLabel && (
                 <text
-                  key={`${cat}-${idx}`}
-                  x={cx}
-                  y={padTop + plotH + 18}
+                  x={16}
+                  y={padTop + plotH / 2}
                   textAnchor="middle"
                   fontSize={11}
+                  fontWeight={500}
+                  fill="var(--fs-chart-label, #475569)"
+                  transform={`rotate(-90 16 ${padTop + plotH / 2})`}
+                >
+                  {truncateLabel(chart.yLabel, 32)}
+                </text>
+              )}
+              {showRightAxis && chart.yRightLabel && (
+                <text
+                  x={VB_W - 14}
+                  y={padTop + plotH / 2}
+                  textAnchor="middle"
+                  fontSize={11}
+                  fontWeight={500}
+                  fill="var(--fs-chart-label, #475569)"
+                  transform={`rotate(90 ${VB_W - 14} ${padTop + plotH / 2})`}
+                >
+                  {truncateLabel(chart.yRightLabel, 32)}
+                </text>
+              )}
+              {chart.xLabel && (
+                <text
+                  x={padLeft + plotW / 2}
+                  y={padTop + plotH + 38}
+                  textAnchor="middle"
+                  fontSize={11}
+                  fontWeight={500}
                   fill="var(--fs-chart-label, #475569)"
                 >
-                  {truncateLabel(cat, numCats > 8 ? 10 : 14)}
+                  {truncateLabel(chart.xLabel, 48)}
                 </text>
-              );
-            })}
+              )}
 
-            {/* Axis labels */}
-            {chart.yLabel && (
-              <text
-                x={16}
-                y={padTop + plotH / 2}
-                textAnchor="middle"
-                fontSize={11}
-                fontWeight={500}
-                fill="var(--fs-chart-label, #475569)"
-                transform={`rotate(-90 16 ${padTop + plotH / 2})`}
-              >
-                {truncateLabel(chart.yLabel, 32)}
-              </text>
-            )}
-            {chart.xLabel && (
-              <text
-                x={padLeft + plotW / 2}
-                y={padTop + plotH + 38}
-                textAnchor="middle"
-                fontSize={11}
-                fontWeight={500}
-                fill="var(--fs-chart-label, #475569)"
-              >
-                {truncateLabel(chart.xLabel, 48)}
-              </text>
-            )}
+              {/* Layer 1: Areas (back) */}
+              {areaSeries.map((entry) => renderLineOrArea(entry as { s: typeof entry.s; idx: number; kind: 'area' }))}
 
-            {/* Column bars */}
-            {chart.type === 'column' && (() => {
-              const groupW = plotW / Math.max(1, numCats);
-              const innerW = groupW * 0.72;
-              const barGap = numSeries > 1 ? 3 : 0;
-              const barW = Math.max(4, (innerW - barGap * (numSeries - 1)) / Math.max(1, numSeries));
-              return dataset.series.map((series, sIdx) => (
-                <g key={series.name}>
-                  {series.values.map((val, cIdx) => {
-                    if (val === null) return null;
-                    const groupX = padLeft + cIdx * groupW + (groupW - innerW) / 2;
-                    const bx = groupX + sIdx * (barW + barGap);
-                    const yTop = val >= 0 ? valueToY(val) : zeroY;
-                    const yBot = val >= 0 ? zeroY : valueToY(val);
-                    const bh = Math.max(1.5, yBot - yTop);
-                    return (
-                      <g key={`${sIdx}-${cIdx}`}>
-                        <rect
-                          x={bx}
-                          y={yTop}
-                          width={barW}
-                          height={bh}
-                          rx={Math.min(3, barW / 3)}
-                          fill={series.color}
-                          className="cursor-pointer transition-opacity hover:opacity-80"
-                          onMouseMove={() =>
-                            setTip(
-                              bx + barW / 2,
-                              yTop,
-                              dataset.categories[cIdx],
-                              formatTooltipValue(val),
-                              series.color,
-                              numSeries > 1 ? series.name : undefined,
-                            )
-                          }
-                        />
-                        {chart.showValues && (
-                          <text
-                            x={bx + barW / 2}
-                            y={val >= 0 ? yTop - 5 : yBot + 12}
-                            textAnchor="middle"
-                            fontSize={10}
-                            fontWeight={500}
-                            fill="var(--fs-chart-value, #334155)"
-                            pointerEvents="none"
-                          >
-                            {formatAxisTick(val)}
-                          </text>
-                        )}
-                      </g>
-                    );
-                  })}
-                </g>
-              ));
-            })()}
-
-            {/* Line & Area series */}
-            {(chart.type === 'line' || chart.type === 'area') &&
-              dataset.series.map((series, sIdx) => {
-                const points = series.values
-                  .map((val, cIdx) => {
-                    if (val === null) return null;
-                    return {
-                      x: padLeft + (cIdx + 0.5) * (plotW / Math.max(1, numCats)),
-                      y: valueToY(val),
-                      val,
-                      cat: dataset.categories[cIdx],
-                    };
-                  })
-                  .filter((p): p is NonNullable<typeof p> => p !== null);
-
-                if (points.length === 0) return null;
-                const linePath = points
-                  .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`)
-                  .join(' ');
-                const areaPath =
-                  chart.type === 'area'
-                    ? `${linePath} L ${points[points.length - 1].x} ${zeroY} L ${points[0].x} ${zeroY} Z`
-                    : '';
-
+              {/* Layer 2: Columns (middle, grouped only across column-type series) */}
+              {columnSeries.map((entry, colOrderIdx) => {
+                const { s: series, idx: sIdx } = entry;
+                const zeroY = getZeroY(series.yAxis);
                 return (
-                  <g key={`${series.name}-${sIdx}`}>
-                    {chart.type === 'area' && (
-                      <path d={areaPath} fill={series.color} fillOpacity={0.14} pointerEvents="none" />
-                    )}
-                    <path
-                      d={linePath}
-                      fill="none"
-                      stroke={series.color}
-                      strokeWidth={2.5}
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                      pointerEvents="none"
-                    />
-                    {points.map((p, i) => (
-                      <g key={i}>
-                        <circle
-                          cx={p.x}
-                          cy={p.y}
-                          r={4}
-                          fill="var(--fs-chart-bg, #FFFFFF)"
-                          stroke={series.color}
-                          strokeWidth={2.2}
-                          className="cursor-pointer"
-                          onMouseMove={() =>
-                            setTip(
-                              p.x,
-                              p.y,
-                              p.cat,
-                              formatTooltipValue(p.val),
-                              series.color,
-                              numSeries > 1 ? series.name : undefined,
-                            )
-                          }
-                        />
-                        {chart.showValues && (
-                          <text
-                            x={p.x}
-                            y={p.y - 9}
-                            textAnchor="middle"
-                            fontSize={10}
-                            fontWeight={500}
-                            fill="var(--fs-chart-value, #334155)"
-                            pointerEvents="none"
-                          >
-                            {formatAxisTick(p.val)}
-                          </text>
-                        )}
-                      </g>
-                    ))}
+                  <g key={`col-${series.id ?? series.name}-${sIdx}`}>
+                    {series.values.map((val, cIdx) => {
+                      if (val === null) return null;
+                      const groupX = padLeft + cIdx * groupW + (groupW - innerW) / 2;
+                      const bx = groupX + colOrderIdx * (barW + barGap);
+                      const yTop = val >= 0 ? getY(series.yAxis, val) : zeroY;
+                      const yBot = val >= 0 ? zeroY : getY(series.yAxis, val);
+                      const bh = Math.max(1.5, yBot - yTop);
+                      return (
+                        <g key={`${sIdx}-${cIdx}`}>
+                          <rect
+                            x={bx}
+                            y={yTop}
+                            width={barW}
+                            height={bh}
+                            rx={Math.min(3, barW / 3)}
+                            fill={series.color}
+                            className="cursor-pointer transition-opacity hover:opacity-80"
+                            onMouseMove={() =>
+                              setTip(
+                                bx + barW / 2,
+                                yTop,
+                                dataset.categories[cIdx],
+                                formatTooltipValue(val),
+                                series.color,
+                                numSeries > 1 ? series.name : undefined,
+                                showAxisInTooltip ? (series.yAxis === 'right' ? 'Right axis' : 'Left axis') : undefined,
+                              )
+                            }
+                          />
+                          {chart.showValues && (
+                            <text
+                              x={bx + barW / 2}
+                              y={val >= 0 ? yTop - 5 : yBot + 12}
+                              textAnchor="middle"
+                              fontSize={10}
+                              fontWeight={500}
+                              fill="var(--fs-chart-value, #334155)"
+                              pointerEvents="none"
+                            >
+                              {formatAxisTick(val)}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
                   </g>
                 );
               })}
-          </g>
-        )}
+
+              {/* Layer 3: Lines + markers (top) */}
+              {lineSeries.map((entry) => renderLineOrArea(entry as { s: typeof entry.s; idx: number; kind: 'line' }))}
+            </g>
+          );
+        })()}
 
         {/* HORIZONTAL BAR */}
         {chart.type === 'bar' && (
@@ -645,7 +774,8 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
         {showLegend && (() => {
           const y = VB_H - 12;
           const visible = legendItems.slice(0, 6);
-          const itemW = Math.min(110, (VB_W - 40) / Math.max(1, visible.length));
+          const itemW = Math.min(118, (VB_W - 40) / Math.max(1, visible.length));
+          const maxChars = Math.max(6, Math.floor((itemW - 22) / 5.8));
           const totalW = itemW * visible.length;
           const startX = (VB_W - totalW) / 2;
           return (
@@ -654,9 +784,31 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                 const x = startX + idx * itemW;
                 return (
                   <g key={`${item.label}-${idx}`}>
-                    <rect x={x} y={y - 8} width={10} height={10} rx={2} fill={item.color} />
-                    <text x={x + 14} y={y} fontSize={10.5} fill="var(--fs-chart-label, #475569)">
-                      {truncateLabel(item.label, 12)}
+                    {item.marker === 'line' ? (
+                      <g>
+                        <line
+                          x1={x}
+                          y1={y - 3}
+                          x2={x + 12}
+                          y2={y - 3}
+                          stroke={item.color}
+                          strokeWidth={2.5}
+                          strokeLinecap="round"
+                        />
+                        <circle
+                          cx={x + 6}
+                          cy={y - 3}
+                          r={2.5}
+                          fill="var(--fs-chart-bg, #FFFFFF)"
+                          stroke={item.color}
+                          strokeWidth={1.5}
+                        />
+                      </g>
+                    ) : (
+                      <rect x={x} y={y - 8} width={10} height={10} rx={2} fill={item.color} />
+                    )}
+                    <text x={x + 15} y={y} fontSize={10.5} fill="var(--fs-chart-label, #475569)">
+                      {truncateLabel(item.label, maxChars)}
                     </text>
                   </g>
                 );
@@ -682,6 +834,9 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
           <div className="mt-0.5 text-slate-300 tabular-nums">
             {tooltip.seriesName ? `${tooltip.seriesName}: ` : ''}
             <span className="font-semibold text-white">{tooltip.valueText}</span>
+            {tooltip.axisTag && (
+              <span className="ml-1.5 text-[10px] text-slate-400">· {tooltip.axisTag}</span>
+            )}
           </div>
         </div>
       )}

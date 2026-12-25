@@ -3120,7 +3120,46 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                       typeof c.range.maxCol === 'number',
                   )
                   .map((c) => {
-                    const l = c.layout;
+                    const isValidRange = (r: unknown): boolean =>
+                      Boolean(
+                        r &&
+                          typeof r === 'object' &&
+                          typeof (r as { minRow?: unknown }).minRow === 'number' &&
+                          typeof (r as { maxRow?: unknown }).maxRow === 'number' &&
+                          typeof (r as { minCol?: unknown }).minCol === 'number' &&
+                          typeof (r as { maxCol?: unknown }).maxCol === 'number',
+                      );
+                    let next = c;
+                    if (
+                      next.xAxisRange !== undefined &&
+                      (!next.xAxisRange ||
+                        typeof next.xAxisRange !== 'object' ||
+                        !isValidRange(next.xAxisRange.range))
+                    ) {
+                      const { xAxisRange: _omitX, ...rest } = next;
+                      void _omitX;
+                      next = rest;
+                    }
+                    if (next.seriesConfigs !== undefined) {
+                      if (!Array.isArray(next.seriesConfigs)) {
+                        const { seriesConfigs: _omitS, ...rest } = next;
+                        void _omitS;
+                        next = rest;
+                      } else {
+                        const cleaned = next.seriesConfigs
+                          .filter((sc) => sc && typeof sc === 'object' && typeof sc.id === 'string')
+                          .map((sc) => {
+                            if (sc.range !== undefined && !isValidRange(sc.range)) {
+                              const { range: _omitR, ...restSc } = sc;
+                              void _omitR;
+                              return restSc;
+                            }
+                            return sc;
+                          });
+                        next = { ...next, seriesConfigs: cleaned };
+                      }
+                    }
+                    const l = next.layout;
                     const validLayout =
                       l &&
                       typeof l.x === 'number' &&
@@ -3131,9 +3170,8 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                       Number.isFinite(l.width) &&
                       typeof l.height === 'number' &&
                       Number.isFinite(l.height);
-                    if (validLayout) return c;
-                    if (c.layout === undefined) return c;
-                    const { layout: _omit, ...rest } = c;
+                    if (validLayout || next.layout === undefined) return next;
+                    const { layout: _omit, ...rest } = next;
                     void _omit;
                     return rest;
                   }),

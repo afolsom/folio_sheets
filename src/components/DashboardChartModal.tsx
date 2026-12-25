@@ -5,6 +5,7 @@ import {
   Check,
   Crosshair,
   Grid3x3,
+  Layers,
   PieChart,
   Table2,
   TrendingUp,
@@ -14,11 +15,16 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ACCENT_SWATCHES,
   CHART_PALETTES,
+  createChartSeriesId,
   createDefaultChart,
+  defaultSeriesRenderType,
+  deriveSeriesFromQuickRange,
   extractChartDataset,
+  getPaletteColors,
   parseChartRangeString,
 } from '../spreadsheet/chartUtils';
-import type { DashChartDraftSnapshot } from '../spreadsheet/rangePicker';
+import { evaluateSheet } from '../spreadsheet/formulaEngine';
+import type { ChartPickField, DashChartDraftSnapshot } from '../spreadsheet/rangePicker';
 import { formatRangeA1, getAllWorkbookTables, getTableDataBounds } from '../spreadsheet/tableUtils';
 import type {
   ChartType,
@@ -28,6 +34,7 @@ import type {
   WorkbookData,
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
+import { ChartSeriesBuilder } from './ChartSeriesBuilder';
 
 interface DashboardChartModalProps {
   open: boolean;
@@ -53,6 +60,7 @@ const CHART_TYPES: Array<{ id: ChartType; label: string; icon: React.ReactNode }
   { id: 'line', label: 'Line', icon: <TrendingUp className="h-4 w-4" /> },
   { id: 'area', label: 'Area', icon: <Activity className="h-4 w-4" /> },
   { id: 'pie', label: 'Pie', icon: <PieChart className="h-4 w-4" /> },
+  { id: 'combo', label: 'Combo', icon: <Layers className="h-4 w-4" /> },
 ];
 
 export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
@@ -88,20 +96,24 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
 
   const wasOpenRef = React.useRef(false);
   const initKeyRef = React.useRef<string>('');
+  const lastRestoredRef = React.useRef<DashChartDraftSnapshot | null>(null);
 
   // Initialize form only when modal opens or switches to a different chart target
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false;
       initKeyRef.current = '';
+      lastRestoredRef.current = null;
       return;
     }
-    const nextKey = `${mode}:${initialChart?.id ?? ''}:${initialSourceSheetId ?? ''}:${initialSourceTableId ?? ''}:${restoredDraft ? `r_${restoredDraft.sourceSheetId}_${restoredDraft.rangeText}` : ''}`;
-    if (wasOpenRef.current && initKeyRef.current === nextKey) {
+    const restoredChanged = Boolean(restoredDraft && restoredDraft !== lastRestoredRef.current);
+    const nextKey = `${mode}:${initialChart?.id ?? ''}:${initialSourceSheetId ?? ''}:${initialSourceTableId ?? ''}`;
+    if (wasOpenRef.current && initKeyRef.current === nextKey && !restoredChanged) {
       return;
     }
     wasOpenRef.current = true;
     initKeyRef.current = nextKey;
+    lastRestoredRef.current = restoredDraft;
     setRangeError(null);
 
     if (restoredDraft) {
@@ -157,26 +169,36 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
     }
   }, [open, mode, initialChart, initialSourceSheetId, initialSourceTableId, restoredDraft, allTables, dataSheets]);
 
-  const handleStartPick = () => {
+  const handleStartPick = (
+    field: ChartPickField = { kind: 'data-range' },
+    overrideSheetId?: string,
+    overrideRange?: NormalizedRange,
+  ) => {
     if (!onStartRangePick || dataSheets.length === 0) return;
     const targetSheet =
-      sourceKind === 'table'
+      (overrideSheetId ? dataSheets.find((s) => s.id === overrideSheetId) : undefined) ??
+      (sourceKind === 'table'
         ? allTables.find((t) => t.table.id === selectedTableId)?.sheet ?? dataSheets[0]
-        : dataSheets.find((s) => s.id === sourceSheetId) ?? dataSheets[0];
+        : dataSheets.find((s) => s.id === sourceSheetId) ?? dataSheets[0]);
     const tableRange =
-      sourceKind === 'table'
+      field.kind === 'data-range' && sourceKind === 'table'
         ? allTables.find((t) => t.table.id === selectedTableId)?.table.range
         : undefined;
     const initialRange =
+      overrideRange ??
       tableRange ??
       parseChartRangeString(rangeText, targetSheet.rowCount, targetSheet.colCount) ??
       draft.range;
     onStartRangePick(targetSheet.id, initialRange, {
-      sourceKind: 'range',
+      sourceKind: field.kind === 'data-range' ? 'range' : sourceKind,
       selectedTableId,
-      sourceSheetId: targetSheet.id,
+      sourceSheetId: sourceSheetId || targetSheet.id,
       rangeText,
-      draft: { ...draft, range: { ...initialRange } },
+      draft:
+        field.kind === 'data-range'
+          ? { ...draft, range: { ...initialRange } }
+          : { ...draft, range: { ...draft.range } },
+      chartPickField: field,
     });
   };
 
@@ -218,23 +240,127 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
     return draft;
   }, [draft, activeTableEntry]);
 
+  const neededSheetIdsKey = useMemo(() => {
+    const needed = new Set<string>();
+    if (effectiveSheet?.id) needed.add(effectiveSheet.id);
+    if (effectiveChart.sourceSheetId) needed.add(effectiveChart.sourceSheetId);
+    if (effectiveChart.xAxisRange?.sourceSheetId) needed.add(effectiveChart.xAxisRange.sourceSheetId);
+    for (const sc of effectiveChart.seriesConfigs ?? []) {
+      if (sc.sourceSheetId) needed.add(sc.sourceSheetId);
+    }
+    return Array.from(needed).sort().join('|');
+  }, [
+    effectiveSheet?.id,
+    effectiveChart.sourceSheetId,
+    effectiveChart.xAxisRange?.sourceSheetId,
+    effectiveChart.seriesConfigs,
+  ]);
+
+  const mergedEvalCache = useMemo(() => {
+    const neededIds = neededSheetIdsKey ? neededSheetIdsKey.split('|') : [];
+    const missingIds = neededIds.filter((sid) => !evalCache.has(sid));
+    if (missingIds.length === 0) {
+      return evalCache;
+    }
+    const map = new Map<string, Record<string, EvalValue>>();
+    evalCache.forEach((val, key) => map.set(key, val));
+    for (const sid of missingIds) {
+      const target = workbook.sheets.find((s) => s.id === sid);
+      if (target) {
+        map.set(sid, evaluateSheet(target, workbook));
+      }
+    }
+    return map;
+  }, [evalCache, workbook, neededSheetIdsKey]);
+
   const dataset = useMemo(() => {
     if (!effectiveSheet) {
-      return { categories: [], series: [], minValue: 0, maxValue: 0, hasData: false };
+      return {
+        categories: [],
+        series: [],
+        minValue: 0,
+        maxValue: 0,
+        leftMinValue: 0,
+        leftMaxValue: 0,
+        rightMinValue: 0,
+        rightMaxValue: 0,
+        hasLeftAxis: false,
+        hasRightAxis: false,
+        hasData: false,
+      };
     }
     return extractChartDataset(
       effectiveSheet,
-      evalCache.get(effectiveSheet.id) ?? {},
+      mergedEvalCache.get(effectiveSheet.id) ?? {},
       effectiveChart,
+      workbook,
+      mergedEvalCache,
     );
-  }, [effectiveSheet, evalCache, effectiveChart]);
+  }, [effectiveSheet, mergedEvalCache, effectiveChart, workbook]);
 
   if (!open) return null;
 
   const isSingleSeriesCartesian = effectiveChart.type !== 'pie' && dataset.series.length <= 1;
   const hasValidSource =
     effectiveSheet !== null &&
-    (sourceKind === 'table' ? activeTableEntry !== null : !rangeError);
+    (effectiveChart.dataMode === 'series'
+      ? (effectiveChart.seriesConfigs?.length ?? 0) > 0
+      : sourceKind === 'table'
+        ? activeTableEntry !== null
+        : !rangeError);
+
+  const handleSwitchToCustom = () => {
+    if (!effectiveSheet) return;
+    const baseChart: SheetChart =
+      effectiveChart.dataMode === 'series'
+        ? effectiveChart
+        : {
+            ...effectiveChart,
+            sourceSheetId: effectiveSheet.id,
+          };
+    const hasExistingCustomRanges = (baseChart.seriesConfigs ?? []).some((sc) => Boolean(sc.range));
+    if (hasExistingCustomRanges) {
+      setSourceKind('range');
+      setSourceSheetId(effectiveSheet.id);
+      setDraft({ ...baseChart, dataMode: 'series' });
+      return;
+    }
+    const seeded = deriveSeriesFromQuickRange(
+      effectiveSheet,
+      mergedEvalCache.get(effectiveSheet.id) ?? {},
+      baseChart,
+      workbook,
+      mergedEvalCache,
+    );
+    setSourceKind('range');
+    setSourceSheetId(effectiveSheet.id);
+    setRangeText(formatRangeA1(baseChart.range));
+    if (seeded.seriesConfigs.length > 0) {
+      setDraft({
+        ...baseChart,
+        dataMode: 'series',
+        xAxisRange: seeded.xAxisRange,
+        seriesConfigs: seeded.seriesConfigs,
+      });
+    } else {
+      const colors = getPaletteColors(baseChart.palette, undefined, 1);
+      setDraft({
+        ...baseChart,
+        dataMode: 'series',
+        seriesConfigs: [
+          {
+            id: createChartSeriesId(),
+            sourceSheetId: effectiveSheet.id,
+            range: { ...baseChart.range },
+            hasHeader: baseChart.firstRowHeader,
+            renderType: defaultSeriesRenderType(baseChart.type, 0),
+            yAxis: 'left',
+            color: colors[0],
+          },
+        ],
+      });
+    }
+  };
 
   const handleRangeChange = (nextText: string) => {
     setRangeText(nextText);
@@ -268,10 +394,11 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
 
   const handleSubmit = () => {
     if (!effectiveSheet || !hasValidSource) return;
+    const isCustom = effectiveChart.dataMode === 'series';
     onSave(
       effectiveSheet.id,
       effectiveChart,
-      sourceKind === 'table' ? activeTableEntry?.table.id : undefined,
+      !isCustom && sourceKind === 'table' ? activeTableEntry?.table.id : undefined,
     );
     onClose();
   };
@@ -333,9 +460,11 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
             <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-slate-500">
               <span className="truncate">
                 {effectiveSheet
-                  ? sourceKind === 'table' && activeTableEntry
-                    ? `Source: ${activeTableEntry.table.name} (${effectiveSheet.name}) · auto-expands`
-                    : `Source: ${effectiveSheet.name}!${formatRangeA1(effectiveChart.range)}`
+                  ? effectiveChart.dataMode === 'series'
+                    ? `Source: Custom series (${effectiveChart.seriesConfigs?.length ?? 0})`
+                    : sourceKind === 'table' && activeTableEntry
+                      ? `Source: ${activeTableEntry.table.name} (${effectiveSheet.name}) · auto-expands`
+                      : `Source: ${effectiveSheet.name}!${formatRangeA1(effectiveChart.range)}`
                   : 'No source sheet available'}
               </span>
               <span className="tabular-nums shrink-0">
@@ -347,177 +476,203 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
           </div>
 
           {/* Options Sidebar */}
-          <div className="w-full lg:w-80 shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 bg-white p-4 lg:overflow-y-auto space-y-4 grid-scroll">
-            {/* Source Picker */}
-            <section className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <div className="w-full lg:w-[348px] shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 bg-white p-4 lg:overflow-y-auto space-y-4 grid-scroll">
+            {/* Source & Series Builder */}
+            <section className="space-y-2.5">
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                Data source
+                Data &amp; series
               </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  disabled={allTables.length === 0}
-                  onClick={() => {
-                    setSourceKind('table');
-                    setRangeError(null);
-                    if (!selectedTableId && allTables.length > 0) {
-                      setSelectedTableId(allTables[0].table.id);
-                      setSourceSheetId(allTables[0].sheet.id);
-                    }
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
-                    sourceKind === 'table'
-                      ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  } ${allTables.length === 0 ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
-                >
-                  <Table2 className="h-3.5 w-3.5" />
-                  Table
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSourceKind('range');
-                    if (effectiveSheet) {
-                      setSourceSheetId(effectiveSheet.id);
-                      setRangeText(formatRangeA1(effectiveChart.range));
-                    }
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-                    sourceKind === 'range'
-                      ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <Grid3x3 className="h-3.5 w-3.5" />
-                  Cell range
-                </button>
-              </div>
-
-              {sourceKind === 'table' ? (
-                allTables.length === 0 ? (
-                  <p className="text-[11px] text-slate-500">
-                    No structured tables yet. Switch to Cell range.
-                  </p>
-                ) : (
-                  <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
-                    {allTables.map(({ table, sheet }) => {
-                      const bounds = getTableDataBounds(table);
-                      const rowCount = bounds.hasDataRows ? bounds.maxRow - bounds.minRow + 1 : 0;
-                      const selected = table.id === selectedTableId;
-                      return (
-                        <button
-                          key={table.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedTableId(table.id);
-                            setSourceSheetId(sheet.id);
-                            setRangeError(null);
-                            if (
-                              mode === 'create' &&
-                              (!draft.title.trim() ||
-                                draft.title.endsWith(' Chart') ||
-                                draft.title.startsWith('Chart '))
-                            ) {
-                              setDraft((prev) => ({
-                                ...prev,
-                                title: `${table.name} Chart`,
-                              }));
-                            }
-                          }}
-                          className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-left transition-colors cursor-pointer ${
-                            selected
-                              ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold">{table.name}</div>
-                            <div className="truncate text-[10px] opacity-75">
-                              {sheet.name} · {rowCount} rows
-                            </div>
-                          </div>
-                          {selected && <Check className="h-3.5 w-3.5 shrink-0 ml-1.5" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )
-              ) : (
-                <div className="space-y-2">
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Worksheet
-                    </label>
-                    <select
-                      value={sourceSheetId}
-                      onChange={(e) => handleSheetChange(e.target.value)}
-                      className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
-                    >
-                      {dataSheets.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-[11px] font-medium text-slate-600">
-                        Cell range (A1)
-                      </label>
-                      {onStartRangePick && dataSheets.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleStartPick}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer whitespace-nowrap"
-                        >
-                          <Crosshair className="h-3 w-3" />
-                          Pick on sheet
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={rangeText}
-                        onChange={(e) => handleRangeChange(e.target.value)}
-                        placeholder="A1:C10"
-                        className={`min-w-0 flex-1 rounded-md border bg-white px-2 py-1.5 font-mono text-xs text-slate-900 focus:outline-none ${
-                          rangeError
-                            ? 'border-red-400 focus:border-red-500'
-                            : 'border-slate-200 focus:border-[#0D6E52]'
+              <ChartSeriesBuilder
+                draft={effectiveChart}
+                dataset={dataset}
+                dataSheets={dataSheets}
+                defaultSheet={effectiveSheet ?? dataSheets[0]}
+                onChange={(updater) =>
+                  setDraft((prev) =>
+                    updater(
+                      activeTableEntry
+                        ? { ...prev, range: { ...activeTableEntry.table.range }, firstRowHeader: true }
+                        : prev,
+                    ),
+                  )
+                }
+                onSwitchToCustom={handleSwitchToCustom}
+                onPickField={
+                  onStartRangePick && dataSheets.length > 0
+                    ? (field, targetSheetId, initialRange) =>
+                        handleStartPick(field, targetSheetId, initialRange)
+                    : undefined
+                }
+                quickSourceContent={
+                  <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={allTables.length === 0}
+                        onClick={() => {
+                          setSourceKind('table');
+                          setRangeError(null);
+                          if (!selectedTableId && allTables.length > 0) {
+                            setSelectedTableId(allTables[0].table.id);
+                            setSourceSheetId(allTables[0].sheet.id);
+                          }
+                        }}
+                        className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                          sourceKind === 'table'
+                            ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        } ${allTables.length === 0 ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        <Table2 className="h-3.5 w-3.5" />
+                        Table
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSourceKind('range');
+                          if (effectiveSheet) {
+                            setSourceSheetId(effectiveSheet.id);
+                            setRangeText(formatRangeA1(effectiveChart.range));
+                          }
+                        }}
+                        className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          sourceKind === 'range'
+                            ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                         }`}
-                      />
-                      {onStartRangePick && dataSheets.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleStartPick}
-                          className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#0D6E52] cursor-pointer transition-colors"
-                          title="Select range on sheet"
-                          aria-label="Select range on sheet"
-                        >
-                          <Crosshair className="h-3.5 w-3.5" />
-                        </button>
-                      )}
+                      >
+                        <Grid3x3 className="h-3.5 w-3.5" />
+                        Cell range
+                      </button>
                     </div>
-                    {rangeError && (
-                      <p className="mt-1 text-[10px] text-red-600">{rangeError}</p>
+
+                    {sourceKind === 'table' ? (
+                      allTables.length === 0 ? (
+                        <p className="text-[11px] text-slate-500">
+                          No structured tables yet. Switch to Cell range.
+                        </p>
+                      ) : (
+                        <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+                          {allTables.map(({ table, sheet }) => {
+                            const bounds = getTableDataBounds(table);
+                            const rowCount = bounds.hasDataRows ? bounds.maxRow - bounds.minRow + 1 : 0;
+                            const selected = table.id === selectedTableId;
+                            return (
+                              <button
+                                key={table.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedTableId(table.id);
+                                  setSourceSheetId(sheet.id);
+                                  setRangeError(null);
+                                  if (
+                                    mode === 'create' &&
+                                    (!draft.title.trim() ||
+                                      draft.title.endsWith(' Chart') ||
+                                      draft.title.startsWith('Chart '))
+                                  ) {
+                                    setDraft((prev) => ({
+                                      ...prev,
+                                      title: `${table.name} Chart`,
+                                    }));
+                                  }
+                                }}
+                                className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-left transition-colors cursor-pointer ${
+                                  selected
+                                    ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-semibold">{table.name}</div>
+                                  <div className="truncate text-[10px] opacity-75">
+                                    {sheet.name} · {rowCount} rows
+                                  </div>
+                                </div>
+                                {selected && <Check className="h-3.5 w-3.5 shrink-0 ml-1.5" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )
+                    ) : (
+                      <div className="space-y-2">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Worksheet
+                          </label>
+                          <select
+                            value={sourceSheetId}
+                            onChange={(e) => handleSheetChange(e.target.value)}
+                            className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                          >
+                            {dataSheets.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              Cell range (A1)
+                            </label>
+                            {onStartRangePick && dataSheets.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleStartPick({ kind: 'data-range' })}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer whitespace-nowrap"
+                              >
+                                <Crosshair className="h-3 w-3" />
+                                Pick on sheet
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={rangeText}
+                              onChange={(e) => handleRangeChange(e.target.value)}
+                              placeholder="A1:C10"
+                              className={`min-w-0 flex-1 rounded-md border bg-white px-2 py-1.5 font-mono text-xs text-slate-900 focus:outline-none ${
+                                rangeError
+                                  ? 'border-red-400 focus:border-red-500'
+                                  : 'border-slate-200 focus:border-[#0D6E52]'
+                              }`}
+                            />
+                            {onStartRangePick && dataSheets.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleStartPick({ kind: 'data-range' })}
+                                className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#0D6E52] cursor-pointer transition-colors"
+                                title="Select range on sheet"
+                                aria-label="Select range on sheet"
+                              >
+                                <Crosshair className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          {rangeError && (
+                            <p className="mt-1 text-[10px] text-red-600">{rangeError}</p>
+                          )}
+                        </div>
+                        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={draft.firstRowHeader}
+                            onChange={(e) =>
+                              setDraft((prev) => ({ ...prev, firstRowHeader: e.target.checked }))
+                            }
+                            className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
+                          />
+                          <span>Use first row as headers</span>
+                        </label>
+                      </div>
                     )}
                   </div>
-                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={draft.firstRowHeader}
-                      onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, firstRowHeader: e.target.checked }))
-                      }
-                      className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
-                    />
-                    <span>Use first row as headers</span>
-                  </label>
-                </div>
-              )}
+                }
+              />
             </section>
 
             {/* Chart Type */}
@@ -525,7 +680,7 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
                 Chart type
               </label>
-              <div className="grid grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-3 gap-1.5">
                 {CHART_TYPES.map((ct) => {
                   const active = draft.type === ct.id;
                   return (
@@ -533,7 +688,7 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
                       key={ct.id}
                       type="button"
                       onClick={() => setDraft((prev) => ({ ...prev, type: ct.id }))}
-                      className={`flex flex-col items-center justify-center gap-1 rounded-lg border py-2 text-[10px] font-medium transition-colors cursor-pointer ${
+                      className={`flex flex-col items-center justify-center gap-1 rounded-lg border py-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                         active
                           ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
                           : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
@@ -669,13 +824,33 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
                       htmlFor="dash-chart-ylabel"
                       className="block text-[11px] font-medium text-slate-500 mb-1"
                     >
-                      Y-axis label
+                      {dataset.hasRightAxis ? 'Left Y-axis label' : 'Y-axis label'}
                     </label>
                     <input
                       id="dash-chart-ylabel"
                       type="text"
                       value={draft.yLabel ?? ''}
                       onChange={(e) => setDraft((prev) => ({ ...prev, yLabel: e.target.value }))}
+                      placeholder="Optional"
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1 text-base sm:text-xs text-slate-900 outline-none focus:border-[#0D6E52] focus:bg-white"
+                    />
+                  </div>
+                )}
+                {draft.type !== 'bar' && dataset.hasRightAxis && (
+                  <div className="col-span-2">
+                    <label
+                      htmlFor="dash-chart-yright-label"
+                      className="block text-[11px] font-medium text-slate-500 mb-1"
+                    >
+                      Right Y-axis label
+                    </label>
+                    <input
+                      id="dash-chart-yright-label"
+                      type="text"
+                      value={draft.yRightLabel ?? ''}
+                      onChange={(e) =>
+                        setDraft((prev) => ({ ...prev, yRightLabel: e.target.value }))
+                      }
                       placeholder="Optional"
                       className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1 text-base sm:text-xs text-slate-900 outline-none focus:border-[#0D6E52] focus:bg-white"
                     />

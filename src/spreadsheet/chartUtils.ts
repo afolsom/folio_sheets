@@ -8,12 +8,18 @@ import {
   parseCellRef,
 } from './formulaEngine';
 import type {
+  ChartAxisRangeConfig,
+  ChartAxisSide,
   ChartLayout,
   ChartPaletteId,
+  ChartSeriesConfig,
+  ChartSeriesRenderType,
+  ChartType,
   EvalValue,
   NormalizedRange,
   SheetChart,
   SheetData,
+  WorkbookData,
 } from './types';
 
 export interface ChartPalette {
@@ -75,9 +81,12 @@ export function getPaletteColors(paletteId: ChartPaletteId, accentColor?: string
 }
 
 export interface ChartSeries {
+  id?: string;
   name: string;
   values: Array<number | null>;
   color: string;
+  renderType: ChartSeriesRenderType;
+  yAxis: ChartAxisSide;
 }
 
 export interface ChartDataset {
@@ -85,7 +94,27 @@ export interface ChartDataset {
   series: ChartSeries[];
   minValue: number;
   maxValue: number;
+  leftMinValue: number;
+  leftMaxValue: number;
+  rightMinValue: number;
+  rightMaxValue: number;
+  hasLeftAxis: boolean;
+  hasRightAxis: boolean;
   hasData: boolean;
+}
+
+export function createChartSeriesId(): string {
+  return `ser-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function defaultSeriesRenderType(
+  chartType: ChartType,
+  index: number,
+): ChartSeriesRenderType {
+  if (chartType === 'combo') return index === 0 ? 'column' : 'line';
+  if (chartType === 'line') return 'line';
+  if (chartType === 'area') return 'area';
+  return 'column';
 }
 
 function toNumericCell(v: EvalValue): number | null {
@@ -101,94 +130,118 @@ function toNumericCell(v: EvalValue): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export function extractChartDataset(
+function resolveSheetAndEval(
+  targetSheetId: string | undefined,
+  fallbackSheet: SheetData,
+  fallbackEvaluated: Record<string, EvalValue>,
+  workbook?: WorkbookData,
+  evalCache?: Map<string, Record<string, EvalValue>>,
+): { sheet: SheetData | null; evaluated: Record<string, EvalValue> } {
+  if (!targetSheetId || targetSheetId === fallbackSheet.id) {
+    return {
+      sheet: fallbackSheet,
+      evaluated: evalCache?.get(fallbackSheet.id) ?? fallbackEvaluated,
+    };
+  }
+  const target = workbook?.sheets.find((s) => s.id === targetSheetId) ?? null;
+  if (!target) return { sheet: null, evaluated: {} };
+  const cached = evalCache?.get(target.id);
+  if (cached) return { sheet: target, evaluated: cached };
+  return { sheet: target, evaluated: {} };
+}
+
+function readCellEval(
   sheet: SheetData,
   evaluated: Record<string, EvalValue>,
-  chart: SheetChart,
+  r: number,
+  c: number,
+): EvalValue {
+  const k = cellKey(r, c);
+  if (k in evaluated) return evaluated[k] ?? null;
+  const raw = sheet.cells[k]?.raw;
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (raw.startsWith('=')) return null;
+  const n = Number(raw);
+  return raw.trim() !== '' && Number.isFinite(n) ? n : raw;
+}
+
+function extract1DRangeCoords(
+  range: NormalizedRange,
+  sheet: SheetData,
+): Array<{ r: number; c: number }> {
+  const minRow = Math.max(0, Math.min(range.minRow, sheet.rowCount - 1));
+  const maxRow = Math.max(minRow, Math.min(range.maxRow, sheet.rowCount - 1));
+  const minCol = Math.max(0, Math.min(range.minCol, sheet.colCount - 1));
+  const maxCol = Math.max(minCol, Math.min(range.maxCol, sheet.colCount - 1));
+  const rows = maxRow - minRow + 1;
+  const cols = maxCol - minCol + 1;
+  const coords: Array<{ r: number; c: number }> = [];
+  if (rows === 1) {
+    for (let c = minCol; c <= maxCol; c++) coords.push({ r: minRow, c });
+  } else if (cols === 1 || rows >= cols) {
+    for (let r = minRow; r <= maxRow; r++) coords.push({ r, c: minCol });
+  } else {
+    for (let c = minCol; c <= maxCol; c++) coords.push({ r: minRow, c });
+  }
+  return coords;
+}
+
+function emptyDataset(): ChartDataset {
+  return {
+    categories: [],
+    series: [],
+    minValue: 0,
+    maxValue: 0,
+    leftMinValue: 0,
+    leftMaxValue: 0,
+    rightMinValue: 0,
+    rightMaxValue: 0,
+    hasLeftAxis: false,
+    hasRightAxis: false,
+    hasData: false,
+  };
+}
+
+function finalizeDataset(
+  categories: string[],
+  series: ChartSeries[],
+  allowDualAxis: boolean,
 ): ChartDataset {
-  const minRow = Math.max(0, Math.min(chart.range.minRow, sheet.rowCount - 1));
-  const maxRow = Math.max(minRow, Math.min(chart.range.maxRow, sheet.rowCount - 1));
-  const minCol = Math.max(0, Math.min(chart.range.minCol, sheet.colCount - 1));
-  const maxCol = Math.max(minCol, Math.min(chart.range.maxCol, sheet.colCount - 1));
-
-  const rowCount = maxRow - minRow + 1;
-  const colCount = maxCol - minCol + 1;
-  const hasHeader = chart.firstRowHeader && rowCount >= 2;
-  const dataStartRow = hasHeader ? minRow + 1 : minRow;
-
-  if (dataStartRow > maxRow || colCount < 1) {
-    return { categories: [], series: [], minValue: 0, maxValue: 0, hasData: false };
-  }
-
-  // Decide whether column 0 is category labels or a numeric series
-  let firstColIsLabels = false;
-  if (colCount >= 2) {
-    let textCount = 0;
-    let nonEmptyCount = 0;
-    for (let r = dataStartRow; r <= maxRow; r++) {
-      const k = cellKey(r, minCol);
-      const val = evaluated[k] ?? null;
-      if (val === null || val === '') continue;
-      nonEmptyCount++;
-      if (toNumericCell(val) === null) textCount++;
-    }
-    firstColIsLabels = nonEmptyCount > 0 ? textCount / nonEmptyCount >= 0.4 : true;
-  }
-
-  const labelCol = firstColIsLabels ? minCol : -1;
-  const seriesStartCol = firstColIsLabels ? minCol + 1 : minCol;
-
-  const categories: string[] = [];
-  for (let r = dataStartRow; r <= maxRow; r++) {
-    if (labelCol >= 0) {
-      const k = cellKey(r, labelCol);
-      const label = formatDisplayValue(evaluated[k] ?? null, sheet.cells[k]?.style).trim();
-      categories.push(label || `Row ${r + 1}`);
-    } else {
-      categories.push(`${r + 1}`);
-    }
-  }
-
-  const numSeries = Math.max(0, maxCol - seriesStartCol + 1);
-  const colors = getPaletteColors(
-    chart.palette,
-    chart.type === 'pie' ? undefined : chart.accentColor,
-    numSeries,
-  );
-
-  const series: ChartSeries[] = [];
   let minVal = Infinity;
   let maxVal = -Infinity;
+  let leftMin = Infinity;
+  let leftMax = -Infinity;
+  let rightMin = Infinity;
+  let rightMax = -Infinity;
   let anyNumber = false;
+  let hasLeft = false;
+  let hasRight = false;
 
-  for (let sIdx = 0; sIdx < numSeries; sIdx++) {
-    const c = seriesStartCol + sIdx;
-    const headerKey = cellKey(minRow, c);
-    const headerText = hasHeader
-      ? formatDisplayValue(evaluated[headerKey] ?? null, sheet.cells[headerKey]?.style).trim()
-      : '';
-    const name = headerText || `Series ${sIdx + 1} (${colIndexToLetter(c)})`;
-
-    const values: Array<number | null> = [];
-    for (let r = dataStartRow; r <= maxRow; r++) {
-      const k = cellKey(r, c);
-      const n = toNumericCell(evaluated[k] ?? null);
-      values.push(n);
-      if (n !== null) {
-        anyNumber = true;
-        if (n < minVal) minVal = n;
-        if (n > maxVal) maxVal = n;
+  for (const s of series) {
+    const useRight = allowDualAxis && s.yAxis === 'right';
+    for (const v of s.values) {
+      if (v === null || !Number.isFinite(v)) continue;
+      anyNumber = true;
+      if (v < minVal) minVal = v;
+      if (v > maxVal) maxVal = v;
+      if (useRight) {
+        hasRight = true;
+        if (v < rightMin) rightMin = v;
+        if (v > rightMax) rightMax = v;
+      } else {
+        hasLeft = true;
+        if (v < leftMin) leftMin = v;
+        if (v > leftMax) leftMax = v;
       }
     }
-    series.push({
-      name,
-      values,
-      color: colors[sIdx % colors.length],
-    });
   }
 
   if (!anyNumber) {
-    return { categories, series, minValue: 0, maxValue: 0, hasData: false };
+    return {
+      ...emptyDataset(),
+      categories,
+      series,
+    };
   }
 
   return {
@@ -196,8 +249,419 @@ export function extractChartDataset(
     series,
     minValue: minVal,
     maxValue: maxVal,
+    leftMinValue: hasLeft ? leftMin : 0,
+    leftMaxValue: hasLeft ? leftMax : 0,
+    rightMinValue: hasRight ? rightMin : 0,
+    rightMaxValue: hasRight ? rightMax : 0,
+    hasLeftAxis: hasLeft,
+    hasRightAxis: hasRight,
     hasData: true,
   };
+}
+
+interface QuickRangeStructure {
+  minRow: number;
+  maxRow: number;
+  minCol: number;
+  maxCol: number;
+  transposed: boolean;
+  hasHeader: boolean;
+  firstLineIsLabels: boolean;
+  dataStartRow: number;
+  dataStartCol: number;
+  categoriesCount: number;
+  seriesCount: number;
+}
+
+function analyzeQuickRange(
+  sheet: SheetData,
+  evaluated: Record<string, EvalValue>,
+  chart: SheetChart,
+): QuickRangeStructure | null {
+  const minRow = Math.max(0, Math.min(chart.range.minRow, sheet.rowCount - 1));
+  const maxRow = Math.max(minRow, Math.min(chart.range.maxRow, sheet.rowCount - 1));
+  const minCol = Math.max(0, Math.min(chart.range.minCol, sheet.colCount - 1));
+  const maxCol = Math.max(minCol, Math.min(chart.range.maxCol, sheet.colCount - 1));
+
+  const rowCount = maxRow - minRow + 1;
+  const colCount = maxCol - minCol + 1;
+  const transposed = Boolean(chart.switchRowsCols);
+
+  if (!transposed) {
+    const hasHeader = chart.firstRowHeader && rowCount >= 2;
+    const dataStartRow = hasHeader ? minRow + 1 : minRow;
+    if (dataStartRow > maxRow || colCount < 1) return null;
+
+    let firstColIsLabels = false;
+    if (colCount >= 2) {
+      let textCount = 0;
+      let nonEmptyCount = 0;
+      for (let r = dataStartRow; r <= maxRow; r++) {
+        const val = readCellEval(sheet, evaluated, r, minCol);
+        if (val === null || val === '') continue;
+        nonEmptyCount++;
+        if (toNumericCell(val) === null) textCount++;
+      }
+      firstColIsLabels = nonEmptyCount > 0 ? textCount / nonEmptyCount >= 0.4 : true;
+    }
+
+    const dataStartCol = firstColIsLabels ? minCol + 1 : minCol;
+    const categoriesCount = maxRow - dataStartRow + 1;
+    const seriesCount = Math.max(0, maxCol - dataStartCol + 1);
+    return {
+      minRow,
+      maxRow,
+      minCol,
+      maxCol,
+      transposed: false,
+      hasHeader,
+      firstLineIsLabels: firstColIsLabels,
+      dataStartRow,
+      dataStartCol,
+      categoriesCount,
+      seriesCount,
+    };
+  }
+
+  // Transposed (Switch rows / columns): rows become series, columns become categories
+  const hasCatHeaderRow = chart.firstRowHeader && rowCount >= 2;
+  const dataStartRow = hasCatHeaderRow ? minRow + 1 : minRow;
+  if (dataStartRow > maxRow || colCount < 1) return null;
+
+  let firstColIsSeriesNames = false;
+  if (colCount >= 2) {
+    let textCount = 0;
+    let nonEmptyCount = 0;
+    for (let r = dataStartRow; r <= maxRow; r++) {
+      const val = readCellEval(sheet, evaluated, r, minCol);
+      if (val === null || val === '') continue;
+      nonEmptyCount++;
+      if (toNumericCell(val) === null) textCount++;
+    }
+    firstColIsSeriesNames = nonEmptyCount > 0 ? textCount / nonEmptyCount >= 0.4 : true;
+  }
+
+  const dataStartCol = firstColIsSeriesNames ? minCol + 1 : minCol;
+  const categoriesCount = Math.max(0, maxCol - dataStartCol + 1);
+  const seriesCount = Math.max(0, maxRow - dataStartRow + 1);
+  return {
+    minRow,
+    maxRow,
+    minCol,
+    maxCol,
+    transposed: true,
+    hasHeader: firstColIsSeriesNames,
+    firstLineIsLabels: hasCatHeaderRow,
+    dataStartRow,
+    dataStartCol,
+    categoriesCount,
+    seriesCount,
+  };
+}
+
+export function deriveSeriesFromQuickRange(
+  sheet: SheetData,
+  evaluated: Record<string, EvalValue>,
+  chart: SheetChart,
+  workbook?: WorkbookData,
+  evalCache?: Map<string, Record<string, EvalValue>>,
+): { xAxisRange?: ChartAxisRangeConfig; seriesConfigs: ChartSeriesConfig[] } {
+  const resolved = resolveSheetAndEval(
+    chart.sourceSheetId,
+    sheet,
+    evaluated,
+    workbook,
+    evalCache,
+  );
+  if (!resolved.sheet) {
+    return { seriesConfigs: [] };
+  }
+  const srcSheet = resolved.sheet;
+  const srcEval = resolved.evaluated;
+  const info = analyzeQuickRange(srcSheet, srcEval, chart);
+  if (!info || info.seriesCount === 0) {
+    return { seriesConfigs: [] };
+  }
+
+  const colors = getPaletteColors(
+    chart.palette,
+    chart.type === 'pie' ? undefined : chart.accentColor,
+    info.seriesCount,
+  );
+  const sourceSheetId = chart.sourceSheetId;
+
+  if (!info.transposed) {
+    const xAxisRange: ChartAxisRangeConfig | undefined = info.firstLineIsLabels
+      ? {
+          ...(sourceSheetId ? { sourceSheetId } : {}),
+          range: {
+            minRow: info.hasHeader ? info.minRow : info.dataStartRow,
+            maxRow: info.maxRow,
+            minCol: info.minCol,
+            maxCol: info.minCol,
+          },
+          hasHeader: info.hasHeader,
+        }
+      : undefined;
+
+    const seriesConfigs: ChartSeriesConfig[] = [];
+    for (let sIdx = 0; sIdx < info.seriesCount; sIdx++) {
+      const c = info.dataStartCol + sIdx;
+      const existing = chart.seriesConfigs?.[sIdx];
+      const headerKey = cellKey(info.minRow, c);
+      const headerText = info.hasHeader
+        ? formatDisplayValue(readCellEval(srcSheet, srcEval, info.minRow, c), srcSheet.cells[headerKey]?.style).trim()
+        : '';
+      seriesConfigs.push({
+        id: existing?.id ?? createChartSeriesId(),
+        name: headerText || undefined,
+        ...(sourceSheetId ? { sourceSheetId } : {}),
+        range: {
+          minRow: info.hasHeader ? info.minRow : info.dataStartRow,
+          maxRow: info.maxRow,
+          minCol: c,
+          maxCol: c,
+        },
+        hasHeader: info.hasHeader,
+        renderType: existing?.renderType ?? defaultSeriesRenderType(chart.type, sIdx),
+        yAxis: existing?.yAxis ?? 'left',
+        color: existing?.color ?? colors[sIdx % colors.length],
+      });
+    }
+    return { xAxisRange, seriesConfigs };
+  }
+
+  // Transposed: X-axis is row minRow, series are rows dataStartRow..maxRow
+  const xAxisRange: ChartAxisRangeConfig | undefined = info.firstLineIsLabels
+    ? {
+        ...(sourceSheetId ? { sourceSheetId } : {}),
+        range: {
+          minRow: info.minRow,
+          maxRow: info.minRow,
+          minCol: info.hasHeader ? info.minCol : info.dataStartCol,
+          maxCol: info.maxCol,
+        },
+        hasHeader: info.hasHeader,
+      }
+    : undefined;
+
+  const seriesConfigs: ChartSeriesConfig[] = [];
+  for (let sIdx = 0; sIdx < info.seriesCount; sIdx++) {
+    const r = info.dataStartRow + sIdx;
+    const existing = chart.seriesConfigs?.[sIdx];
+    const headerKey = cellKey(r, info.minCol);
+    const headerText = info.hasHeader
+      ? formatDisplayValue(readCellEval(srcSheet, srcEval, r, info.minCol), srcSheet.cells[headerKey]?.style).trim()
+      : '';
+    seriesConfigs.push({
+      id: existing?.id ?? createChartSeriesId(),
+      name: headerText || undefined,
+      ...(sourceSheetId ? { sourceSheetId } : {}),
+      range: {
+        minRow: r,
+        maxRow: r,
+        minCol: info.hasHeader ? info.minCol : info.dataStartCol,
+        maxCol: info.maxCol,
+      },
+      hasHeader: info.hasHeader,
+      renderType: existing?.renderType ?? defaultSeriesRenderType(chart.type, sIdx),
+      yAxis: existing?.yAxis ?? 'left',
+      color: existing?.color ?? colors[sIdx % colors.length],
+    });
+  }
+  return { xAxisRange, seriesConfigs };
+}
+
+export function extractChartDataset(
+  sheet: SheetData,
+  evaluated: Record<string, EvalValue>,
+  chart: SheetChart,
+  workbook?: WorkbookData,
+  evalCache?: Map<string, Record<string, EvalValue>>,
+): ChartDataset {
+  // Custom series mode: separate X-axis range + per-series Y-axis ranges (cross-sheet aware)
+  if (chart.dataMode === 'series' && Array.isArray(chart.seriesConfigs) && chart.seriesConfigs.length > 0) {
+    const rawCategories: string[] = [];
+    if (chart.xAxisRange?.range) {
+      const xRes = resolveSheetAndEval(
+        chart.xAxisRange.sourceSheetId ?? chart.sourceSheetId,
+        sheet,
+        evaluated,
+        workbook,
+        evalCache,
+      );
+      if (xRes.sheet) {
+        const coords = extract1DRangeCoords(chart.xAxisRange.range, xRes.sheet);
+        const skipHeader = Boolean(chart.xAxisRange.hasHeader) && coords.length >= 2;
+        for (let i = skipHeader ? 1 : 0; i < coords.length; i++) {
+          const { r, c } = coords[i];
+          const k = cellKey(r, c);
+          const label = formatDisplayValue(
+            readCellEval(xRes.sheet, xRes.evaluated, r, c),
+            xRes.sheet.cells[k]?.style,
+          ).trim();
+          rawCategories.push(label || `${i + 1}`);
+        }
+      }
+    }
+
+    const paletteColors = getPaletteColors(
+      chart.palette,
+      chart.type === 'pie' ? undefined : chart.accentColor,
+      chart.seriesConfigs.length,
+    );
+
+    const series: ChartSeries[] = [];
+    let maxLen = rawCategories.length;
+
+    for (let sIdx = 0; sIdx < chart.seriesConfigs.length; sIdx++) {
+      const cfg = chart.seriesConfigs[sIdx];
+      let headerText = '';
+      const values: Array<number | null> = [];
+      if (cfg.range) {
+        const sRes = resolveSheetAndEval(
+          cfg.sourceSheetId ?? chart.sourceSheetId,
+          sheet,
+          evaluated,
+          workbook,
+          evalCache,
+        );
+        if (sRes.sheet) {
+          const coords = extract1DRangeCoords(cfg.range, sRes.sheet);
+          const skipHeader = Boolean(cfg.hasHeader) && coords.length >= 2;
+          if (skipHeader) {
+            const { r, c } = coords[0];
+            const k = cellKey(r, c);
+            headerText = formatDisplayValue(
+              readCellEval(sRes.sheet, sRes.evaluated, r, c),
+              sRes.sheet.cells[k]?.style,
+            ).trim();
+          }
+          for (let i = skipHeader ? 1 : 0; i < coords.length; i++) {
+            const { r, c } = coords[i];
+            values.push(toNumericCell(readCellEval(sRes.sheet, sRes.evaluated, r, c)));
+          }
+        }
+      }
+      if (values.length > maxLen) maxLen = values.length;
+      series.push({
+        id: cfg.id,
+        name: cfg.name?.trim() || headerText || `Series ${sIdx + 1}`,
+        values,
+        color: cfg.color || paletteColors[sIdx % paletteColors.length],
+        renderType: cfg.renderType ?? defaultSeriesRenderType(chart.type, sIdx),
+        yAxis: cfg.yAxis ?? 'left',
+      });
+    }
+
+    const categories: string[] = [];
+    for (let i = 0; i < maxLen; i++) {
+      categories.push(rawCategories[i] ?? `${i + 1}`);
+    }
+    for (const s of series) {
+      while (s.values.length < maxLen) s.values.push(null);
+    }
+
+    return finalizeDataset(categories, series, chart.type === 'combo');
+  }
+
+  // Quick range mode (default)
+  const resolved = resolveSheetAndEval(
+    chart.sourceSheetId,
+    sheet,
+    evaluated,
+    workbook,
+    evalCache,
+  );
+  if (!resolved.sheet) return emptyDataset();
+  const srcSheet = resolved.sheet;
+  const srcEval = resolved.evaluated;
+
+  const info = analyzeQuickRange(srcSheet, srcEval, chart);
+  if (!info || info.seriesCount < 1 || info.categoriesCount < 1) {
+    return emptyDataset();
+  }
+
+  const colors = getPaletteColors(
+    chart.palette,
+    chart.type === 'pie' ? undefined : chart.accentColor,
+    info.seriesCount,
+  );
+
+  const categories: string[] = [];
+  const series: ChartSeries[] = [];
+
+  if (!info.transposed) {
+    const labelCol = info.firstLineIsLabels ? info.minCol : -1;
+    for (let r = info.dataStartRow; r <= info.maxRow; r++) {
+      if (labelCol >= 0) {
+        const k = cellKey(r, labelCol);
+        const label = formatDisplayValue(readCellEval(srcSheet, srcEval, r, labelCol), srcSheet.cells[k]?.style).trim();
+        categories.push(label || `Row ${r + 1}`);
+      } else {
+        categories.push(`${r + 1}`);
+      }
+    }
+
+    for (let sIdx = 0; sIdx < info.seriesCount; sIdx++) {
+      const c = info.dataStartCol + sIdx;
+      const override = chart.seriesConfigs?.[sIdx];
+      const headerKey = cellKey(info.minRow, c);
+      const headerText = info.hasHeader
+        ? formatDisplayValue(readCellEval(srcSheet, srcEval, info.minRow, c), srcSheet.cells[headerKey]?.style).trim()
+        : '';
+      const name = override?.name?.trim() || headerText || `Series ${sIdx + 1} (${colIndexToLetter(c)})`;
+
+      const values: Array<number | null> = [];
+      for (let r = info.dataStartRow; r <= info.maxRow; r++) {
+        values.push(toNumericCell(readCellEval(srcSheet, srcEval, r, c)));
+      }
+      series.push({
+        id: override?.id,
+        name,
+        values,
+        color: override?.color || colors[sIdx % colors.length],
+        renderType: override?.renderType ?? defaultSeriesRenderType(chart.type, sIdx),
+        yAxis: override?.yAxis ?? 'left',
+      });
+    }
+  } else {
+    // Transposed: columns are categories, rows are series
+    for (let c = info.dataStartCol; c <= info.maxCol; c++) {
+      if (info.firstLineIsLabels) {
+        const k = cellKey(info.minRow, c);
+        const label = formatDisplayValue(readCellEval(srcSheet, srcEval, info.minRow, c), srcSheet.cells[k]?.style).trim();
+        categories.push(label || colIndexToLetter(c));
+      } else {
+        categories.push(colIndexToLetter(c));
+      }
+    }
+
+    for (let sIdx = 0; sIdx < info.seriesCount; sIdx++) {
+      const r = info.dataStartRow + sIdx;
+      const override = chart.seriesConfigs?.[sIdx];
+      const headerKey = cellKey(r, info.minCol);
+      const headerText = info.hasHeader
+        ? formatDisplayValue(readCellEval(srcSheet, srcEval, r, info.minCol), srcSheet.cells[headerKey]?.style).trim()
+        : '';
+      const name = override?.name?.trim() || headerText || `Series ${sIdx + 1} (Row ${r + 1})`;
+
+      const values: Array<number | null> = [];
+      for (let c = info.dataStartCol; c <= info.maxCol; c++) {
+        values.push(toNumericCell(readCellEval(srcSheet, srcEval, r, c)));
+      }
+      series.push({
+        id: override?.id,
+        name,
+        values,
+        color: override?.color || colors[sIdx % colors.length],
+        renderType: override?.renderType ?? defaultSeriesRenderType(chart.type, sIdx),
+        yAxis: override?.yAxis ?? 'left',
+      });
+    }
+  }
+
+  return finalizeDataset(categories, series, chart.type === 'combo');
 }
 
 export interface AxisScale {
@@ -421,6 +885,18 @@ export function duplicateChart(
     id: `chart-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     title: nextTitle,
     range: { ...source.range },
+    ...(source.xAxisRange
+      ? { xAxisRange: { ...source.xAxisRange, range: { ...source.xAxisRange.range } } }
+      : {}),
+    ...(source.seriesConfigs
+      ? {
+          seriesConfigs: source.seriesConfigs.map((sc) => ({
+            ...sc,
+            id: createChartSeriesId(),
+            ...(sc.range ? { range: { ...sc.range } } : {}),
+          })),
+        }
+      : {}),
     layout: clampChartLayout({
       x: srcLayout.x + 28,
       y: srcLayout.y + 28,

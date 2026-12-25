@@ -47,6 +47,8 @@ interface FloatingChartCardProps {
   chart: SheetChart;
   sheet: SheetData;
   evaluated: Record<string, EvalValue>;
+  workbook?: WorkbookData;
+  evalCache?: Map<string, Record<string, EvalValue>>;
   sourceLabelPrefix?: string;
   layout: ChartLayout;
   isSelected: boolean;
@@ -71,6 +73,8 @@ const FloatingChartCard: React.FC<FloatingChartCardProps> = React.memo(
     chart,
     sheet,
     evaluated,
+    workbook,
+    evalCache,
     sourceLabelPrefix = '',
     layout,
     isSelected,
@@ -86,24 +90,28 @@ const FloatingChartCard: React.FC<FloatingChartCardProps> = React.memo(
     onContextMenu,
   }) => {
     const dataset = useMemo(
-      () => extractChartDataset(sheet, evaluated, chart),
-      [sheet, evaluated, chart],
+      () => extractChartDataset(sheet, evaluated, chart, workbook, evalCache),
+      [sheet, evaluated, chart, workbook, evalCache],
     );
 
-    const rangeLabel = useMemo(
-      () =>
-        `${sourceLabelPrefix}${formatRangeLabel({
-          start: { row: chart.range.minRow, col: chart.range.minCol },
-          end: { row: chart.range.maxRow, col: chart.range.maxCol },
-        })}`,
-      [
-        sourceLabelPrefix,
-        chart.range.minRow,
-        chart.range.minCol,
-        chart.range.maxRow,
-        chart.range.maxCol,
-      ],
-    );
+    const rangeLabel = useMemo(() => {
+      if (chart.dataMode === 'series') {
+        const count = chart.seriesConfigs?.length ?? 0;
+        return count === 1 ? '1 series' : `${count} series`;
+      }
+      return `${sourceLabelPrefix}${formatRangeLabel({
+        start: { row: chart.range.minRow, col: chart.range.minCol },
+        end: { row: chart.range.maxRow, col: chart.range.maxCol },
+      })}`;
+    }, [
+      chart.dataMode,
+      chart.seriesConfigs?.length,
+      sourceLabelPrefix,
+      chart.range.minRow,
+      chart.range.minCol,
+      chart.range.maxRow,
+      chart.range.maxCol,
+    ]);
 
     const chartForRender = useMemo(
       () => (chart.title ? { ...chart, title: '' } : chart),
@@ -413,6 +421,8 @@ export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
             chart={chart}
             sheet={resolvedSheet}
             evaluated={resolvedEval}
+            workbook={workbook}
+            evalCache={evalCache}
             sourceLabelPrefix={sourcePrefix}
             layout={activeLayout}
             isSelected={!disabled && selectedChartId === chart.id}

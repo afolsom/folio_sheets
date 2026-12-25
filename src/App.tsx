@@ -724,6 +724,14 @@ export default function App() {
         if (c.sourceSheetId && c.sourceSheetId !== activeSheet.id) {
           neededIds.add(c.sourceSheetId);
         }
+        if (c.xAxisRange?.sourceSheetId && c.xAxisRange.sourceSheetId !== activeSheet.id) {
+          neededIds.add(c.xAxisRange.sourceSheetId);
+        }
+        for (const sc of c.seriesConfigs ?? []) {
+          if (sc.sourceSheetId && sc.sourceSheetId !== activeSheet.id) {
+            neededIds.add(sc.sourceSheetId);
+          }
+        }
       }
     }
     const neededKey = Array.from(neededIds).sort().join('|');
@@ -3467,7 +3475,7 @@ export default function App() {
   const selectedChartRange = useMemo(() => {
     if (!selectedChartId || !activeSheet?.charts) return null;
     const found = activeSheet.charts.find((c) => c.id === selectedChartId);
-    if (!found) return null;
+    if (!found || found.dataMode === 'series') return null;
     // Only highlight on the grid when the chart's source sheet is the currently active sheet
     const resolvedSourceId = found.sourceSheetId ?? activeSheet.id;
     return resolvedSourceId === activeSheet.id ? found.range : null;
@@ -7857,19 +7865,58 @@ export default function App() {
     if (session.snapshot.target === 'sheet-chart') {
       const data = session.snapshot.data;
       const isCrossSheet = session.pickedSheetId !== session.originSheetId;
-      updatedSnapshot = {
-        target: 'sheet-chart',
-        data: {
-          ...data,
-          sourceSheetId: session.pickedSheetId,
-          rangeText: a1,
-          draft: {
-            ...data.draft,
-            sourceSheetId: isCrossSheet ? session.pickedSheetId : undefined,
-            range: norm,
+      const field = data.chartPickField ?? session.chartPickField ?? { kind: 'data-range' as const };
+      if (field.kind === 'x-axis') {
+        updatedSnapshot = {
+          target: 'sheet-chart',
+          data: {
+            ...data,
+            draft: {
+              ...data.draft,
+              dataMode: 'series',
+              xAxisRange: {
+                sourceSheetId: session.pickedSheetId,
+                range: norm,
+                hasHeader: data.draft.xAxisRange?.hasHeader ?? true,
+              },
+            },
           },
-        },
-      };
+        };
+      } else if (field.kind === 'series') {
+        updatedSnapshot = {
+          target: 'sheet-chart',
+          data: {
+            ...data,
+            draft: {
+              ...data.draft,
+              dataMode: 'series',
+              seriesConfigs: (data.draft.seriesConfigs ?? []).map((sc) =>
+                sc.id === field.seriesId
+                  ? {
+                      ...sc,
+                      sourceSheetId: session.pickedSheetId,
+                      range: norm,
+                    }
+                  : sc,
+              ),
+            },
+          },
+        };
+      } else {
+        updatedSnapshot = {
+          target: 'sheet-chart',
+          data: {
+            ...data,
+            sourceSheetId: session.pickedSheetId,
+            rangeText: a1,
+            draft: {
+              ...data.draft,
+              sourceSheetId: isCrossSheet ? session.pickedSheetId : undefined,
+              range: norm,
+            },
+          },
+        };
+      }
     } else if (session.snapshot.target === 'pivot-source') {
       const data = session.snapshot.data;
       updatedSnapshot = {
@@ -7893,16 +7940,55 @@ export default function App() {
       };
     } else if (session.snapshot.target === 'dash-chart') {
       const data = session.snapshot.data;
-      updatedSnapshot = {
-        target: 'dash-chart',
-        data: {
-          ...data,
-          sourceKind: 'range',
-          sourceSheetId: session.pickedSheetId,
-          rangeText: a1,
-          draft: { ...data.draft, range: norm },
-        },
-      };
+      const field = data.chartPickField ?? session.chartPickField ?? { kind: 'data-range' as const };
+      if (field.kind === 'x-axis') {
+        updatedSnapshot = {
+          target: 'dash-chart',
+          data: {
+            ...data,
+            draft: {
+              ...data.draft,
+              dataMode: 'series',
+              xAxisRange: {
+                sourceSheetId: session.pickedSheetId,
+                range: norm,
+                hasHeader: data.draft.xAxisRange?.hasHeader ?? true,
+              },
+            },
+          },
+        };
+      } else if (field.kind === 'series') {
+        updatedSnapshot = {
+          target: 'dash-chart',
+          data: {
+            ...data,
+            draft: {
+              ...data.draft,
+              dataMode: 'series',
+              seriesConfigs: (data.draft.seriesConfigs ?? []).map((sc) =>
+                sc.id === field.seriesId
+                  ? {
+                      ...sc,
+                      sourceSheetId: session.pickedSheetId,
+                      range: norm,
+                    }
+                  : sc,
+              ),
+            },
+          },
+        };
+      } else {
+        updatedSnapshot = {
+          target: 'dash-chart',
+          data: {
+            ...data,
+            sourceKind: 'range',
+            sourceSheetId: session.pickedSheetId,
+            rangeText: a1,
+            draft: { ...data.draft, range: norm },
+          },
+        };
+      }
     } else if (session.snapshot.target === 'dash-cell-range') {
       const data = session.snapshot.data;
       updatedSnapshot = {
@@ -10090,12 +10176,18 @@ export default function App() {
             initialChartId={editingChartId}
             restoredDraft={pendingSheetChartDraft}
             onStartRangePick={(initialSheetId, initialRange, snapshot) => {
+              const pickLabel =
+                snapshot.chartPickField?.kind === 'x-axis'
+                  ? 'Pick X-axis label range'
+                  : snapshot.chartPickField?.kind === 'series'
+                    ? 'Pick series values range'
+                    : 'Pick chart data range';
               setChartsOpen(false);
               setPendingSheetChartDraft(null);
               startRangePick({
                 target: 'sheet-chart',
                 kind: 'range',
-                label: 'Pick chart data range',
+                label: pickLabel,
                 initialSheetId,
                 initialRange,
                 snapshot: { target: 'sheet-chart', data: snapshot },

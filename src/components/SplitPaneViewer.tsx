@@ -37,6 +37,7 @@ import {
 import type {
   CellAddress,
   ChartLayout,
+  EvalValue,
   NormalizedRange,
   SelectionRange,
   SheetData,
@@ -352,10 +353,100 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
       return getSelectionStats(activeSheet, evaluated, selection);
     }, [activeSheet, evaluated, selection]);
 
+    const chartEvalCacheRef = useRef<{
+      deps: Array<{
+        id: string;
+        name: string;
+        rowCount: number;
+        colCount: number;
+        cells: SheetData['cells'];
+        tables: SheetData['tables'];
+      }>;
+      activeSheetId: string;
+      activeEvaluated: Record<string, EvalValue>;
+      neededKey: string;
+      cache: Map<string, Record<string, EvalValue>>;
+    } | null>(null);
+
+    const chartEvalCache = useMemo(() => {
+      const empty = new Map<string, Record<string, EvalValue>>();
+      if (!activeSheet) {
+        chartEvalCacheRef.current = null;
+        return empty;
+      }
+      const sheets = doc?.workbook.sheets ?? [activeSheet];
+      const neededIds = new Set<string>();
+      for (const c of activeSheet.charts ?? []) {
+        if (c.sourceSheetId && c.sourceSheetId !== activeSheet.id) {
+          neededIds.add(c.sourceSheetId);
+        }
+        if (c.xAxisRange?.sourceSheetId && c.xAxisRange.sourceSheetId !== activeSheet.id) {
+          neededIds.add(c.xAxisRange.sourceSheetId);
+        }
+        for (const sc of c.seriesConfigs ?? []) {
+          if (sc.sourceSheetId && sc.sourceSheetId !== activeSheet.id) {
+            neededIds.add(sc.sourceSheetId);
+          }
+        }
+      }
+      const neededKey = Array.from(neededIds).sort().join('|');
+      const prev = chartEvalCacheRef.current;
+      const dataUnchanged =
+        prev !== null &&
+        prev.deps.length === sheets.length &&
+        sheets.every(
+          (s, i) =>
+            prev.deps[i].id === s.id &&
+            prev.deps[i].name === s.name &&
+            prev.deps[i].rowCount === s.rowCount &&
+            prev.deps[i].colCount === s.colCount &&
+            prev.deps[i].cells === s.cells &&
+            prev.deps[i].tables === s.tables,
+        );
+      if (
+        dataUnchanged &&
+        prev &&
+        prev.activeSheetId === activeSheet.id &&
+        prev.activeEvaluated === evaluated &&
+        prev.neededKey === neededKey
+      ) {
+        return prev.cache;
+      }
+      const nextCache =
+        dataUnchanged && prev
+          ? new Map(prev.cache)
+          : new Map<string, Record<string, EvalValue>>();
+      nextCache.set(activeSheet.id, evaluated);
+      if (neededIds.size > 0 && doc?.workbook) {
+        for (const s of sheets) {
+          if (neededIds.has(s.id) && !nextCache.has(s.id)) {
+            nextCache.set(s.id, evaluateSheetWithSpills(s, doc.workbook).values);
+          }
+        }
+      }
+      chartEvalCacheRef.current = {
+        deps: sheets.map((s) => ({
+          id: s.id,
+          name: s.name,
+          rowCount: s.rowCount,
+          colCount: s.colCount,
+          cells: s.cells,
+          tables: s.tables,
+        })),
+        activeSheetId: activeSheet.id,
+        activeEvaluated: evaluated,
+        neededKey,
+        cache: nextCache,
+      };
+      return nextCache;
+    }, [activeSheet, doc?.workbook, evaluated]);
+
     const selectedChartRange: NormalizedRange | null = useMemo(() => {
       if (!selectedChartId || !activeSheet?.charts) return null;
       const chart = activeSheet.charts.find((c) => c.id === selectedChartId);
-      return chart ? chart.range : null;
+      if (!chart || chart.dataMode === 'series') return null;
+      const resolvedSourceId = chart.sourceSheetId ?? activeSheet.id;
+      return resolvedSourceId === activeSheet.id ? chart.range : null;
     }, [selectedChartId, activeSheet]);
 
     const updateActiveSheet = useCallback((updater: (sheet: SheetData) => SheetData) => {
@@ -953,6 +1044,8 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
               <SpreadsheetGrid
                 sheet={activeSheet}
                 evaluated={evaluated}
+                workbook={doc?.workbook}
+                evalCache={chartEvalCache}
                 spilledFrom={evalResult.spilledFrom}
                 spillRanges={evalResult.spillRanges}
                 spillErrors={evalResult.spillErrors}

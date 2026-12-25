@@ -264,10 +264,12 @@ const DashboardChartCardBody = React.memo<{
   chart: SheetChart;
   sheet: SheetData;
   evalValues: Record<string, EvalValue>;
-}>(({ chart, sheet, evalValues }) => {
+  workbook?: WorkbookData;
+  evalCache?: Map<string, Record<string, EvalValue>>;
+}>(({ chart, sheet, evalValues, workbook, evalCache }) => {
   const dataset = useMemo(
-    () => extractChartDataset(sheet, evalValues, chart),
-    [sheet, evalValues, chart],
+    () => extractChartDataset(sheet, evalValues, chart, workbook, evalCache),
+    [sheet, evalValues, chart, workbook, evalCache],
   );
   return (
     <div className="h-full w-full min-h-[160px]">
@@ -675,8 +677,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         if (!slot) continue;
         if (slot.kind === 'chart' || slot.kind === 'pivot') {
           needed.add(slot.sheetId);
+          if (slot.kind === 'chart') {
+            const targetSheet = dataSheets.find((s) => s.id === slot.sheetId);
+            const matchedChart = targetSheet?.charts?.find((c) => c.id === slot.chartId);
+            if (matchedChart) {
+              if (matchedChart.sourceSheetId) needed.add(matchedChart.sourceSheetId);
+              if (matchedChart.xAxisRange?.sourceSheetId) {
+                needed.add(matchedChart.xAxisRange.sourceSheetId);
+              }
+              for (const sc of matchedChart.seriesConfigs ?? []) {
+                if (sc.sourceSheetId) needed.add(sc.sourceSheetId);
+              }
+            }
+          }
         } else if (slot.kind === 'inline-chart') {
           needed.add(slot.sourceSheetId);
+          if (slot.chart.sourceSheetId) needed.add(slot.chart.sourceSheetId);
+          if (slot.chart.xAxisRange?.sourceSheetId) needed.add(slot.chart.xAxisRange.sourceSheetId);
+          for (const sc of slot.chart.seriesConfigs ?? []) {
+            if (sc.sourceSheetId) needed.add(sc.sourceSheetId);
+          }
         } else if (slot.kind === 'inline-pivot') {
           needed.add(slot.pivot.source.sheetId);
         } else if (slot.kind === 'cell-range') {
@@ -1958,6 +1978,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       chart={resolved.chart}
                       sheet={resolved.sheet}
                       evalValues={evalCache.get(resolved.sheet.id) ?? EMPTY_EVAL}
+                      workbook={workbook}
+                      evalCache={evalCache}
                     />
                   ) : (
                     <DashboardPivotCardBody
@@ -2022,12 +2044,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   slotIndex: chartModal.targetSlotIdx,
                   widgetId: chartModal.inlineId ?? null,
                 };
+                const pickLabel =
+                  partial.chartPickField?.kind === 'x-axis'
+                    ? 'Pick X-axis label range'
+                    : partial.chartPickField?.kind === 'series'
+                      ? 'Pick series values range'
+                      : 'Pick chart data range';
                 setChartModal(null);
                 setRestoredChartDraft(null);
                 onStartRangePick(
                   'dash-chart',
                   'range',
-                  'Pick chart data range',
+                  pickLabel,
                   initialSheetId,
                   initialRange,
                   { target: 'dash-chart', data: fullSnapshot },
@@ -2139,6 +2167,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             chart={chart}
             sheet={srcSheet}
             evalValues={evalCache.get(srcSheet.id) ?? EMPTY_EVAL}
+            workbook={workbook}
+            evalCache={evalCache}
           />
         )}
         renderPivotBody={(pivot) => (
