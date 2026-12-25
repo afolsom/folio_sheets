@@ -1,8 +1,6 @@
 import type {
   CellDropdown,
   DropdownOption,
-  SheetData,
-  SheetTable,
   WorkbookData,
 } from './types';
 
@@ -194,28 +192,4 @@ export function computeDropdownUsageCounts(
     }
   }
   return counts;
-}
-
-/**
- * Find the dropdownId used by data cells in a structured table column so newly
- * inserted rows automatically inherit the column's dropdown.
- */
-export function getTableColumnDropdownId(
-  sheet: SheetData,
-  table: SheetTable,
-  col: number,
-  validDropdownIds?: Set<string>,
-): string | undefined {
-  if (col < table.range.minCol || col > table.range.maxCol) return undefined;
-  const dataStart = table.hasHeaders ? table.range.minRow + 1 : table.range.minRow;
-  const dataEnd = table.showTotalsRow ? table.range.maxRow - 1 : table.range.maxRow;
-  if (dataEnd < dataStart) return undefined;
-
-  for (let r = dataEnd; r >= dataStart; r--) {
-    const id = sheet.cells[`${r},${col}`]?.dropdownId;
-    if (id && (!validDropdownIds || validDropdownIds.has(id))) {
-      return id;
-    }
-  }
-  return undefined;
 }

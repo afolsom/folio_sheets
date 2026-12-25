@@ -1,5 +1,6 @@
 import {
   Check,
+  ChevronDownSquare,
   Columns3,
   Copy,
   Database,
@@ -10,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { findDropdownById, getTableColumnDropdownId } from '../spreadsheet/dropdownUtils';
+import { findDropdownById, getDropdownColorPreset } from '../spreadsheet/dropdownUtils';
 import { cellKey, shiftFormula } from '../spreadsheet/formulaEngine';
 import {
   TABLE_THEME_LIST,
@@ -20,6 +21,7 @@ import {
   formatRangeA1,
   formatStructuredRef,
   getDistinctFieldValues,
+  getTableColumnDropdown,
   getTableColumnFields,
   getTableDataBounds,
   isTableColumnCalculated,
@@ -30,6 +32,7 @@ import {
   validateTableName,
 } from '../spreadsheet/tableUtils';
 import type {
+  CellDropdown,
   EvalValue,
   NormalizedRange,
   SheetData,
@@ -98,6 +101,19 @@ export interface TableModalProps {
   onJumpToTable: (sheetId: string, range: NormalizedRange) => void;
   onCopyText: (text: string, label: string) => void;
   onSendToSqlite?: (tableId: string) => void;
+  onSetTableColumnDropdown?: (
+    sheetId: string,
+    tableId: string,
+    col: number,
+    dropdownId: string | null,
+  ) => void;
+  onCreateTableColumnDropdown?: (
+    sheetId: string,
+    tableId: string,
+    col: number,
+    name: string,
+    options: string[],
+  ) => string | null;
 }
 
 const CUSTOM_OPTION_VALUE = '__foliogrid_custom_value__';
@@ -130,6 +146,8 @@ export const TableModal: React.FC<TableModalProps> = ({
   onJumpToTable,
   onCopyText,
   onSendToSqlite,
+  onSetTableColumnDropdown,
+  onCreateTableColumnDropdown,
 }) => {
   const [tab, setTab] = useState<TableModalMode>(initialMode);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(initialTableId ?? null);
@@ -157,6 +175,10 @@ export const TableModal: React.FC<TableModalProps> = ({
   // Add Row form state
   const [rowValues, setRowValues] = useState<Record<number, string>>({});
   const [customTextModeCols, setCustomTextModeCols] = useState<Record<number, boolean>>({});
+  const [dropdownConfigCol, setDropdownConfigCol] = useState<number | null>(null);
+  const [creatingDropdownForCol, setCreatingDropdownForCol] = useState<number | null>(null);
+  const [newDropdownName, setNewDropdownName] = useState('');
+  const [newDropdownOptionsText, setNewDropdownOptionsText] = useState('');
   const [keepOpenAfterRow, setKeepOpenAfterRow] = useState(true);
   const [rowError, setRowError] = useState<string | null>(null);
   const [rowFeedback, setRowFeedback] = useState<string | null>(null);
@@ -228,6 +250,10 @@ export const TableModal: React.FC<TableModalProps> = ({
     setCreateError(null);
     setRowValues({});
     setCustomTextModeCols({});
+    setDropdownConfigCol(null);
+    setCreatingDropdownForCol(null);
+    setNewDropdownName('');
+    setNewDropdownOptionsText('');
     setRowError(null);
     setRowFeedback(null);
     setNewFieldName('');
@@ -255,6 +281,10 @@ export const TableModal: React.FC<TableModalProps> = ({
   useEffect(() => {
     setRowValues({});
     setCustomTextModeCols({});
+    setDropdownConfigCol(null);
+    setCreatingDropdownForCol(null);
+    setNewDropdownName('');
+    setNewDropdownOptionsText('');
     setRowError(null);
     setRowFeedback(null);
     setNewFieldIsCalculated(false);
@@ -344,10 +374,23 @@ export const TableModal: React.FC<TableModalProps> = ({
       : selectedDataBounds.maxRow + 1;
   }, [selectedEntry, selectedDataBounds]);
 
+  const boundDropdownByCol = useMemo(() => {
+    const map: Record<number, CellDropdown> = {};
+    if (!selectedEntry || tab !== 'add-row') return map;
+    const dropdowns = workbook.dropdowns ?? [];
+    if (dropdowns.length === 0) return map;
+    for (const field of inputFields) {
+      const boundId = getTableColumnDropdown(selectedEntry.table, field.col);
+      if (!boundId) continue;
+      const found = findDropdownById(dropdowns, boundId);
+      if (found) map[field.col] = found;
+    }
+    return map;
+  }, [selectedEntry, tab, inputFields, workbook.dropdowns]);
+
   const distinctOptionsByCol = useMemo(() => {
     const map: Record<number, string[]> = {};
     if (!selectedEntry || tab !== 'add-row') return map;
-    const validDropdownIds = new Set((workbook.dropdowns ?? []).map((d) => d.id));
     for (const field of inputFields) {
       const existingValues = getDistinctFieldValues(
         selectedEntry.table,
@@ -355,16 +398,7 @@ export const TableModal: React.FC<TableModalProps> = ({
         field.col,
         selectedEvaluated,
       );
-      const colDropdownId =
-        validDropdownIds.size > 0
-          ? getTableColumnDropdownId(
-              selectedEntry.sheet,
-              selectedEntry.table,
-              field.col,
-              validDropdownIds,
-            )
-          : undefined;
-      const colDropdown = findDropdownById(workbook.dropdowns, colDropdownId);
+      const colDropdown = boundDropdownByCol[field.col];
       if (!colDropdown || colDropdown.options.length === 0) {
         map[field.col] = existingValues;
         continue;
@@ -388,7 +422,7 @@ export const TableModal: React.FC<TableModalProps> = ({
       map[field.col] = merged;
     }
     return map;
-  }, [selectedEntry, tab, inputFields, selectedEvaluated, workbook.dropdowns]);
+  }, [selectedEntry, tab, inputFields, selectedEvaluated, boundDropdownByCol]);
 
   if (!open) return null;
 
@@ -821,15 +855,22 @@ export const TableModal: React.FC<TableModalProps> = ({
                     </div>
                   )}
                   {inputFields.map((field, idx) => {
+                    const boundDropdown = boundDropdownByCol[field.col];
                     const options = distinctOptionsByCol[field.col] ?? [];
                     const hasOptions = options.length > 0;
                     const forceText = Boolean(customTextModeCols[field.col]);
-                    const useDropdown = hasOptions && !forceText;
+                    const useDropdown = (hasOptions || Boolean(boundDropdown)) && !forceText;
                     const currentVal = rowValues[field.col] ?? '';
+                    const isConfigOpen = dropdownConfigCol === field.col;
+                    const isCreating = creatingDropdownForCol === field.col;
+                    const canConfigureDropdown = Boolean(
+                      onSetTableColumnDropdown || onCreateTableColumnDropdown,
+                    );
+                    const allDropdowns = workbook.dropdowns ?? [];
 
                     return (
-                      <div key={field.col} className="space-y-1">
-                        <div className="flex items-center justify-between gap-2">
+                      <div key={field.col} className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <label
                             htmlFor={`table-row-field-${field.col}`}
                             className="text-xs font-semibold text-slate-700 truncate"
@@ -837,12 +878,45 @@ export const TableModal: React.FC<TableModalProps> = ({
                             {field.name}
                           </label>
                           <div className="flex items-center gap-2 shrink-0">
-                            {hasOptions && (
-                              <span className="text-[10px] text-slate-400 tabular-nums">
-                                {options.length} existing
-                              </span>
+                            {canConfigureDropdown && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isConfigOpen) {
+                                    setDropdownConfigCol(null);
+                                    setCreatingDropdownForCol(null);
+                                  } else {
+                                    setDropdownConfigCol(field.col);
+                                    setCreatingDropdownForCol(null);
+                                    setNewDropdownName(field.name);
+                                    setNewDropdownOptionsText('');
+                                  }
+                                }}
+                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
+                                  boundDropdown
+                                    ? 'bg-[#ECFDF5] text-[#065F46] ring-1 ring-[#A7F3D0] hover:bg-[#D1FAE5]'
+                                    : isConfigOpen
+                                      ? 'bg-slate-200 text-slate-800'
+                                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 hover:text-slate-900'
+                                }`}
+                                title={
+                                  boundDropdown
+                                    ? `Dropdown field: ${boundDropdown.name} — click to change or clear`
+                                    : 'Set this table field as a dropdown field for all rows'
+                                }
+                              >
+                                <ChevronDownSquare className="h-3 w-3 shrink-0" />
+                                <span className="max-w-[110px] truncate">
+                                  {boundDropdown ? boundDropdown.name : 'Set as dropdown'}
+                                </span>
+                              </button>
                             )}
                             {hasOptions && (
+                              <span className="text-[10px] text-slate-400 tabular-nums">
+                                {options.length} {boundDropdown ? 'options' : 'existing'}
+                              </span>
+                            )}
+                            {(hasOptions || Boolean(boundDropdown)) && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -853,11 +927,208 @@ export const TableModal: React.FC<TableModalProps> = ({
                                 }
                                 className="text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer"
                               >
-                                {useDropdown ? 'Type custom' : 'Choose existing'}
+                                {useDropdown ? 'Type custom' : boundDropdown ? 'Use dropdown' : 'Choose existing'}
                               </button>
                             )}
                           </div>
                         </div>
+
+                        {isConfigOpen && canConfigureDropdown && (
+                          <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-slate-700">
+                                Dropdown field for “{field.name}”
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDropdownConfigCol(null);
+                                  setCreatingDropdownForCol(null);
+                                }}
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
+                                aria-label="Close dropdown field picker"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                            <p className="text-[10.5px] text-slate-500">
+                              Applies to every row in this column and all future row entries.
+                            </p>
+
+                            {!isCreating ? (
+                              <div className="space-y-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSetTableColumnDropdown?.(
+                                      selectedEntry.sheet.id,
+                                      selectedEntry.table.id,
+                                      field.col,
+                                      null,
+                                    );
+                                    setDropdownConfigCol(null);
+                                  }}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors cursor-pointer ${
+                                    !boundDropdown
+                                      ? 'bg-white font-medium text-[#065F46] ring-1 ring-[#A7F3D0]'
+                                      : 'text-slate-600 hover:bg-white'
+                                  }`}
+                                >
+                                  <span>None (regular field)</span>
+                                  {!boundDropdown && (
+                                    <Check className="h-3.5 w-3.5 text-[#0D6E52]" />
+                                  )}
+                                </button>
+
+                                {allDropdowns.map((dd) => {
+                                  const active = boundDropdown?.id === dd.id;
+                                  return (
+                                    <button
+                                      key={dd.id}
+                                      type="button"
+                                      onClick={() => {
+                                        onSetTableColumnDropdown?.(
+                                          selectedEntry.sheet.id,
+                                          selectedEntry.table.id,
+                                          field.col,
+                                          dd.id,
+                                        );
+                                        setCustomTextModeCols((prev) => ({
+                                          ...prev,
+                                          [field.col]: false,
+                                        }));
+                                        setDropdownConfigCol(null);
+                                      }}
+                                      className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11.5px] transition-colors cursor-pointer ${
+                                        active
+                                          ? 'bg-white font-medium text-[#065F46] ring-1 ring-[#A7F3D0]'
+                                          : 'text-slate-700 hover:bg-white'
+                                      }`}
+                                    >
+                                      <span className="flex shrink-0 items-center -space-x-1" aria-hidden="true">
+                                        {dd.options.slice(0, 3).map((opt) => (
+                                          <span
+                                            key={opt.id}
+                                            className="h-2.5 w-2.5 rounded-full ring-1 ring-white"
+                                            style={{
+                                              backgroundColor: getDropdownColorPreset(opt.color).dot,
+                                            }}
+                                          />
+                                        ))}
+                                      </span>
+                                      <span className="flex-1 min-w-0 truncate">{dd.name}</span>
+                                      <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                                        {dd.options.length}
+                                      </span>
+                                      {active && (
+                                        <Check className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                                      )}
+                                    </button>
+                                  );
+                                })}
+
+                                {onCreateTableColumnDropdown && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCreatingDropdownForCol(field.col);
+                                      setNewDropdownName(field.name);
+                                      setNewDropdownOptionsText(options.join(', '));
+                                    }}
+                                    className="flex w-full items-center gap-1.5 rounded-md border border-dashed border-[#0D6E52]/40 bg-white/70 px-2 py-1.5 text-left text-[11.5px] font-medium text-[#0D6E52] hover:bg-[#ECFDF5] cursor-pointer"
+                                  >
+                                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                                    Create new dropdown…
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="space-y-2 rounded-md bg-white p-2 ring-1 ring-slate-200">
+                                <input
+                                  type="text"
+                                  value={newDropdownName}
+                                  onChange={(e) => setNewDropdownName(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                    }
+                                  }}
+                                  placeholder="Dropdown name (e.g. Status)"
+                                  className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
+                                />
+                                <input
+                                  type="text"
+                                  value={newDropdownOptionsText}
+                                  onChange={(e) => setNewDropdownOptionsText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      const parsedOptions = newDropdownOptionsText
+                                        .split(',')
+                                        .map((s) => s.trim())
+                                        .filter(Boolean);
+                                      const createdId = onCreateTableColumnDropdown?.(
+                                        selectedEntry.sheet.id,
+                                        selectedEntry.table.id,
+                                        field.col,
+                                        newDropdownName.trim() || field.name,
+                                        parsedOptions,
+                                      );
+                                      if (createdId) {
+                                        setCustomTextModeCols((prev) => ({
+                                          ...prev,
+                                          [field.col]: false,
+                                        }));
+                                        setCreatingDropdownForCol(null);
+                                        setDropdownConfigCol(null);
+                                      }
+                                    }
+                                  }}
+                                  placeholder="Options separated by commas (e.g. Open, In Progress, Done)"
+                                  className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
+                                />
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setCreatingDropdownForCol(null)}
+                                    className="rounded px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const parsedOptions = newDropdownOptionsText
+                                        .split(',')
+                                        .map((s) => s.trim())
+                                        .filter(Boolean);
+                                      const createdId = onCreateTableColumnDropdown?.(
+                                        selectedEntry.sheet.id,
+                                        selectedEntry.table.id,
+                                        field.col,
+                                        newDropdownName.trim() || field.name,
+                                        parsedOptions,
+                                      );
+                                      if (createdId) {
+                                        setCustomTextModeCols((prev) => ({
+                                          ...prev,
+                                          [field.col]: false,
+                                        }));
+                                        setCreatingDropdownForCol(null);
+                                        setDropdownConfigCol(null);
+                                      }
+                                    }}
+                                    className="rounded bg-[#0D6E52] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#095540] cursor-pointer"
+                                  >
+                                    Create & Apply
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         {useDropdown ? (
                           <select
@@ -885,7 +1156,11 @@ export const TableModal: React.FC<TableModalProps> = ({
                             }}
                             className="h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
                           >
-                            <option value="">— Select existing value —</option>
+                            <option value="">
+                              {boundDropdown
+                                ? `— Select ${boundDropdown.name} —`
+                                : '— Select existing value —'}
+                            </option>
                             {options.map((opt) => (
                               <option key={opt} value={opt}>
                                 {opt}

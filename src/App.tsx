@@ -59,10 +59,11 @@ import {
 import {
   computeDropdownUsageCounts,
   createDefaultDropdown,
+  createDropdownId,
   createDropdownOptionId,
   findDropdownById,
   getDropdownColorPreset,
-  getTableColumnDropdownId,
+  pickNextDropdownColor,
 } from './spreadsheet/dropdownUtils';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
@@ -200,6 +201,7 @@ import type {
   CellAddress,
   CellBorders,
   CellData,
+  CellDropdown,
   CellStyle,
   ChartLayout,
   DashboardConfig,
@@ -233,10 +235,12 @@ import {
 } from './spreadsheet/pivotTableUtils';
 import {
   TABLE_THEME_LIST,
+  applyColumnDropdownsForRows,
   applyColumnFormatsForRows,
   buildDefaultTotalFormula,
   buildWorkbookTableAutocompleteList,
   cleanCalculatedFieldsMap,
+  cleanColumnDropdownsMap,
   cleanColumnFormatsMap,
   createTableId,
   extendTablesForBottomRange,
@@ -245,6 +249,7 @@ import {
   findOverlappingTable,
   findTableAt,
   formatRangeA1,
+  getTableColumnDropdown,
   getTableColumnFields,
   getTableColumnFormat,
   getTableDataBounds,
@@ -2258,9 +2263,25 @@ export default function App() {
               nextColumnFormats = cleanColumnFormatsMap(rebased);
             }
           }
+          let nextColumnDropdowns = existing.columnDropdowns;
+          if (nextColumnDropdowns && updates.range) {
+            const colDelta = existing.range.minCol - nextRange.minCol;
+            const maxOffset = nextRange.maxCol - nextRange.minCol;
+            if (colDelta !== 0 || nextRange.maxCol < existing.range.maxCol) {
+              const rebased: Record<number, string> = {};
+              for (const [k, v] of Object.entries(nextColumnDropdowns)) {
+                const nextOff = Number(k) + colDelta;
+                if (nextOff >= 0 && nextOff <= maxOffset) {
+                  rebased[nextOff] = v;
+                }
+              }
+              nextColumnDropdowns = cleanColumnDropdownsMap(rebased);
+            }
+          }
           const {
             calculatedFields: _oldCalc,
             columnFormats: _oldFmt,
+            columnDropdowns: _oldDd,
             ...existingBase
           } = existing;
 
@@ -2277,6 +2298,7 @@ export default function App() {
               : {}),
             ...(nextCalculatedFields ? { calculatedFields: nextCalculatedFields } : {}),
             ...(nextColumnFormats ? { columnFormats: nextColumnFormats } : {}),
+            ...(nextColumnDropdowns ? { columnDropdowns: nextColumnDropdowns } : {}),
           };
 
           const nextSheetSqlSource =
@@ -2446,13 +2468,11 @@ export default function App() {
         fillCalculatedFieldsForRows(target, insertAt, insertAt, cells, shiftFormula, false);
         applyColumnFormatsForRows(target, insertAt, insertAt, cells, { force: false });
         const validDropdownIds = new Set((doc?.workbook.dropdowns ?? []).map((d) => d.id));
-        if (validDropdownIds.size > 0) {
-          for (let col = target.range.minCol; col <= target.range.maxCol; col++) {
-            const inheritedId = getTableColumnDropdownId(sheet, target, col, validDropdownIds);
-            if (!inheritedId) continue;
-            const k = cellKey(insertAt, col);
-            cells[k] = { raw: cells[k]?.raw ?? '', ...(cells[k]?.style ? { style: cells[k].style } : {}), dropdownId: inheritedId };
-          }
+        if (validDropdownIds.size > 0 && target.columnDropdowns) {
+          applyColumnDropdownsForRows(target, insertAt, insertAt, cells, {
+            force: false,
+            validDropdownIds,
+          });
         }
         return {
           ...sheet,
@@ -2554,19 +2574,11 @@ export default function App() {
           fillCalculatedFieldsForRows(liveTable, insertAt, insertAt, cells, shiftFormula, false);
           applyColumnFormatsForRows(liveTable, insertAt, insertAt, cells, { force: false });
           const validDropdownIds = new Set((wb.dropdowns ?? []).map((d) => d.id));
-          if (validDropdownIds.size > 0) {
-            for (let col = liveTable.range.minCol; col <= liveTable.range.maxCol; col++) {
-              const inheritedId = getTableColumnDropdownId(s, liveTable, col, validDropdownIds);
-              if (!inheritedId) continue;
-              const k = cellKey(insertAt, col);
-              if (!cells[k]?.dropdownId) {
-                cells[k] = {
-                  raw: cells[k]?.raw ?? '',
-                  ...(cells[k]?.style ? { style: cells[k].style } : {}),
-                  dropdownId: inheritedId,
-                };
-              }
-            }
+          if (validDropdownIds.size > 0 && liveTable.columnDropdowns) {
+            applyColumnDropdownsForRows(liveTable, insertAt, insertAt, cells, {
+              force: false,
+              validDropdownIds,
+            });
           }
 
           const nextMaxRow = reuseRow ? liveTable.range.maxRow : liveTable.range.maxRow + 1;
@@ -2998,6 +3010,199 @@ export default function App() {
       );
     },
     [activeSheet, updateActiveSheet, showToast],
+  );
+
+  const handleSetTableColumnDropdown = useCallback(
+    (sheetId: string, tableId: string, col: number, dropdownId: string | null) => {
+      if (!doc) return;
+      const targetSheet = doc.workbook.sheets.find((s) => s.id === sheetId);
+      const table = targetSheet?.tables?.find((t) => t.id === tableId);
+      if (!targetSheet || !table) return;
+      const offset = col - table.range.minCol;
+      if (offset < 0 || col > table.range.maxCol) return;
+
+      const ddObj = dropdownId
+        ? findDropdownById(doc.workbook.dropdowns, dropdownId)
+        : undefined;
+      if (dropdownId && !ddObj) return;
+
+      const fields = getTableColumnFields(table, targetSheet);
+      const fieldName = fields.find((f) => f.col === col)?.name ?? colIndexToLetter(col);
+
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId) return s;
+          const currentTable = s.tables?.find((t) => t.id === tableId);
+          if (!currentTable) return s;
+
+          const nextDropdownsMap: Record<number, string> = {
+            ...(currentTable.columnDropdowns ?? {}),
+          };
+          if (!dropdownId) {
+            delete nextDropdownsMap[offset];
+          } else {
+            nextDropdownsMap[offset] = dropdownId;
+          }
+          const cleanedDropdowns = cleanColumnDropdownsMap(nextDropdownsMap);
+          const { columnDropdowns: _oldDd, ...restTable } = currentTable;
+          const updatedTable: SheetTable = {
+            ...restTable,
+            ...(cleanedDropdowns ? { columnDropdowns: cleanedDropdowns } : {}),
+          };
+
+          const cells = { ...s.cells };
+          const bounds = getTableDataBounds(updatedTable);
+          if (bounds.hasDataRows) {
+            applyColumnDropdownsForRows(updatedTable, bounds.minRow, bounds.maxRow, cells, {
+              onlyCols: [col],
+              explicitDropdownId: dropdownId,
+              force: true,
+            });
+          }
+
+          return {
+            ...s,
+            cells,
+            tables: (s.tables ?? []).map((t) => (t.id === tableId ? updatedTable : t)),
+          };
+        }),
+      }));
+
+      showToast(
+        ddObj
+          ? `Set “${fieldName}” to use “${ddObj.name}” dropdown`
+          : `Removed dropdown field from “${fieldName}”`,
+      );
+    },
+    [doc, updateWorkbook, showToast],
+  );
+
+  const handleCreateTableColumnDropdown = useCallback(
+    (
+      sheetId: string,
+      tableId: string,
+      col: number,
+      rawName: string,
+      rawOptions: string[],
+    ): string | null => {
+      if (!doc) return null;
+      const targetSheet = doc.workbook.sheets.find((s) => s.id === sheetId);
+      const table = targetSheet?.tables?.find((t) => t.id === tableId);
+      if (!targetSheet || !table) return null;
+      const offset = col - table.range.minCol;
+      if (offset < 0 || col > table.range.maxCol) return null;
+
+      const fields = getTableColumnFields(table, targetSheet);
+      const fieldName = fields.find((f) => f.col === col)?.name ?? colIndexToLetter(col);
+      const existingNames = new Set(
+        (doc.workbook.dropdowns ?? []).map((d) => d.name.trim().toLowerCase()),
+      );
+      let name = rawName.trim() || fieldName || 'Dropdown';
+      if (existingNames.has(name.toLowerCase())) {
+        let suffix = 2;
+        while (existingNames.has(`${name} ${suffix}`.toLowerCase())) suffix++;
+        name = `${name} ${suffix}`;
+      }
+
+      const seenOpts = new Set<string>();
+      const cleanedOptionLabels: string[] = [];
+      for (const opt of rawOptions) {
+        const label = opt.trim();
+        if (!label) continue;
+        const lower = label.toLowerCase();
+        if (seenOpts.has(lower)) continue;
+        seenOpts.add(lower);
+        cleanedOptionLabels.push(label);
+      }
+
+      const created: CellDropdown = {
+        id: createDropdownId(),
+        name,
+        options:
+          cleanedOptionLabels.length > 0
+            ? cleanedOptionLabels.map((label, i) => ({
+                id: createDropdownOptionId(),
+                label,
+                color: pickNextDropdownColor(i),
+              }))
+            : [
+                { id: createDropdownOptionId(), label: 'Option 1', color: 'emerald' },
+                { id: createDropdownOptionId(), label: 'Option 2', color: 'sky' },
+                { id: createDropdownOptionId(), label: 'Option 3', color: 'amber' },
+              ],
+      };
+
+      updateWorkbook((wb) => ({
+        ...wb,
+        dropdowns: [...(wb.dropdowns ?? []), created],
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId) return s;
+          const currentTable = s.tables?.find((t) => t.id === tableId);
+          if (!currentTable) return s;
+
+          const nextDropdownsMap: Record<number, string> = {
+            ...(currentTable.columnDropdowns ?? {}),
+            [offset]: created.id,
+          };
+          const cleanedDropdowns = cleanColumnDropdownsMap(nextDropdownsMap);
+          const { columnDropdowns: _oldDd, ...restTable } = currentTable;
+          const updatedTable: SheetTable = {
+            ...restTable,
+            ...(cleanedDropdowns ? { columnDropdowns: cleanedDropdowns } : {}),
+          };
+
+          const cells = { ...s.cells };
+          const bounds = getTableDataBounds(updatedTable);
+          if (bounds.hasDataRows) {
+            applyColumnDropdownsForRows(updatedTable, bounds.minRow, bounds.maxRow, cells, {
+              onlyCols: [col],
+              explicitDropdownId: created.id,
+              force: true,
+            });
+          }
+
+          return {
+            ...s,
+            cells,
+            tables: (s.tables ?? []).map((t) => (t.id === tableId ? updatedTable : t)),
+          };
+        }),
+      }));
+
+      showToast(`Created “${created.name}” dropdown for “${fieldName}”`);
+      return created.id;
+    },
+    [doc, updateWorkbook, showToast],
+  );
+
+  const handleCreateDropdownForTableField = useCallback(
+    (tableId: string, col: number) => {
+      if (!activeSheet) return;
+      const table = activeSheet.tables?.find((t) => t.id === tableId);
+      if (!table) return;
+      const headerRaw = table.hasHeaders
+        ? (activeSheet.cells[cellKey(table.range.minRow, col)]?.raw?.trim() ?? '')
+        : '';
+      const fieldName = headerRaw || colIndexToLetter(col);
+      const createdId = handleCreateTableColumnDropdown(
+        activeSheet.id,
+        tableId,
+        col,
+        fieldName,
+        [],
+      );
+      setOpenTableFormatMenu(null);
+      if (createdId) {
+        const btnRect = document
+          .querySelector('[data-dropdown-manager-btn="true"]')
+          ?.getBoundingClientRect();
+        if (btnRect) setDropdownAnchorRect(btnRect);
+        setActiveDropdownId(createdId);
+        setDropdownManagerOpen(true);
+      }
+    },
+    [activeSheet, handleCreateTableColumnDropdown],
   );
 
   const handleToggleTableFilter = useCallback(
@@ -4397,6 +4602,7 @@ export default function App() {
             },
             cells,
           );
+          const validDropdownIds = new Set((doc?.workbook.dropdowns ?? []).map((d) => d.id));
           for (const item of ext.extendedTables) {
             fillCalculatedFieldsForRows(
               item.table,
@@ -4409,8 +4615,14 @@ export default function App() {
             applyColumnFormatsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
               force: false,
             });
+            if (validDropdownIds.size > 0 && item.table.columnDropdowns) {
+              applyColumnDropdownsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
+                force: false,
+                validDropdownIds,
+              });
+            }
           }
-          // Ensure edits inside an existing table data row inherit the column's enforced format
+          // Ensure edits inside an existing table data row inherit the column's enforced format and dropdown
           if (ext.tables && ext.tables.length > 0) {
             for (const t of ext.tables) {
               if (editingCell.col < t.range.minCol || editingCell.col > t.range.maxCol) continue;
@@ -4426,6 +4638,13 @@ export default function App() {
                 applyColumnFormatsForRows(t, editingCell.row, editingCell.row, cells, {
                   onlyCols: [editingCell.col],
                   force: false,
+                });
+              }
+              if (validDropdownIds.size > 0 && getTableColumnDropdown(t, editingCell.col)) {
+                applyColumnDropdownsForRows(t, editingCell.row, editingCell.row, cells, {
+                  onlyCols: [editingCell.col],
+                  force: false,
+                  validDropdownIds,
                 });
               }
             }
@@ -4489,7 +4708,7 @@ export default function App() {
         setSelection({ start: { row: nextRow, col: nextCol }, end: { row: nextRow, col: nextCol } });
       }
     },
-    [editingCell, activeSheet, editValue, updateActiveSheet, clearFormulaPickState, showToast],
+    [editingCell, activeSheet, doc?.workbook.dropdowns, editValue, updateActiveSheet, clearFormulaPickState, showToast],
   );
 
   const cancelEdit = useCallback(() => {
@@ -5158,6 +5377,7 @@ export default function App() {
           },
           cells,
         );
+        const validDropdownIds = new Set((doc?.workbook.dropdowns ?? []).map((d) => d.id));
         for (const item of ext.extendedTables) {
           fillCalculatedFieldsForRows(
             item.table,
@@ -5170,17 +5390,31 @@ export default function App() {
           applyColumnFormatsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
             force: false,
           });
+          if (validDropdownIds.size > 0 && item.table.columnDropdowns) {
+            applyColumnDropdownsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
+              force: false,
+              validDropdownIds,
+            });
+          }
         }
         if (ext.tables && ext.tables.length > 0) {
           const pasteMaxR = startR + rows.length - 1;
           const pasteMaxC = startC + maxPasteCols - 1;
           for (const t of ext.tables) {
             const bounds = getTableDataBounds(t);
-            if (!bounds.hasDataRows || !t.columnFormats) continue;
+            if (!bounds.hasDataRows) continue;
             const r0 = Math.max(bounds.minRow, startR);
             const r1 = Math.min(bounds.maxRow, pasteMaxR);
             if (r1 < r0 || pasteMaxC < t.range.minCol || startC > t.range.maxCol) continue;
-            applyColumnFormatsForRows(t, r0, r1, cells, { force: false });
+            if (t.columnFormats) {
+              applyColumnFormatsForRows(t, r0, r1, cells, { force: false });
+            }
+            if (validDropdownIds.size > 0 && t.columnDropdowns) {
+              applyColumnDropdownsForRows(t, r0, r1, cells, {
+                force: false,
+                validDropdownIds,
+              });
+            }
           }
         }
         return {
@@ -5193,7 +5427,7 @@ export default function App() {
         };
       });
     },
-    [activeSheet, selection.start.row, selection.start.col, updateActiveSheet],
+    [activeSheet, doc?.workbook.dropdowns, selection.start.row, selection.start.col, updateActiveSheet],
   );
 
   const pasteFromClipboard = useCallback(async () => {
@@ -5508,7 +5742,30 @@ export default function App() {
             if (updated) cells[k] = updated;
             else delete cells[k];
           }
-          return changed ? { ...s, cells } : s;
+          let tablesChanged = false;
+          const nextTables = s.tables?.map((t) => {
+            if (!t.columnDropdowns) return t;
+            let matched = false;
+            const nextMap: Record<number, string> = {};
+            for (const [offsetStr, id] of Object.entries(t.columnDropdowns)) {
+              if (id === dropdownId) {
+                matched = true;
+              } else {
+                nextMap[Number(offsetStr)] = id;
+              }
+            }
+            if (!matched) return t;
+            tablesChanged = true;
+            const cleaned = cleanColumnDropdownsMap(nextMap);
+            const { columnDropdowns: _oldDd, ...rest } = t;
+            return cleaned ? { ...rest, columnDropdowns: cleaned } : rest;
+          });
+          if (!changed && !tablesChanged) return s;
+          return {
+            ...s,
+            ...(changed ? { cells } : {}),
+            ...(tablesChanged ? { tables: nextTables } : {}),
+          };
         }),
       }));
       if (activeDropdownId === dropdownId) {
@@ -5556,6 +5813,7 @@ export default function App() {
           { minRow: row, maxRow: row, minCol: col, maxCol: col },
           cells,
         );
+        const validDropdownIds = new Set((doc?.workbook.dropdowns ?? []).map((d) => d.id));
         for (const item of ext.extendedTables) {
           fillCalculatedFieldsForRows(
             item.table,
@@ -5568,12 +5826,18 @@ export default function App() {
           applyColumnFormatsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
             force: false,
           });
+          if (validDropdownIds.size > 0 && item.table.columnDropdowns) {
+            applyColumnDropdownsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
+              force: false,
+              validDropdownIds,
+            });
+          }
         }
         return { ...sheet, cells, tables: ext.tables, autoFilter: ext.autoFilter };
       });
       setCellDropdownPopover(null);
     },
-    [activeSheet, updateActiveSheet],
+    [activeSheet, doc?.workbook.dropdowns, updateActiveSheet],
   );
 
   const insertAtFormulaCaret = useCallback(
@@ -5629,6 +5893,7 @@ export default function App() {
           }
         }
         const ext = extendTablesForBottomRange(sheet.tables, sheet.autoFilter, target, cells);
+        const validDropdownIds = new Set((doc?.workbook.dropdowns ?? []).map((d) => d.id));
         for (const item of ext.extendedTables) {
           fillCalculatedFieldsForRows(
             item.table,
@@ -5641,6 +5906,12 @@ export default function App() {
           applyColumnFormatsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
             force: false,
           });
+          if (validDropdownIds.size > 0 && item.table.columnDropdowns) {
+            applyColumnDropdownsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
+              force: false,
+              validDropdownIds,
+            });
+          }
         }
         return { ...sheet, cells, tables: ext.tables, autoFilter: ext.autoFilter };
       });
@@ -5649,7 +5920,7 @@ export default function App() {
         end: { row: target.maxRow, col: target.maxCol },
       });
     },
-    [activeSheet, updateActiveSheet],
+    [activeSheet, doc?.workbook.dropdowns, updateActiveSheet],
   );
 
   // --- Row/Column Insert, Delete, Resize, Sort, Freeze ---
@@ -5703,6 +5974,21 @@ export default function App() {
         }
         const merges = shiftMergesOnInsertRow(sheet.merges, insertAt);
         const tables = shiftTablesOnInsertRow(sheet.tables, insertAt, shiftFormula);
+        if (tables && tables.length > 0) {
+          const validDropdownIds = new Set((doc?.workbook.dropdowns ?? []).map((d) => d.id));
+          if (validDropdownIds.size > 0) {
+            for (const t of tables) {
+              if (!t.columnDropdowns) continue;
+              const bounds = getTableDataBounds(t);
+              if (bounds.hasDataRows && insertAt >= bounds.minRow && insertAt <= bounds.maxRow) {
+                applyColumnDropdownsForRows(t, insertAt, insertAt, cells, {
+                  force: false,
+                  validDropdownIds,
+                });
+              }
+            }
+          }
+        }
         return {
           ...sheet,
           rowCount: sheet.rowCount + 1,
@@ -5714,7 +6000,7 @@ export default function App() {
         };
       });
     },
-    [updateActiveSheet],
+    [doc?.workbook.dropdowns, updateActiveSheet],
   );
 
   const handleInsertRow = useCallback(
@@ -8963,6 +9249,8 @@ export default function App() {
             onConvertToRange={handleConvertTableToRange}
             onJumpToTable={handleJumpToTable}
             onCopyText={handleCopyTableText}
+            onSetTableColumnDropdown={handleSetTableColumnDropdown}
+            onCreateTableColumnDropdown={handleCreateTableColumnDropdown}
             onSendToSqlite={(tableId) =>
               setSendToSqliteState({
                 open: true,
@@ -9075,6 +9363,7 @@ export default function App() {
           activeSheet.cells[cellKey(fmtTable.range.minRow, openTableFormatMenu.col)]?.raw ?? '';
         const headerText = headerVal.trim() || colIndexToLetter(openTableFormatMenu.col);
         const currentFormat = getTableColumnFormat(fmtTable, openTableFormatMenu.col) ?? 'auto';
+        const currentDropdownId = getTableColumnDropdown(fmtTable, openTableFormatMenu.col);
         return (
           <TableColumnFormatPopover
             key={`${fmtTable.id}:${openTableFormatMenu.col}`}
@@ -9084,6 +9373,19 @@ export default function App() {
             anchorRect={openTableFormatMenu.rect}
             onSelect={(fmt) =>
               handleSetTableColumnFormat(fmtTable.id, openTableFormatMenu.col, fmt)
+            }
+            dropdowns={workbookDropdowns}
+            currentDropdownId={currentDropdownId}
+            onSelectDropdownField={(ddId) =>
+              handleSetTableColumnDropdown(
+                activeSheet.id,
+                fmtTable.id,
+                openTableFormatMenu.col,
+                ddId,
+              )
+            }
+            onCreateDropdownForField={() =>
+              handleCreateDropdownForTableField(fmtTable.id, openTableFormatMenu.col)
             }
             onClose={() => setOpenTableFormatMenu(null)}
           />

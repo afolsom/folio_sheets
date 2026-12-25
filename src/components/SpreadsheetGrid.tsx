@@ -1,4 +1,4 @@
-import { ChevronDown, Filter, Plus } from 'lucide-react';
+import { ChevronDown, ChevronDownSquare, Filter, Plus } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_COL_WIDTH,
@@ -17,6 +17,7 @@ import {
 } from '../spreadsheet/mergeUtils';
 import {
   findTableByName,
+  getTableColumnDropdown,
   getTableColumnFormat,
   getTableDataBounds,
   getTableTheme,
@@ -1516,6 +1517,13 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     isTableHeaderCell && cellTable
                       ? getTableColumnFormat(cellTable, c)
                       : undefined;
+                  const tableColDropdownId =
+                    isTableHeaderCell && cellTable
+                      ? getTableColumnDropdown(cellTable, c)
+                      : undefined;
+                  const tableColDropdown = tableColDropdownId
+                    ? dropdownById.get(tableColDropdownId)?.dropdown
+                    : undefined;
                   const isTableTotalsCell = Boolean(
                     cellTable && cellTable.showTotalsRow && r === cellTable.range.maxRow,
                   );
@@ -1865,7 +1873,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         )
                       ) : (
                         <>
-                          {isTableHeaderCell && cellTable && (tableColFormat || onOpenTableFormatMenu || isTableCalcHeaderCell) ? (
+                          {isTableHeaderCell && cellTable && (tableColFormat || tableColDropdown || onOpenTableFormatMenu || isTableCalcHeaderCell) ? (
                             <span
                               className={`flex w-full min-w-0 items-center gap-1 overflow-hidden min-h-[1em] ${
                                 align === 'right'
@@ -1887,11 +1895,15 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                                 <button
                                   type="button"
                                   data-table-format-btn={`${cellTable.id}:${c}`}
-                                  aria-label={`Column format for ${display || colIndexToLetter(c)}: ${getTableFormatMeta(tableColFormat).label}`}
+                                  aria-label={`Column settings for ${display || colIndexToLetter(c)}: ${getTableFormatMeta(tableColFormat).label}${tableColDropdown ? `, dropdown ${tableColDropdown.name}` : ''}`}
                                   title={
-                                    tableColFormat
-                                      ? `Format: ${getTableFormatMeta(tableColFormat).label} — click to change`
-                                      : 'Format: Auto — click to set column format'
+                                    tableColDropdown
+                                      ? tableColFormat
+                                        ? `Dropdown: ${tableColDropdown.name} · Format: ${getTableFormatMeta(tableColFormat).label} — click to change`
+                                        : `Dropdown: ${tableColDropdown.name} — click to change`
+                                      : tableColFormat
+                                        ? `Format: ${getTableFormatMeta(tableColFormat).label} — click to change`
+                                        : 'Format: Auto — click to set format or dropdown'
                                   }
                                   onMouseDown={(e) => {
                                     e.stopPropagation();
@@ -1911,8 +1923,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                                       e.currentTarget.getBoundingClientRect(),
                                     );
                                   }}
-                                  className={`inline-flex shrink-0 items-center justify-center rounded-[4px] transition-all cursor-pointer ${
-                                    tableColFormat
+                                  className={`inline-flex shrink-0 items-center justify-center gap-0.5 rounded-[4px] transition-all cursor-pointer ${
+                                    tableColFormat || tableColDropdown
                                       ? style?.bg
                                         ? 'h-[17px] min-w-[17px] px-[2px] border border-current/30 bg-black/5 opacity-95 hover:bg-black/10'
                                         : 'h-[17px] min-w-[17px] px-[2px] bg-white/20 text-white ring-1 ring-inset ring-white/30 hover:bg-white/30'
@@ -1921,25 +1933,47 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                                         : 'h-[17px] min-w-[17px] px-[2px] text-white/80 opacity-45 group-hover/tblhdr:opacity-100 hover:bg-white/20'
                                   }`}
                                 >
-                                  <TableFormatIcon
-                                    format={tableColFormat ?? 'auto'}
-                                    className="h-[10.5px] w-[10.5px]"
-                                  />
+                                  {tableColDropdown && (
+                                    <ChevronDownSquare
+                                      className="h-[10.5px] w-[10.5px]"
+                                      strokeWidth={2.2}
+                                    />
+                                  )}
+                                  {(tableColFormat || !tableColDropdown) && (
+                                    <TableFormatIcon
+                                      format={tableColFormat ?? 'auto'}
+                                      className="h-[10.5px] w-[10.5px]"
+                                    />
+                                  )}
                                 </button>
-                              ) : tableColFormat ? (
+                              ) : tableColFormat || tableColDropdown ? (
                                 <span
-                                  className={`inline-flex shrink-0 items-center justify-center rounded-[4px] ${
+                                  className={`inline-flex shrink-0 items-center justify-center gap-0.5 rounded-[4px] ${
                                     style?.bg
                                       ? 'h-[17px] min-w-[17px] px-[2px] border border-current/30 opacity-90'
                                       : 'h-[17px] min-w-[17px] px-[2px] bg-white/20 text-white ring-1 ring-inset ring-white/30'
                                   }`}
-                                  title={`Format: ${getTableFormatMeta(tableColFormat).label}`}
+                                  title={
+                                    tableColDropdown
+                                      ? tableColFormat
+                                        ? `Dropdown: ${tableColDropdown.name} · Format: ${getTableFormatMeta(tableColFormat).label}`
+                                        : `Dropdown: ${tableColDropdown.name}`
+                                      : `Format: ${getTableFormatMeta(tableColFormat).label}`
+                                  }
                                   aria-hidden="true"
                                 >
-                                  <TableFormatIcon
-                                    format={tableColFormat}
-                                    className="h-[10.5px] w-[10.5px]"
-                                  />
+                                  {tableColDropdown && (
+                                    <ChevronDownSquare
+                                      className="h-[10.5px] w-[10.5px]"
+                                      strokeWidth={2.2}
+                                    />
+                                  )}
+                                  {tableColFormat && (
+                                    <TableFormatIcon
+                                      format={tableColFormat}
+                                      className="h-[10.5px] w-[10.5px]"
+                                    />
+                                  )}
                                 </span>
                               ) : null}
                               {isTableCalcHeaderCell && (

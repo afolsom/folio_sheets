@@ -133,6 +133,8 @@ export interface SheetTable {
   calculatedFields?: Record<number, TableCalculatedField>;
   /** Map of table-relative column offset (col - range.minCol) to enforced column format type */
   columnFormats?: Record<number, NumberFormatType>;
+  /** Map of table-relative column offset (col - range.minCol) to an explicit workbook CellDropdown ID */
+  columnDropdowns?: Record<number, string>;
 }
 
 export type PivotAggFn =

@@ -1111,6 +1111,113 @@ export function applyColumnFormatsForRows<T extends { raw: string; style?: CellS
   return changed;
 }
 
+export function cleanColumnDropdownsMap(
+  map: Record<number, string> | undefined,
+): Record<number, string> | undefined {
+  if (!map) return undefined;
+  const out: Record<number, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(map)) {
+    const offset = Number(k);
+    if (!Number.isInteger(offset) || offset < 0) continue;
+    if (typeof v !== 'string' || !v.trim()) continue;
+    out[offset] = v;
+    count++;
+  }
+  return count > 0 ? out : undefined;
+}
+
+export function getTableColumnDropdown(
+  table: SheetTable,
+  col: number,
+): string | undefined {
+  if (!table.columnDropdowns) return undefined;
+  const offset = col - table.range.minCol;
+  if (offset < 0 || col > table.range.maxCol) return undefined;
+  const id = table.columnDropdowns[offset];
+  return id && id.trim() ? id : undefined;
+}
+
+/**
+ * Applies explicit table `columnDropdowns` entries to rows `[fromRow, toRow]`.
+ * - When `force` is true (user explicitly set or cleared a field as a dropdown field),
+ *   sets `dropdownId` on every cell in the targeted column(s), or strips it if
+ *   `explicitDropdownId` is `null`.
+ * - When `force` is false (new/extended rows), applies each table column's explicit
+ *   `columnDropdowns` entry only to cells that do not already have a `dropdownId`.
+ */
+export function applyColumnDropdownsForRows<
+  T extends { raw: string; style?: CellStyle; dropdownId?: string },
+>(
+  table: SheetTable,
+  fromRow: number,
+  toRow: number,
+  cells: Record<string, T>,
+  options?: {
+    onlyCols?: number[];
+    force?: boolean;
+    explicitDropdownId?: string | null;
+    validDropdownIds?: Set<string>;
+  },
+): boolean {
+  if (toRow < fromRow) return false;
+  const force = Boolean(options?.force);
+  const onlyCols = options?.onlyCols;
+  const explicitDropdownId = options?.explicitDropdownId;
+  const validIds = options?.validDropdownIds;
+
+  const targets: Array<{ col: number; dropdownId: string | null }> = [];
+  if (onlyCols && explicitDropdownId !== undefined) {
+    for (const col of onlyCols) {
+      if (col >= table.range.minCol && col <= table.range.maxCol) {
+        targets.push({ col, dropdownId: explicitDropdownId });
+      }
+    }
+  } else if (table.columnDropdowns) {
+    for (const [offsetStr, id] of Object.entries(table.columnDropdowns)) {
+      const offset = Number(offsetStr);
+      if (!Number.isInteger(offset) || offset < 0) continue;
+      if (!id || (validIds && !validIds.has(id))) continue;
+      const col = table.range.minCol + offset;
+      if (col > table.range.maxCol) continue;
+      if (onlyCols && !onlyCols.includes(col)) continue;
+      targets.push({ col, dropdownId: id });
+    }
+  }
+
+  if (targets.length === 0) return false;
+  let changed = false;
+
+  for (const { col, dropdownId } of targets) {
+    for (let r = fromRow; r <= toRow; r++) {
+      const k = makeKey(r, col);
+      const existing = cells[k];
+      if (!force && existing?.dropdownId) continue;
+
+      if (dropdownId === null) {
+        if (!existing?.dropdownId) continue;
+        const { dropdownId: _old, ...rest } = existing;
+        if (rest.raw === '' && !rest.style) {
+          delete cells[k];
+        } else {
+          cells[k] = rest as T;
+        }
+        changed = true;
+      } else {
+        if (existing?.dropdownId === dropdownId) continue;
+        if (existing) {
+          cells[k] = { ...existing, dropdownId } as T;
+        } else {
+          cells[k] = { raw: '', dropdownId } as T;
+        }
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
+}
+
 export function shiftTablesOnInsertCol(
   tables: SheetTable[] | undefined,
   insertAt: number,
@@ -1138,6 +1245,16 @@ export function shiftTablesOnInsertCol(
       }
       nextFormats = cleanColumnFormatsMap(nextMap);
     }
+    let nextDropdowns = t.columnDropdowns;
+    if (t.columnDropdowns && insertAt > minCol && insertAt <= maxCol) {
+      const shiftedOffset = insertAt - minCol;
+      const nextMap: Record<number, string> = {};
+      for (const [k, v] of Object.entries(t.columnDropdowns)) {
+        const off = Number(k);
+        nextMap[off >= shiftedOffset ? off + 1 : off] = v;
+      }
+      nextDropdowns = cleanColumnDropdownsMap(nextMap);
+    }
     return {
       ...t,
       range: {
@@ -1148,6 +1265,7 @@ export function shiftTablesOnInsertCol(
       },
       ...(nextCalculated !== undefined ? { calculatedFields: nextCalculated } : {}),
       ...(nextFormats !== undefined ? { columnFormats: nextFormats } : {}),
+      ...(nextDropdowns !== undefined ? { columnDropdowns: nextDropdowns } : {}),
     };
   });
 }
@@ -1185,12 +1303,29 @@ export function shiftTablesOnDeleteCol(
       }
       nextFormats = cleanColumnFormatsMap(nextMap);
     }
-    const { calculatedFields: _prevCalc, columnFormats: _prevFmt, ...rest } = t;
+    let nextDropdowns = t.columnDropdowns;
+    if (t.columnDropdowns && delAt >= minCol && delAt <= maxCol) {
+      const delOffset = delAt - minCol;
+      const nextMap: Record<number, string> = {};
+      for (const [k, v] of Object.entries(t.columnDropdowns)) {
+        const off = Number(k);
+        if (off === delOffset) continue;
+        nextMap[off > delOffset ? off - 1 : off] = v;
+      }
+      nextDropdowns = cleanColumnDropdownsMap(nextMap);
+    }
+    const {
+      calculatedFields: _prevCalc,
+      columnFormats: _prevFmt,
+      columnDropdowns: _prevDd,
+      ...rest
+    } = t;
     next.push({
       ...rest,
       range: { minRow, maxRow, minCol: nextMin, maxCol: nextMax },
       ...(nextCalculated ? { calculatedFields: nextCalculated } : {}),
       ...(nextFormats ? { columnFormats: nextFormats } : {}),
+      ...(nextDropdowns ? { columnDropdowns: nextDropdowns } : {}),
     });
   }
   return next.length > 0 ? next : undefined;
