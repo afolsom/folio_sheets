@@ -19,6 +19,7 @@ import {
   Pencil,
   RefreshCw,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
@@ -62,6 +63,8 @@ interface FileSidebarProps {
   onCopyLink: (entry: WorkspaceEntry) => void;
   onDragMove: (srcPath: string, destDir: string) => void;
   onOpenDataEntry?: () => void;
+  onOpenSqlite?: () => void;
+  onImportCsv?: () => void;
 }
 
 export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
@@ -94,6 +97,8 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
   onCopyLink,
   onDragMove,
   onOpenDataEntry,
+  onOpenSqlite,
+  onImportCsv,
 }) => {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['Templates']));
   const [menuPath, setMenuPath] = useState<string | null>(null);
@@ -741,53 +746,80 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
         </div>
       )}
 
-      {/* Data Entry Quick Launch */}
-      {onOpenDataEntry && (
-        <div className="border-b border-slate-200/80 px-2.5 pt-2.5 pb-2">
-          <button
-            type="button"
-            onClick={() => {
-              if (!isDesktop) onCloseMobile();
-              onOpenDataEntry();
-            }}
-            className="flex w-full items-center justify-between gap-2 rounded-lg bg-[#0D6E52] px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#065F46] transition-colors cursor-pointer"
-            title="Enter data via Table Forms or SQLite Editor"
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <ListPlus className="h-4 w-4 shrink-0" />
+      {/* Data Entry & SQLite Quick Launch */}
+      {(onOpenDataEntry || onOpenSqlite) && (
+        <div className="flex items-center gap-1.5 border-b border-slate-200/80 px-2.5 pt-2.5 pb-2">
+          {onOpenDataEntry && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!isDesktop) onCloseMobile();
+                onOpenDataEntry();
+              }}
+              className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0D6E52] px-2.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#065F46] transition-colors cursor-pointer"
+              title="Enter data via Table Forms or SQLite Editor"
+            >
+              <ListPlus className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">Data Entry</span>
-            </span>
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-80" />
-          </button>
+            </button>
+          )}
+          {onOpenSqlite && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!isDesktop) onCloseMobile();
+                onOpenSqlite();
+              }}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] transition-colors cursor-pointer"
+              title="Connect SQLite database and run SQL queries"
+            >
+              <Database className="h-3.5 w-3.5 shrink-0" />
+              <span>SQLite</span>
+            </button>
+          )}
         </div>
       )}
 
       {/* Action Row */}
-      <div className="flex items-center justify-between px-2.5 py-2 border-b border-slate-200/80">
-        <div className="flex items-center gap-1">
+      <div className="flex items-center justify-between gap-1 px-2.5 py-2 border-b border-slate-200/80">
+        <div className="flex items-center gap-0.5 min-w-0">
           <button
             type="button"
             onClick={() => onRequestNewFile('')}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 whitespace-nowrap cursor-pointer"
             title="New spreadsheet"
           >
-            <FilePlus className="h-3.5 w-3.5" />
+            <FilePlus className="h-3.5 w-3.5 shrink-0" />
             <span>New</span>
           </button>
           <button
             type="button"
             onClick={() => onRequestNewFolder('')}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 whitespace-nowrap cursor-pointer"
             title="New folder"
           >
-            <FolderPlus className="h-3.5 w-3.5" />
+            <FolderPlus className="h-3.5 w-3.5 shrink-0" />
             <span>Folder</span>
           </button>
+          {onImportCsv && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!isDesktop) onCloseMobile();
+                onImportCsv();
+              }}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 whitespace-nowrap cursor-pointer"
+              title="Import CSV file"
+            >
+              <Upload className="h-3.5 w-3.5 shrink-0" />
+              <span>Import</span>
+            </button>
+          )}
         </div>
         <button
           type="button"
           onClick={onRefresh}
-          className="rounded-md p-1.5 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 cursor-pointer"
+          className="rounded-md p-1.5 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 shrink-0 cursor-pointer"
           title="Refresh files"
           aria-label="Refresh files"
         >

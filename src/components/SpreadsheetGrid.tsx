@@ -481,6 +481,55 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     return { rowOffsets: offsets, visibleRowIndices: indices };
   }, [sheet.rowCount, sheet.rowHeights, hiddenRows, defaultRowH]);
 
+  const frozenRows = Math.max(
+    0,
+    Math.min(Math.floor(sheet.frozenRows || 0), Math.max(0, sheet.rowCount - 1)),
+  );
+  const frozenCols = Math.max(
+    0,
+    Math.min(Math.floor(sheet.frozenCols || 0), Math.max(0, sheet.colCount - 1)),
+  );
+
+  const {
+    frozenRowTops,
+    totalFrozenRowHeight,
+    lastVisibleFrozenRow,
+    frozenVisibleRowHeights,
+  } = useMemo(() => {
+    const tops: Record<number, number> = {};
+    const visHeights: { rowIdx: number; endY: number }[] = [];
+    let acc = 0;
+    let lastVis = -1;
+    let visIdx = 0;
+    for (let r = 0; r < sheet.rowCount; r++) {
+      if (hiddenRows?.has(r)) continue;
+      if (r >= frozenRows) break;
+      tops[r] = headerH + acc;
+      acc += sheet.rowHeights[r] ?? defaultRowH;
+      visHeights.push({ rowIdx: visIdx, endY: acc });
+      lastVis = r;
+      visIdx++;
+    }
+    return {
+      frozenRowTops: tops,
+      totalFrozenRowHeight: acc,
+      lastVisibleFrozenRow: lastVis,
+      frozenVisibleRowHeights: visHeights,
+    };
+  }, [frozenRows, hiddenRows, headerH, sheet.rowCount, sheet.rowHeights, defaultRowH]);
+
+  const { frozenColLefts, totalFrozenColWidth, frozenColEnds } = useMemo(() => {
+    const lefts: Record<number, number> = {};
+    const ends: number[] = [];
+    let acc = 0;
+    for (let c = 0; c < frozenCols; c++) {
+      lefts[c] = ROW_HEADER_WIDTH + acc;
+      acc += sheet.colWidths[c] ?? DEFAULT_COL_WIDTH;
+      ends.push(acc);
+    }
+    return { frozenColLefts: lefts, totalFrozenColWidth: acc, frozenColEnds: ends };
+  }, [frozenCols, sheet.colWidths]);
+
   const totalWidth =
     ROW_HEADER_WIDTH + (colOffsets.length > 0 ? colOffsets[colOffsets.length - 1] : 0);
 
@@ -499,8 +548,12 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     visibleRowIndices,
     colLetters,
     headerH,
-    frozenRows: sheet.frozenRows,
-    frozenRowHeight: sheet.frozenRows > 0 ? (sheet.rowHeights[0] ?? defaultRowH) : 0,
+    frozenRows,
+    frozenCols,
+    totalFrozenRowHeight,
+    totalFrozenColWidth,
+    frozenVisibleRowHeights,
+    frozenColEnds,
   });
   latestRef.current = {
     onSelect,
@@ -516,8 +569,12 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     visibleRowIndices,
     colLetters,
     headerH,
-    frozenRows: sheet.frozenRows,
-    frozenRowHeight: sheet.frozenRows > 0 ? (sheet.rowHeights[0] ?? defaultRowH) : 0,
+    frozenRows,
+    frozenCols,
+    totalFrozenRowHeight,
+    totalFrozenColWidth,
+    frozenVisibleRowHeights,
+    frozenColEnds,
   };
 
   useEffect(() => {
@@ -655,20 +712,31 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         rowOffsets: rOff,
         visibleRowIndices: vRows,
         headerH: hdrH,
-        frozenRows,
-        frozenRowHeight,
+        frozenRows: fRows,
+        frozenCols: fCols,
+        totalFrozenRowHeight: fRowH,
+        totalFrozenColWidth: fColW,
+        frozenVisibleRowHeights: fRowEnds,
+        frozenColEnds: fColEnds,
       } = latestRef.current;
       if (cOff.length === 0 || rOff.length === 0) return null;
 
-      // X coordinate relative to first data column (clamps cleanly past edges/headers)
-      const gridX = clientX - rect.left + container.scrollLeft - ROW_HEADER_WIDTH;
-      const col = binarySearchOffset(cOff, gridX);
+      // Respect sticky frozen columns if finger hovers over them
+      const relX = clientX - rect.left - ROW_HEADER_WIDTH;
+      let col: number;
+      if (fCols > 0 && relX >= 0 && relX < fColW) {
+        col = binarySearchOffset(fColEnds, relX);
+      } else {
+        const gridX = relX + container.scrollLeft;
+        col = binarySearchOffset(cOff, gridX);
+      }
 
-      // Respect sticky frozen first row if finger hovers right over it
+      // Respect sticky frozen rows if finger hovers over them
       const relY = clientY - rect.top - hdrH;
       let rowIdx: number;
-      if (frozenRows > 0 && relY >= 0 && relY < frozenRowHeight && vRows[0] === 0) {
-        rowIdx = 0;
+      if (fRows > 0 && relY >= 0 && relY < fRowH && fRowEnds.length > 0) {
+        const hit = fRowEnds.find((entry) => relY < entry.endY);
+        rowIdx = hit ? hit.rowIdx : fRowEnds[fRowEnds.length - 1].rowIdx;
       } else {
         const gridY = relY + container.scrollTop;
         rowIdx = binarySearchOffset(rOff, gridY);
@@ -1054,8 +1122,6 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     }
   };
 
-  const frozenRowHeight = sheet.frozenRows > 0 ? getRowHeight(0) : 0;
-
   return (
     <div
       ref={containerRef}
@@ -1072,10 +1138,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
           ))}
         </colgroup>
 
-        <thead className="sticky top-0 z-20">
+        <thead className="sticky top-0 z-[26]">
           <tr>
             <th
-              className="sticky left-0 z-30 w-12 border-b border-r border-slate-200 bg-slate-100 text-[11px] font-medium text-slate-400"
+              className="sticky left-0 z-40 w-12 border-b border-r border-slate-200 bg-slate-100 text-[11px] font-medium text-slate-400"
               style={{ height: headerH }}
               onClick={() => {
                 if (
@@ -1104,17 +1170,30 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
               const isFullColSel =
                 selectedColSet !== null ||
                 (norm.minRow === 0 && norm.maxRow === sheet.rowCount - 1);
+              const isFrozenColHdr = c < frozenCols;
+              const isLastFrozenColHdr = isFrozenColHdr && c === frozenCols - 1;
               return (
                 <th
                   key={c}
-                  className={`relative border-b border-r border-slate-200 text-center text-[11px] font-semibold cursor-pointer select-none ${
+                  className={`${
+                    isFrozenColHdr ? 'sticky z-30' : 'relative'
+                  } border-b border-r border-slate-200 text-center text-[11px] font-semibold cursor-pointer select-none ${
                     isTouchSelecting ? '' : 'transition-colors'
                   } ${
                     colSelected
                       ? 'bg-[#D1FAE5] text-[#065F46]'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
                   }`}
-                  style={{ height: headerH }}
+                  style={{
+                    height: headerH,
+                    ...(isFrozenColHdr ? { left: frozenColLefts[c] } : {}),
+                    ...(isLastFrozenColHdr
+                      ? {
+                          borderRightColor: 'var(--fs-freeze-border, #94A3B8)',
+                          boxShadow: 'inset -1px 0 0 var(--fs-freeze-border, #94A3B8)',
+                        }
+                      : {}),
+                  }}
                   onMouseDown={(e) => {
                     if (isTouch || e.button !== 0) return;
                     if (Date.now() < suppressColClickUntilRef.current) return;
@@ -1235,8 +1314,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
               selectedRowSet !== null ||
               (norm.minCol === 0 && norm.maxCol === sheet.colCount - 1);
             const rowH = getRowHeight(r);
-            const isFrozenRow = r < sheet.frozenRows;
-            const stickyTop = isFrozenRow ? headerH + (r === 0 ? 0 : frozenRowHeight) : undefined;
+            const isFrozenRow = r < frozenRows;
+            const stickyTop = isFrozenRow ? frozenRowTops[r] : undefined;
+            const isLastFrozenRowHdr = isFrozenRow && r === lastVisibleFrozenRow;
             const rowNum = r + 1;
             const rowTables =
               sheet.tables && sheet.tables.length > 0
@@ -1253,12 +1333,24 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                 <th
                   className={`sticky left-0 border-b border-r border-slate-200 text-center font-mono text-[11px] font-medium tabular-nums cursor-pointer select-none ${
                     isTouchSelecting ? '' : 'transition-colors'
-                  } ${isFrozenRow ? 'z-20' : 'z-10'} ${
+                  } ${isFrozenRow ? 'z-[24]' : 'z-[19]'} ${
                     rowSelected
                       ? 'bg-[#D1FAE5] text-[#065F46]'
                       : 'bg-slate-100 text-slate-500 hover:bg-slate-200/70'
                   }`}
-                  style={isFrozenRow ? { top: stickyTop } : undefined}
+                  style={
+                    isFrozenRow
+                      ? {
+                          top: stickyTop,
+                          ...(isLastFrozenRowHdr
+                            ? {
+                                borderBottomColor: 'var(--fs-freeze-border, #94A3B8)',
+                                boxShadow: 'inset 0 -1px 0 var(--fs-freeze-border, #94A3B8)',
+                              }
+                            : {}),
+                        }
+                      : undefined
+                  }
                   onMouseDown={(e) => {
                     if (isTouch || e.button !== 0) return;
                     if (Date.now() < suppressRowClickUntilRef.current) return;
@@ -1584,15 +1676,26 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                             : 'var(--fs-cell-sel-bg, #ECFDF5)'
                         : effectiveBg || 'var(--fs-cell-bg, #FFFFFF)';
 
+                  const isFrozenCol = c < frozenCols;
+                  const isLastFrozenRowBorder = isFrozenRow && mergeEndRow === lastVisibleFrozenRow;
+                  const isLastFrozenColBorder = isFrozenCol && mergeEndCol === frozenCols - 1;
+                  const freezeShadows: string[] = [];
+                  if (isTableCalcHeaderCell) {
+                    freezeShadows.push('inset 0 -2px 0 rgba(255,255,255,0.55)');
+                  } else if (isLastFrozenRowBorder) {
+                    freezeShadows.push('inset 0 -1px 0 var(--fs-freeze-border, #94A3B8)');
+                  }
+                  if (isLastFrozenColBorder) {
+                    freezeShadows.push('inset -1px 0 0 var(--fs-freeze-border, #94A3B8)');
+                  }
+
                   const tdStyle: React.CSSProperties = {
                     backgroundColor: resolvedBg,
                     backgroundImage:
                       isTableCalcHeaderCell && !style?.bg
                         ? 'repeating-linear-gradient(-45deg, transparent, transparent 5px, rgba(255,255,255,0.09) 5px, rgba(255,255,255,0.09) 7px)'
                         : undefined,
-                    boxShadow: isTableCalcHeaderCell
-                      ? 'inset 0 -2px 0 rgba(255,255,255,0.55)'
-                      : undefined,
+                    boxShadow: freezeShadows.length > 0 ? freezeShadows.join(', ') : undefined,
                     color: isErr
                       ? isTableHeaderCell
                         ? '#FECACA'
@@ -1626,12 +1729,15 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                           : undefined),
                     borderTopWidth:
                       style?.borders?.top || isTableTopEdge || isTableTotalsCell ? '1px' : undefined,
-                    borderRightColor:
-                      style?.borders?.right ||
-                      (isTableRightEdge && tableTheme ? tableTheme.outerBorder : undefined),
+                    borderRightColor: isLastFrozenColBorder
+                      ? 'var(--fs-freeze-border, #94A3B8)'
+                      : style?.borders?.right ||
+                        (isTableRightEdge && tableTheme ? tableTheme.outerBorder : undefined),
                     borderRightWidth:
-                      style?.borders?.right || isTableRightEdge ? '1px' : undefined,
-                    borderBottomColor: isFrozenRow
+                      style?.borders?.right || isLastFrozenColBorder || isTableRightEdge
+                        ? '1px'
+                        : undefined,
+                    borderBottomColor: isLastFrozenRowBorder
                       ? 'var(--fs-freeze-border, #94A3B8)'
                       : style?.borders?.bottom ||
                         (isTableBottomEdge && tableTheme
@@ -1645,7 +1751,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       style?.borders?.bottom === '#0F172A'
                         ? '2px'
                         : style?.borders?.bottom ||
-                            isFrozenRow ||
+                            isLastFrozenRowBorder ||
                             isTableBottomEdge ||
                             isTableHeaderCell ||
                             isFilterHeaderCell
@@ -1657,6 +1763,15 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     borderLeftWidth:
                       style?.borders?.left || isTableLeftEdge ? '1px' : undefined,
                     top: isFrozenRow ? stickyTop : undefined,
+                    left: isFrozenCol ? frozenColLefts[c] : undefined,
+                    scrollMarginTop:
+                      !isFrozenRow && totalFrozenRowHeight > 0
+                        ? headerH + totalFrozenRowHeight
+                        : headerH,
+                    scrollMarginLeft:
+                      !isFrozenCol && totalFrozenColWidth > 0
+                        ? ROW_HEADER_WIDTH + totalFrozenColWidth
+                        : ROW_HEADER_WIDTH,
                   };
 
                   // Highlight outer edges of selection range cleanly (respecting merged bounds & non-contiguous columns/rows)
@@ -1782,13 +1897,25 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       className={`relative border-b border-r border-slate-200 px-2 py-0 text-[13px] leading-tight align-middle tabular-nums ${
                         isTableHeaderCell ? 'group/tblhdr' : ''
                       } ${
-                        showTableAddColBtn
-                          ? isFrozenRow
-                            ? 'sticky z-[17]'
-                            : 'z-[17]'
-                          : isFrozenRow
-                            ? 'sticky z-[15]'
-                            : ''
+                        isEditing
+                          ? isFrozenRow || isFrozenCol
+                            ? 'sticky z-[25]'
+                            : 'z-[25]'
+                          : isFrozenRow && isFrozenCol
+                            ? showTableAddColBtn
+                              ? 'sticky z-[19]'
+                              : 'sticky z-[18]'
+                            : isFrozenRow
+                              ? showTableAddColBtn
+                                ? 'sticky z-[16]'
+                                : 'sticky z-[15]'
+                              : isFrozenCol
+                                ? showTableAddColBtn
+                                  ? 'sticky z-[14]'
+                                  : 'sticky z-[12]'
+                                : showTableAddColBtn
+                                  ? 'z-[11]'
+                                  : ''
                       } ${style?.wrap ? 'whitespace-normal break-words py-1' : 'whitespace-nowrap'} ${
                         isErr ? 'font-medium' : ''
                       } ${inFill ? 'bg-emerald-50/70' : ''} ${

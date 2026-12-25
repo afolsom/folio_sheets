@@ -58,6 +58,7 @@ export interface SendToSqliteModalProps {
   initialSourceKind?: 'table' | 'range';
   initialTableId?: string | null;
   initialRange?: NormalizedRange | null;
+  initialTableSelectionOnly?: boolean;
   activeSqliteSession: SqliteSession | null;
   workspaceDbFiles: WorkspaceEntry[];
   backend: StorageBackend;
@@ -129,6 +130,7 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
   initialSourceKind,
   initialTableId = null,
   initialRange = null,
+  initialTableSelectionOnly = false,
   activeSqliteSession,
   workspaceDbFiles,
   backend,
@@ -150,6 +152,7 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
   const [mode, setMode] = useState<SendToSqliteMode>(initialMode);
   const [sourceKind, setSourceKind] = useState<'table' | 'range'>('range');
   const [selectedTableId, setSelectedTableId] = useState<string>('');
+  const [tableScope, setTableScope] = useState<'all' | 'selected'>('all');
   const [rangeSheetId, setRangeSheetId] = useState<string>(activeSheet.id);
   const [rangeInput, setRangeInput] = useState<string>('');
   const [rangeHasHeaders, setRangeHasHeaders] = useState(true);
@@ -220,6 +223,9 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
     setSelectedTableId(
       matchedInitialTable?.table.id ?? allTables[0]?.table.id ?? '',
     );
+    setTableScope(
+      resolvedSourceKind === 'table' && initialTableSelectionOnly ? 'selected' : 'all',
+    );
     setRangeSheetId(activeSheet.id);
     setRangeInput(formatRangeA1(initialRange ?? selection));
     setRangeHasHeaders(true);
@@ -243,7 +249,7 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
     }
     setNewDbName(`${sanitizeSqlIdentifier(activeSheet.name, 'workbook_data')}.db`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialMode, initialSourceKind, initialTableId]);
+  }, [open, initialMode, initialSourceKind, initialTableId, initialTableSelectionOnly]);
 
   useEffect(() => {
     if (!open) return;
@@ -339,6 +345,52 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
     return evaluateSheetWithSpills(sourceSheet, workbook).values;
   }, [open, sourceSheet, workbook]);
 
+  const selectedTableEntry = useMemo(
+    () => (sourceKind === 'table' ? allTables.find((e) => e.table.id === selectedTableId) ?? null : null),
+    [sourceKind, allTables, selectedTableId],
+  );
+
+  // Intersection of the active sheet's selection with the selected structured table's data bounds
+  const selectedTableMeta = useMemo(() => {
+    if (!selectedTableEntry) return null;
+    const { table, sheet } = selectedTableEntry;
+    const bounds = getTableDataBounds(table);
+    const totalRows = bounds.hasDataRows ? bounds.maxRow - bounds.minRow + 1 : 0;
+    const totalCols = bounds.maxCol - bounds.minCol + 1;
+    if (sheet.id !== activeSheet.id || !bounds.hasDataRows) {
+      return {
+        bounds,
+        totalRows,
+        totalCols,
+        intersection: null as NormalizedRange | null,
+        isStrictSubset: false,
+      };
+    }
+    const minRow = Math.max(selection.minRow, bounds.minRow);
+    const maxRow = Math.min(selection.maxRow, bounds.maxRow);
+    const minCol = Math.max(selection.minCol, bounds.minCol);
+    const maxCol = Math.min(selection.maxCol, bounds.maxCol);
+    if (minRow > maxRow || minCol > maxCol) {
+      return {
+        bounds,
+        totalRows,
+        totalCols,
+        intersection: null as NormalizedRange | null,
+        isStrictSubset: false,
+      };
+    }
+    const intersection: NormalizedRange = { minRow, maxRow, minCol, maxCol };
+    const isStrictSubset =
+      minRow > bounds.minRow ||
+      maxRow < bounds.maxRow ||
+      minCol > bounds.minCol ||
+      maxCol < bounds.maxCol;
+    return { bounds, totalRows, totalCols, intersection, isStrictSubset };
+  }, [selectedTableEntry, activeSheet.id, selection]);
+
+  const effectiveTableScope: 'all' | 'selected' =
+    tableScope === 'selected' && selectedTableMeta?.intersection ? 'selected' : 'all';
+
   const extracted = useMemo(() => {
     if (!sourceSheet) {
       return {
@@ -354,21 +406,36 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
     let colIndices: number[] = [];
 
     if (sourceKind === 'table') {
-      const entry = allTables.find((e) => e.table.id === selectedTableId);
-      if (!entry) {
+      const entry = selectedTableEntry;
+      if (!entry || !selectedTableMeta) {
         return {
           ok: false as const,
           error: 'Select a workbook table first, or switch to Cell Range.',
         };
       }
       const { table, sheet } = entry;
-      const fields = getTableColumnFields(table, sheet, sourceEvaluated);
-      const bounds = getTableDataBounds(table);
+      const allFields = getTableColumnFields(table, sheet, sourceEvaluated);
+      const activeBounds =
+        effectiveTableScope === 'selected' && selectedTableMeta.intersection
+          ? selectedTableMeta.intersection
+          : selectedTableMeta.bounds;
+      const hasRows =
+        effectiveTableScope === 'selected' && selectedTableMeta.intersection
+          ? true
+          : selectedTableMeta.bounds.hasDataRows;
+      const fields = allFields.filter(
+        (f) => f.col >= activeBounds.minCol && f.col <= activeBounds.maxCol,
+      );
       colIndices = fields.map((f) => f.col);
-      for (let r = bounds.minRow; r <= bounds.maxRow; r++) {
-        dataRowIndices.push(r);
+      if (hasRows) {
+        for (let r = activeBounds.minRow; r <= activeBounds.maxRow; r++) {
+          dataRowIndices.push(r);
+        }
       }
-      label = `${sheet.name} · ${table.name}`;
+      label =
+        effectiveTableScope === 'selected' && selectedTableMeta.intersection
+          ? `${sheet.name} · ${table.name} (${formatRangeA1(selectedTableMeta.intersection)})`
+          : `${sheet.name} · ${table.name}`;
       suggestedTableName = sanitizeSqlIdentifier(table.name, 'table_data');
 
       const rawValuesByCol = colIndices.map((col) =>
@@ -489,8 +556,9 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
   }, [
     sourceSheet,
     sourceKind,
-    allTables,
-    selectedTableId,
+    selectedTableEntry,
+    selectedTableMeta,
+    effectiveTableScope,
     sourceEvaluated,
     rangeInput,
     rangeHasHeaders,
@@ -897,23 +965,63 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
                 </div>
 
                 {sourceKind === 'table' ? (
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                    <select
-                      value={selectedTableId}
-                      onChange={(e) => setSelectedTableId(e.target.value)}
-                      className="h-8 flex-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800 focus:border-[#0D6E52] focus:outline-none"
-                    >
-                      {allTables.map(({ sheet, table }) => (
-                        <option key={table.id} value={table.id}>
-                          {sheet.name} — {table.name} ({formatRangeA1(table.range)})
-                        </option>
-                      ))}
-                    </select>
-                    {extracted.ok && (
-                      <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
-                        {extracted.columns.length} cols · {extracted.rows.length.toLocaleString()}{' '}
-                        {extracted.rows.length === 1 ? 'row' : 'rows'}
-                      </span>
+                  <div className="space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <select
+                        value={selectedTableId}
+                        onChange={(e) => setSelectedTableId(e.target.value)}
+                        className="h-8 flex-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800 focus:border-[#0D6E52] focus:outline-none"
+                      >
+                        {allTables.map(({ sheet, table }) => (
+                          <option key={table.id} value={table.id}>
+                            {sheet.name} — {table.name} ({formatRangeA1(table.range)})
+                          </option>
+                        ))}
+                      </select>
+                      {extracted.ok && (
+                        <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
+                          {extracted.columns.length} {extracted.columns.length === 1 ? 'col' : 'cols'} ·{' '}
+                          {extracted.rows.length.toLocaleString()}{' '}
+                          {extracted.rows.length === 1 ? 'row' : 'rows'}
+                        </span>
+                      )}
+                    </div>
+                    {selectedTableMeta?.intersection && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="text-slate-500 font-medium">Include:</span>
+                        <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setTableScope('all')}
+                            className={`rounded px-2 py-0.5 font-medium cursor-pointer ${
+                              effectiveTableScope === 'all'
+                                ? 'bg-[#ECFDF5] text-[#065F46]'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            All table data ({selectedTableMeta.totalRows}{' '}
+                            {selectedTableMeta.totalRows === 1 ? 'row' : 'rows'} ·{' '}
+                            {selectedTableMeta.totalCols}{' '}
+                            {selectedTableMeta.totalCols === 1 ? 'col' : 'cols'})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTableScope('selected')}
+                            className={`rounded px-2 py-0.5 font-medium cursor-pointer ${
+                              effectiveTableScope === 'selected'
+                                ? 'bg-[#ECFDF5] text-[#065F46]'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Selected cells ({formatRangeA1(selectedTableMeta.intersection)})
+                          </button>
+                        </div>
+                        {effectiveTableScope === 'selected' && (
+                          <span className="text-[10.5px] text-[#065F46]">
+                            Uses table headers
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
                 ) : (

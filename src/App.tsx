@@ -432,7 +432,8 @@ export default function App() {
     sourceKind: 'table' | 'range';
     tableId?: string | null;
     range?: NormalizedRange | null;
-  }>({ open: false, sourceKind: 'range', tableId: null, range: null });
+    tableSelectionOnly?: boolean;
+  }>({ open: false, sourceKind: 'range', tableId: null, range: null, tableSelectionOnly: false });
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -4950,9 +4951,26 @@ export default function App() {
     applyStyleToSelection(() => undefined);
   }, [applyStyleToSelection]);
 
-  const handleToggleFreeze = useCallback(
-    () => updateActiveSheet((s) => ({ ...s, frozenRows: s.frozenRows > 0 ? 0 : 1 })),
-    [updateActiveSheet],
+  const handleSetFreeze = useCallback(
+    (nextRows: number, nextCols: number) => {
+      if (!activeSheet) return;
+      const rows = Math.max(0, Math.min(Math.floor(nextRows), Math.max(0, activeSheet.rowCount - 1)));
+      const cols = Math.max(0, Math.min(Math.floor(nextCols), Math.max(0, activeSheet.colCount - 1)));
+      updateActiveSheet((s) => {
+        const next: SheetData = { ...s, frozenRows: rows };
+        if (cols > 0) {
+          next.frozenCols = cols;
+        } else {
+          delete next.frozenCols;
+        }
+        return next;
+      });
+      const parts: string[] = [];
+      if (rows > 0) parts.push(rows === 1 ? 'row 1' : `rows 1–${rows}`);
+      if (cols > 0) parts.push(cols === 1 ? 'column A' : `columns A–${colIndexToLetter(cols - 1)}`);
+      showToast(parts.length > 0 ? `Froze ${parts.join(' and ')}` : 'Unfroze rows and columns');
+    },
+    [activeSheet, showToast, updateActiveSheet],
   );
   const handleOpenTables = useCallback(
     () =>
@@ -5256,7 +5274,6 @@ export default function App() {
   );
   const handleOpenSqliteToolbar = useCallback(() => setSqliteOpen(true), []);
   const handleImportCsvToolbar = useCallback(() => csvInputRef.current?.click(), []);
-  const handleExportCsvToolbar = useCallback(() => setModal({ type: 'export-csv' }), []);
   const handleCloseMobileSidebar = useCallback(() => setSidebarOpen(false), []);
   const handleOpenDataEntry = useCallback(() => setDataEntryOpen(true), []);
   const handleSidebarReconnect = useCallback(() => void handleReconnectFolder(), [handleReconnectFolder]);
@@ -6123,9 +6140,16 @@ export default function App() {
           merges = shiftMergesOnDeleteRow(merges, delAt);
           tables = shiftTablesOnDeleteRow(tables, delAt, shiftFormula);
         }
+        const nextSheetRowCount = Math.max(10, sheet.rowCount - validAsc.length);
+        const deletedFrozenRows = validAsc.filter((idx) => idx < sheet.frozenRows).length;
+        const nextFrozenRows = Math.max(
+          0,
+          Math.min(sheet.frozenRows - deletedFrozenRows, nextSheetRowCount - 1),
+        );
         return {
           ...sheet,
-          rowCount: Math.max(10, sheet.rowCount - validAsc.length),
+          rowCount: nextSheetRowCount,
+          frozenRows: nextFrozenRows,
           cells,
           rowHeights,
           autoFilter,
@@ -6282,9 +6306,17 @@ export default function App() {
           merges = shiftMergesOnDeleteCol(merges, delAt);
           tables = shiftTablesOnDeleteCol(tables, delAt);
         }
+        const nextSheetColCount = Math.max(5, sheet.colCount - validAsc.length);
+        const prevFrozenCols = sheet.frozenCols ?? 0;
+        const deletedFrozenCols = validAsc.filter((idx) => idx < prevFrozenCols).length;
+        const nextFrozenCols = Math.max(
+          0,
+          Math.min(prevFrozenCols - deletedFrozenCols, nextSheetColCount - 1),
+        );
         return {
           ...sheet,
-          colCount: Math.max(5, sheet.colCount - validAsc.length),
+          colCount: nextSheetColCount,
+          ...(nextFrozenCols > 0 ? { frozenCols: nextFrozenCols } : { frozenCols: undefined }),
           cells,
           colWidths,
           autoFilter,
@@ -7839,6 +7871,8 @@ export default function App() {
           onCopyLink={handleSidebarCopyLink}
           onDragMove={handleSidebarDragMove}
           onOpenDataEntry={handleOpenDataEntry}
+          onOpenSqlite={handleOpenSqliteToolbar}
+          onImportCsv={handleImportCsvToolbar}
         />
 
         {/* Spreadsheet Viewport (with optional side-by-side Split Screen & drag drop zones) */}
@@ -8032,6 +8066,11 @@ export default function App() {
                 canUndo={history.length > 0}
                 canRedo={future.length > 0}
                 frozenRows={activeSheet.frozenRows}
+                frozenCols={activeSheet.frozenCols ?? 0}
+                activeRow={selection.start.row}
+                activeCol={selection.start.col}
+                maxRows={activeSheet.rowCount}
+                maxCols={activeSheet.colCount}
                 onUndo={handleUndo}
                 onRedo={handleRedo}
                 onToggleStyle={handleToggleStyle}
@@ -8050,7 +8089,7 @@ export default function App() {
                 onDeleteRow={handleDeleteRow}
                 onInsertCol={handleInsertCol}
                 onDeleteCol={handleDeleteCol}
-                onToggleFreeze={handleToggleFreeze}
+                onSetFreeze={handleSetFreeze}
                 filterActive={Boolean(activeAutoFilter)}
                 filterCount={filterColCount}
                 filterRangeLabel={activeFilterRangeLabel}
@@ -8068,9 +8107,6 @@ export default function App() {
                 dropdownManagerOpen={dropdownManagerOpen}
                 onToggleDropdownManager={handleToggleDropdownManager}
                 onOpenFunctionDocs={handleOpenDocsToolbar}
-                onOpenSqlite={handleOpenSqliteToolbar}
-                onImportCsv={handleImportCsvToolbar}
-                onExportCsv={handleExportCsvToolbar}
               />
 
               {dropdownManagerOpen && (
@@ -9362,6 +9398,7 @@ export default function App() {
             initialSourceKind={sendToSqliteState.sourceKind}
             initialTableId={sendToSqliteState.tableId ?? null}
             initialRange={sendToSqliteState.range ?? null}
+            initialTableSelectionOnly={sendToSqliteState.tableSelectionOnly ?? false}
             activeSqliteSession={sqliteSession}
             workspaceDbFiles={workspaceDbFiles}
             backend={backend}
@@ -9803,8 +9840,39 @@ export default function App() {
                     sourceKind: 'table',
                     tableId: clickedTable.id,
                     range: null,
+                    tableSelectionOnly: false,
                   }),
               },
+              ...(() => {
+                const bounds = getTableDataBounds(clickedTable);
+                if (!bounds.hasDataRows) return [];
+                const minRow = Math.max(normSel.minRow, bounds.minRow);
+                const maxRow = Math.min(normSel.maxRow, bounds.maxRow);
+                const minCol = Math.max(normSel.minCol, bounds.minCol);
+                const maxCol = Math.min(normSel.maxCol, bounds.maxCol);
+                if (minRow > maxRow || minCol > maxCol) return [];
+                const isSubset =
+                  minRow > bounds.minRow ||
+                  maxRow < bounds.maxRow ||
+                  minCol > bounds.minCol ||
+                  maxCol < bounds.maxCol;
+                if (!isSubset) return [];
+                return [
+                  {
+                    id: 'tbl-send-selected-sqlite',
+                    label: 'Send selected cells to SQLite…',
+                    icon: <Database className="h-3.5 w-3.5" />,
+                    onSelect: () =>
+                      setSendToSqliteState({
+                        open: true,
+                        sourceKind: 'table',
+                        tableId: clickedTable.id,
+                        range: null,
+                        tableSelectionOnly: true,
+                      }),
+                  } as ContextMenuItem,
+                ];
+              })(),
             );
           } else if (!isSingle) {
             items.push(
@@ -9956,6 +10024,26 @@ export default function App() {
               icon: <ArrowUpZA className="h-3.5 w-3.5" />,
               onSelect: () => sortColAt(t.col, false),
             },
+            { type: 'separator', id: 'sep-col-freeze' },
+            {
+              id: 'freeze-up-to-col',
+              label:
+                t.col === 0
+                  ? 'Freeze column A'
+                  : `Freeze up to column ${colIndexToLetter(t.col)}`,
+              icon: <Pin className="h-3.5 w-3.5" />,
+              onSelect: () => handleSetFreeze(activeSheet.frozenRows, t.col + 1),
+            },
+            ...((activeSheet.frozenCols ?? 0) > 0
+              ? [
+                  {
+                    id: 'unfreeze-cols',
+                    label: 'Unfreeze columns',
+                    icon: <Pin className="h-3.5 w-3.5 opacity-60" />,
+                    onSelect: () => handleSetFreeze(activeSheet.frozenRows, 0),
+                  },
+                ]
+              : []),
             {
               id: 'reset-w',
               label: targetCols.length === 1 ? 'Reset column width' : 'Reset column widths',
@@ -10042,13 +10130,18 @@ export default function App() {
             },
             { type: 'separator', id: 'sep-row-opt' },
           );
-          if (t.row === 0) {
+          items.push({
+            id: 'freeze-up-to-row',
+            label: t.row === 0 ? 'Freeze row 1' : `Freeze up to row ${t.row + 1}`,
+            icon: <Pin className="h-3.5 w-3.5" />,
+            onSelect: () => handleSetFreeze(t.row + 1, activeSheet.frozenCols ?? 0),
+          });
+          if (activeSheet.frozenRows > 0) {
             items.push({
-              id: 'toggle-freeze',
-              label: activeSheet.frozenRows > 0 ? 'Unfreeze top row' : 'Freeze top row',
-              icon: <Pin className="h-3.5 w-3.5" />,
-              onSelect: () =>
-                updateActiveSheet((s) => ({ ...s, frozenRows: s.frozenRows > 0 ? 0 : 1 })),
+              id: 'unfreeze-rows',
+              label: 'Unfreeze rows',
+              icon: <Pin className="h-3.5 w-3.5 opacity-60" />,
+              onSelect: () => handleSetFreeze(0, activeSheet.frozenCols ?? 0),
             });
           }
           items.push(

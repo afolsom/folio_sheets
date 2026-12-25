@@ -3085,7 +3085,13 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           cells: s.cells || {},
           colWidths: s.colWidths || {},
           rowHeights: s.rowHeights || {},
-          frozenRows: s.frozenRows || 0,
+          frozenRows:
+            typeof s.frozenRows === 'number' && Number.isFinite(s.frozenRows)
+              ? Math.max(0, Math.floor(s.frozenRows))
+              : 0,
+          ...(typeof s.frozenCols === 'number' && Number.isFinite(s.frozenCols) && s.frozenCols > 0
+            ? { frozenCols: Math.max(0, Math.floor(s.frozenCols)) }
+            : {}),
           ...(s.sqlSource && typeof s.sqlSource.query === 'string' && typeof s.sqlSource.fileName === 'string'
             ? { sqlSource: s.sqlSource }
             : {}),

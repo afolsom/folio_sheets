@@ -312,6 +312,7 @@ export interface SheetData {
   colWidths: Record<number, number>;
   rowHeights: Record<number, number>;
   frozenRows: number;
+  frozenCols?: number;
   sqlSource?: SheetSqlSource;
   autoFilter?: SheetAutoFilter;
   charts?: SheetChart[];

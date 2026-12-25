@@ -173,7 +173,13 @@ export async function decodeSnapshotPayload(encoded: string): Promise<ShareSnaps
     colCount: Math.max(1, Math.min(200, Math.round(s.colCount))),
     colWidths: s.colWidths && typeof s.colWidths === 'object' ? s.colWidths : {},
     rowHeights: s.rowHeights && typeof s.rowHeights === 'object' ? s.rowHeights : {},
-    frozenRows: typeof s.frozenRows === 'number' ? s.frozenRows : 0,
+    frozenRows:
+      typeof s.frozenRows === 'number' && Number.isFinite(s.frozenRows)
+        ? Math.max(0, Math.floor(s.frozenRows))
+        : 0,
+    ...(typeof s.frozenCols === 'number' && Number.isFinite(s.frozenCols) && s.frozenCols > 0
+      ? { frozenCols: Math.max(0, Math.floor(s.frozenCols)) }
+      : {}),
   }));
 
   const activeSheetId = sheets.some((s) => s.id === parsed.workbook?.activeSheetId)

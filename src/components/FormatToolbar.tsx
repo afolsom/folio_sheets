@@ -8,9 +8,8 @@ import {
   Bold,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronDownSquare,
-  Database,
-  Download,
   Eraser,
   Filter,
   Grid,
@@ -30,10 +29,10 @@ import {
   Type,
   Underline,
   Undo2,
-  Upload,
   WrapText,
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
+import { colIndexToLetter } from '../spreadsheet/formulaEngine';
 import type { BorderPreset, CellStyle, HorizontalAlign, NumberFormatType } from '../spreadsheet/types';
 
 interface FormatToolbarProps {
@@ -41,6 +40,11 @@ interface FormatToolbarProps {
   canUndo: boolean;
   canRedo: boolean;
   frozenRows: number;
+  frozenCols: number;
+  activeRow: number;
+  activeCol: number;
+  maxRows: number;
+  maxCols: number;
   onUndo: () => void;
   onRedo: () => void;
   onToggleStyle: (key: 'bold' | 'italic' | 'underline' | 'strikethrough' | 'wrap') => void;
@@ -59,7 +63,7 @@ interface FormatToolbarProps {
   onDeleteRow: () => void;
   onInsertCol: () => void;
   onDeleteCol: () => void;
-  onToggleFreeze: () => void;
+  onSetFreeze: (rows: number, cols: number) => void;
   filterActive: boolean;
   filterCount: number;
   filterRangeLabel?: string | null;
@@ -77,9 +81,6 @@ interface FormatToolbarProps {
   dropdownManagerOpen?: boolean;
   onToggleDropdownManager?: (anchorRect?: DOMRect) => void;
   onOpenFunctionDocs: () => void;
-  onOpenSqlite: () => void;
-  onImportCsv: () => void;
-  onExportCsv: () => void;
 }
 
 // Shared 10-column × 7-row palette used identically for both Cell Fill and Text Color
@@ -395,6 +396,11 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   canUndo,
   canRedo,
   frozenRows,
+  frozenCols,
+  activeRow,
+  activeCol,
+  maxRows,
+  maxCols,
   onUndo,
   onRedo,
   onToggleStyle,
@@ -413,7 +419,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   onDeleteRow,
   onInsertCol,
   onDeleteCol,
-  onToggleFreeze,
+  onSetFreeze,
   filterActive,
   filterCount,
   filterRangeLabel = null,
@@ -431,17 +437,51 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   dropdownManagerOpen = false,
   onToggleDropdownManager,
   onOpenFunctionDocs,
-  onOpenSqlite,
-  onImportCsv,
-  onExportCsv,
 }) => {
-  const [openMenu, setOpenMenu] = useState<'text' | 'fill' | 'border' | 'rows' | null>(null);
+  const [openMenu, setOpenMenu] = useState<
+    'text' | 'fill' | 'border' | 'align' | 'freeze' | 'filter-sort' | 'rows' | null
+  >(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 96, left: 16 });
   const [recentColors, setRecentColors] = useState<string[]>(() => loadRecentCustomColors());
   const barRef = useRef<HTMLDivElement>(null);
 
+  const maxFreezeRows = Math.max(0, maxRows - 1);
+  const maxFreezeCols = Math.max(0, maxCols - 1);
+  const clampedFrozenRows = Math.max(0, Math.min(frozenRows, maxFreezeRows));
+  const clampedFrozenCols = Math.max(0, Math.min(frozenCols, maxFreezeCols));
+  const hasFreeze = clampedFrozenRows > 0 || clampedFrozenCols > 0;
+  const targetRowFreeze = Math.max(0, Math.min(activeRow + 1, maxFreezeRows));
+  const targetColFreeze = Math.max(0, Math.min(activeCol + 1, maxFreezeCols));
+  const activeColLetter = colIndexToLetter(activeCol);
+  const freezeSummaryShort = (() => {
+    const parts: string[] = [];
+    if (clampedFrozenRows > 0) {
+      parts.push(clampedFrozenRows === 1 ? 'R1' : `R1–${clampedFrozenRows}`);
+    }
+    if (clampedFrozenCols > 0) {
+      parts.push(
+        clampedFrozenCols === 1 ? 'A' : `A–${colIndexToLetter(clampedFrozenCols - 1)}`,
+      );
+    }
+    return parts.length > 0 ? parts.join(' · ') : 'None';
+  })();
+  const freezeTitle = (() => {
+    const parts: string[] = [];
+    if (clampedFrozenRows > 0) {
+      parts.push(clampedFrozenRows === 1 ? 'Row 1' : `Rows 1–${clampedFrozenRows}`);
+    }
+    if (clampedFrozenCols > 0) {
+      parts.push(
+        clampedFrozenCols === 1
+          ? 'Col A'
+          : `Cols A–${colIndexToLetter(clampedFrozenCols - 1)}`,
+      );
+    }
+    return parts.length > 0 ? `Frozen: ${parts.join(', ')}` : 'Freeze rows and columns';
+  })();
+
   const toggleAnchoredMenu = (
-    name: 'text' | 'fill' | 'border' | 'rows',
+    name: 'text' | 'fill' | 'border' | 'align' | 'freeze' | 'filter-sort' | 'rows',
     e: React.MouseEvent<HTMLButtonElement>,
     estWidth = 264,
   ) => {
@@ -621,30 +661,31 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
       {/* Alignment */}
       <button
         type="button"
-        onClick={() => onSetAlign('left')}
-        className={`${btnBase} ${activeStyle.align === 'left' ? btnActive : ''}`}
-        title="Align left"
-        aria-label="Align left"
+        onClick={(e) => toggleAnchoredMenu('align', e, 160)}
+        className={`inline-flex h-9 sm:h-7 min-w-[40px] sm:min-w-[34px] shrink-0 items-center justify-center gap-0.5 rounded-md px-1 text-slate-700 hover:bg-slate-100 active:bg-slate-200 transition-colors cursor-pointer ${
+          openMenu === 'align' ? 'bg-slate-200' : activeStyle.align ? btnActive : ''
+        }`}
+        title={
+          activeStyle.align === 'center'
+            ? 'Alignment: Center'
+            : activeStyle.align === 'right'
+              ? 'Alignment: Right'
+              : activeStyle.align === 'left'
+                ? 'Alignment: Left'
+                : 'Alignment'
+        }
+        aria-label="Alignment"
+        aria-haspopup="menu"
+        aria-expanded={openMenu === 'align'}
       >
-        <AlignLeft className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => onSetAlign('center')}
-        className={`${btnBase} ${activeStyle.align === 'center' ? btnActive : ''}`}
-        title="Align center"
-        aria-label="Align center"
-      >
-        <AlignCenter className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => onSetAlign('right')}
-        className={`${btnBase} ${activeStyle.align === 'right' ? btnActive : ''}`}
-        title="Align right"
-        aria-label="Align right"
-      >
-        <AlignRight className="h-3.5 w-3.5" />
+        {activeStyle.align === 'center' ? (
+          <AlignCenter className="h-3.5 w-3.5" />
+        ) : activeStyle.align === 'right' ? (
+          <AlignRight className="h-3.5 w-3.5" />
+        ) : (
+          <AlignLeft className="h-3.5 w-3.5" />
+        )}
+        <ChevronDown className="h-2.5 w-2.5 opacity-60" />
       </button>
       <button
         type="button"
@@ -702,48 +743,42 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
       </button>
       <button
         type="button"
-        onClick={() => onSortCol(true)}
-        className={btnBase}
-        title="Sort column A to Z"
-        aria-label="Sort ascending"
-      >
-        <ArrowUpAZ className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => onSortCol(false)}
-        className={btnBase}
-        title="Sort column Z to A"
-        aria-label="Sort descending"
-      >
-        <ArrowDownZA className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={onToggleFreeze}
-        className={`${btnBase} ${frozenRows > 0 ? btnActive : ''}`}
-        title={frozenRows > 0 ? 'Unfreeze top row' : 'Freeze top row'}
-        aria-label="Freeze top row"
+        onClick={(e) => toggleAnchoredMenu('freeze', e, 272)}
+        className={`inline-flex h-9 sm:h-7 min-w-[40px] sm:min-w-[34px] shrink-0 items-center justify-center gap-0.5 rounded-md px-1 text-slate-700 transition-colors cursor-pointer ${
+          openMenu === 'freeze'
+            ? 'bg-slate-200'
+            : hasFreeze
+              ? btnActive
+              : 'hover:bg-slate-200/80 active:bg-slate-200'
+        }`}
+        title={freezeTitle}
+        aria-label="Freeze rows and columns"
+        aria-haspopup="menu"
+        aria-expanded={openMenu === 'freeze'}
       >
         <Pin className="h-3.5 w-3.5" />
+        <ChevronDown className="h-2.5 w-2.5 opacity-60" />
       </button>
       <button
         type="button"
-        onClick={onToggleFilter}
+        onClick={(e) => toggleAnchoredMenu('filter-sort', e, 224)}
         className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1 rounded-md px-2.5 sm:px-2 text-xs font-medium transition-colors cursor-pointer ${
-          filterActive
-            ? 'bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
-            : 'text-slate-700 hover:bg-slate-200/80 active:bg-slate-200'
+          openMenu === 'filter-sort'
+            ? 'bg-slate-200 text-slate-800'
+            : filterActive
+              ? 'bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
+              : 'text-slate-700 hover:bg-slate-200/80 active:bg-slate-200'
         }`}
         title={
           filterActive && filterRangeLabel
-            ? `Filtering ${filterRangeLabel}${filterCount > 0 ? ` (${filterCount} active)` : ''} — click to turn off`
+            ? `Filter & Sort — Filtering ${filterRangeLabel}${filterCount > 0 ? ` (${filterCount} active)` : ''}`
             : filterActive
-              ? 'Turn off range filter'
-              : 'Filter selected range'
+              ? 'Filter & Sort — Filter active'
+              : 'Filter and sort data'
         }
-        aria-label="Filter range"
-        aria-pressed={filterActive}
+        aria-label="Filter and sort"
+        aria-haspopup="menu"
+        aria-expanded={openMenu === 'filter-sort'}
       >
         <Filter className="h-3.5 w-3.5" />
         <span className={`hidden sm:inline ${filterActive && filterRangeLabel ? 'font-mono tabular-nums' : ''}`}>
@@ -752,9 +787,10 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
               ? `${filterRangeLabel} (${filterCount})`
               : filterRangeLabel
             : filterCount > 0
-              ? `Filter (${filterCount})`
-              : 'Filter'}
+              ? `Filter & Sort (${filterCount})`
+              : 'Filter & Sort'}
         </span>
+        <ChevronDown className="h-2.5 w-2.5 opacity-60" />
       </button>
       <button
         type="button"
@@ -865,39 +901,12 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
       <button
         type="button"
         onClick={onOpenFunctionDocs}
-        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer mr-1"
+        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer"
         title="Documentation: features, functions & shortcuts"
         aria-label="Documentation"
       >
         <BookOpen className="h-3.5 w-3.5" />
         <span className="hidden sm:inline">Docs</span>
-      </button>
-      <button
-        type="button"
-        onClick={onOpenSqlite}
-        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer"
-        title="Connect SQLite database and run SQL queries"
-      >
-        <Database className="h-3.5 w-3.5" />
-        <span>SQLite</span>
-      </button>
-      <button
-        type="button"
-        onClick={onImportCsv}
-        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer ml-1"
-        title="Import CSV file"
-      >
-        <Upload className="h-3.5 w-3.5" />
-        <span>Import</span>
-      </button>
-      <button
-        type="button"
-        onClick={onExportCsv}
-        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer ml-1"
-        title="Export active sheet as CSV"
-      >
-        <Download className="h-3.5 w-3.5" />
-        <span>CSV</span>
       </button>
 
       {/* Popover Menus anchored dynamically under their toolbar buttons */}
@@ -960,6 +969,311 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
               {label}
             </button>
           ))}
+        </div>
+      )}
+
+      {openMenu === 'align' && (
+        <div
+          role="menu"
+          aria-label="Horizontal alignment"
+          className="fixed z-40 w-40 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-sm sm:text-xs text-slate-700"
+          style={{ top: menuPos.top, left: menuPos.left }}
+        >
+          {(
+            [
+              { value: 'left', label: 'Align left', icon: AlignLeft },
+              { value: 'center', label: 'Align center', icon: AlignCenter },
+              { value: 'right', label: 'Align right', icon: AlignRight },
+            ] as const
+          ).map(({ value, label, icon: Icon }) => {
+            const active = activeStyle.align === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onSetAlign(value);
+                  setOpenMenu(null);
+                }}
+                className={`flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 cursor-pointer ${
+                  active
+                    ? 'bg-[#ECFDF5] font-medium text-[#065F46]'
+                    : 'hover:bg-slate-100 active:bg-slate-100'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span className="flex-1 text-left">{label}</span>
+                {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {openMenu === 'freeze' && (
+        <div
+          role="menu"
+          aria-label="Freeze rows and columns"
+          className="fixed z-40 w-[272px] max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl text-sm sm:text-xs text-slate-700"
+          style={{ top: menuPos.top, left: menuPos.left }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+        >
+          {/* Header */}
+          <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+            <span className="text-[11px] font-semibold text-slate-600">Freeze panes</span>
+            <span className="font-mono text-[11px] tabular-nums text-slate-500">
+              {freezeSummaryShort}
+            </span>
+          </div>
+
+          {/* Freeze up to active cell (both rows and columns) */}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onSetFreeze(targetRowFreeze, targetColFreeze);
+              setOpenMenu(null);
+            }}
+            className={`mb-2.5 flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 sm:py-1.5 text-left transition-colors cursor-pointer ${
+              clampedFrozenRows === targetRowFreeze && clampedFrozenCols === targetColFreeze
+                ? 'border-[#0D6E52]/40 bg-[#ECFDF5] font-medium text-[#065F46]'
+                : 'border-slate-200 bg-slate-50/70 hover:border-[#0D6E52]/40 hover:bg-[#ECFDF5]/60'
+            }`}
+          >
+            <Pin className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+            <span className="min-w-0 flex-1 truncate">
+              Up to Row {targetRowFreeze} &amp; Col {colIndexToLetter(Math.max(0, targetColFreeze - 1))}
+            </span>
+            {clampedFrozenRows === targetRowFreeze && clampedFrozenCols === targetColFreeze && (
+              <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+            )}
+          </button>
+
+          {/* Rows section */}
+          <div className="border-t border-slate-100 pt-2">
+            <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                <Rows3 className="h-3.5 w-3.5 text-slate-400" />
+                Freeze rows
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={clampedFrozenRows <= 0}
+                  onClick={() => onSetFreeze(Math.max(0, clampedFrozenRows - 1), clampedFrozenCols)}
+                  aria-label="Freeze one fewer row"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                >
+                  −
+                </button>
+                <input
+                  type="number"
+                  min={0}
+                  max={maxFreezeRows}
+                  value={clampedFrozenRows}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    const next = Number.isFinite(parsed)
+                      ? Math.max(0, Math.min(parsed, maxFreezeRows))
+                      : 0;
+                    onSetFreeze(next, clampedFrozenCols);
+                  }}
+                  aria-label="Freeze up to row number"
+                  className="h-6 w-12 rounded border border-slate-200 bg-slate-50 px-1 text-center font-mono text-xs tabular-nums text-slate-800 focus:border-[#0D6E52] focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={clampedFrozenRows >= maxFreezeRows}
+                  onClick={() =>
+                    onSetFreeze(Math.min(maxFreezeRows, clampedFrozenRows + 1), clampedFrozenCols)
+                  }
+                  aria-label="Freeze one more row"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {[
+                { label: 'None', value: 0 },
+                { label: 'Row 1', value: Math.min(1, maxFreezeRows) },
+                { label: 'Rows 1–2', value: Math.min(2, maxFreezeRows) },
+                { label: `Row ${targetRowFreeze}`, value: targetRowFreeze },
+              ].map((opt, idx) => {
+                const isActive = clampedFrozenRows === opt.value;
+                const isDup =
+                  idx === 3 && (targetRowFreeze === 0 || targetRowFreeze === 1 || targetRowFreeze === 2);
+                return (
+                  <button
+                    key={`${idx}-${opt.value}`}
+                    type="button"
+                    disabled={isDup}
+                    onClick={() => onSetFreeze(opt.value, clampedFrozenCols)}
+                    className={`rounded-md border px-1 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-default disabled:opacity-40 ${
+                      isActive && !isDup
+                        ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46]'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Columns section */}
+          <div className="mt-2.5 border-t border-slate-100 pt-2">
+            <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                <Columns3 className="h-3.5 w-3.5 text-slate-400" />
+                Freeze cols
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={clampedFrozenCols <= 0}
+                  onClick={() => onSetFreeze(clampedFrozenRows, Math.max(0, clampedFrozenCols - 1))}
+                  aria-label="Freeze one fewer column"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                >
+                  −
+                </button>
+                <select
+                  value={clampedFrozenCols}
+                  onChange={(e) => onSetFreeze(clampedFrozenRows, Number(e.target.value))}
+                  aria-label="Freeze up to column"
+                  className="h-6 min-w-[54px] rounded border border-slate-200 bg-slate-50 px-1 text-center font-mono text-xs text-slate-800 focus:border-[#0D6E52] focus:bg-white focus:outline-none cursor-pointer"
+                >
+                  <option value={0}>None</option>
+                  {Array.from({ length: maxFreezeCols }, (_, i) => (
+                    <option key={i + 1} value={i + 1}>
+                      {colIndexToLetter(i)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={clampedFrozenCols >= maxFreezeCols}
+                  onClick={() =>
+                    onSetFreeze(clampedFrozenRows, Math.min(maxFreezeCols, clampedFrozenCols + 1))
+                  }
+                  aria-label="Freeze one more column"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {[
+                { label: 'None', value: 0 },
+                { label: 'Col A', value: Math.min(1, maxFreezeCols) },
+                { label: 'A–B', value: Math.min(2, maxFreezeCols) },
+                { label: `Col ${activeColLetter}`, value: targetColFreeze },
+              ].map((opt, idx) => {
+                const isActive = clampedFrozenCols === opt.value;
+                const isDup =
+                  idx === 3 && (targetColFreeze === 0 || targetColFreeze === 1 || targetColFreeze === 2);
+                return (
+                  <button
+                    key={`${idx}-${opt.value}`}
+                    type="button"
+                    disabled={isDup}
+                    onClick={() => onSetFreeze(clampedFrozenRows, opt.value)}
+                    className={`rounded-md border px-1 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-default disabled:opacity-40 ${
+                      isActive && !isDup
+                        ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46]'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Footer: Unfreeze all */}
+          <div className="mt-2.5 border-t border-slate-100 pt-2">
+            <button
+              type="button"
+              disabled={!hasFreeze}
+              onClick={() => {
+                onSetFreeze(0, 0);
+                setOpenMenu(null);
+              }}
+              className="w-full rounded-md border border-slate-200 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+            >
+              Unfreeze all
+            </button>
+          </div>
+        </div>
+      )}
+
+      {openMenu === 'filter-sort' && (
+        <div
+          role="menu"
+          aria-label="Filter and sort"
+          className="fixed z-40 w-56 rounded-lg border border-slate-200 bg-white py-1 shadow-lg text-sm sm:text-xs text-slate-700"
+          style={{ top: menuPos.top, left: menuPos.left }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onToggleFilter();
+              setOpenMenu(null);
+            }}
+            className={`flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 cursor-pointer ${
+              filterActive
+                ? 'bg-[#ECFDF5] font-medium text-[#065F46] hover:bg-[#D1FAE5]'
+                : 'hover:bg-slate-100 active:bg-slate-100'
+            }`}
+          >
+            <Filter className="h-3.5 w-3.5 shrink-0" />
+            <span className="flex-1 text-left">
+              {filterActive ? 'Turn off filter' : 'Filter selected range'}
+            </span>
+            {filterActive && (
+              <span className="font-mono text-[10px] tabular-nums text-[#047857]">
+                {filterRangeLabel ?? 'On'}
+              </span>
+            )}
+          </button>
+          <div className="my-1 border-t border-slate-100" />
+          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+            Sort column {activeColLetter}
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onSortCol(true);
+              setOpenMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 hover:bg-slate-100 active:bg-slate-100 cursor-pointer"
+          >
+            <ArrowUpAZ className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+            <span className="flex-1 text-left">Sort A to Z</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onSortCol(false);
+              setOpenMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 hover:bg-slate-100 active:bg-slate-100 cursor-pointer"
+          >
+            <ArrowDownZA className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+            <span className="flex-1 text-left">Sort Z to A</span>
+          </button>
         </div>
       )}
 
