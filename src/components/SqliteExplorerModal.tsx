@@ -12,6 +12,7 @@ import {
   FileText,
   GripVertical,
   Link2,
+  ListChecks,
   Pencil,
   Play,
   Plus,
@@ -28,6 +29,7 @@ import {
   SQLITE_COLUMN_TYPES,
   type SqliteColumnInfo,
   type SqliteColumnType,
+  type SqliteFieldDropdownConfig,
   type SqliteQueryResult,
   type SqliteSession,
   type SqliteTableInfo,
@@ -261,6 +263,15 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const [rowError, setRowError] = useState<string | null>(null);
   const [rowSuccess, setRowSuccess] = useState<{ tableName: string; count: number } | null>(null);
 
+  // Shared custom field dropdowns state (stored inside the .db file)
+  const [fieldDropdowns, setFieldDropdowns] = useState<
+    Record<string, SqliteFieldDropdownConfig>
+  >({});
+  const [openDropdownEditorCol, setOpenDropdownEditorCol] = useState<string | null>(null);
+  const [newDropdownOptionDraft, setNewDropdownOptionDraft] = useState('');
+  const [newDropdownOptionError, setNewDropdownOptionError] = useState<string | null>(null);
+  const dropdownOptionInputRef = useRef<HTMLInputElement>(null);
+
   // Edit table schema state
   const [editTableName, setEditTableName] = useState('');
   const [confirmDropView, setConfirmDropView] = useState<string | null>(null);
@@ -283,6 +294,9 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     setRowValues({});
     setRowNulls({});
     setRowManualEntry({});
+    setOpenDropdownEditorCol(null);
+    setNewDropdownOptionDraft('');
+    setNewDropdownOptionError(null);
     setSqlAc(null);
     setConfirmDropView(null);
     setShowNewDbForm(false);
@@ -292,6 +306,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
 
     const activeEdit = editingLinkRef.current;
     if (session) {
+      setFieldDropdowns(session.getFieldDropdowns());
       const initialTables = session.listTableSchemas();
       if (activeEdit) {
         setSql(activeEdit.source.query);
@@ -322,6 +337,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
       const firstEditable = initialTables.find((t) => t.type === 'table');
       setEditTableName(firstEditable ? firstEditable.name : '');
     } else {
+      setFieldDropdowns({});
       setEditTableName('');
       setSql(activeEdit ? activeEdit.source.query : '');
       setExpandedTable(null);
@@ -393,7 +409,122 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     setRowValues({});
     setRowNulls({});
     setRowManualEntry({});
+    setOpenDropdownEditorCol(null);
+    setNewDropdownOptionDraft('');
+    setNewDropdownOptionError(null);
     setRowError(null);
+  };
+
+  // Map lowercase field name -> editable tables that contain that field name
+  const fieldTableUsage = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const t of editableTables) {
+      const seenInTable = new Set<string>();
+      for (const col of t.columns) {
+        const key = col.name.trim().toLowerCase();
+        if (!key || seenInTable.has(key)) continue;
+        seenInTable.add(key);
+        const list = map.get(key) ?? [];
+        list.push(t.name);
+        map.set(key, list);
+      }
+    }
+    return map;
+  }, [editableTables]);
+
+  const focusDropdownOptionInput = () => {
+    requestAnimationFrame(() => dropdownOptionInputRef.current?.focus());
+  };
+
+  const handleToggleCustomDropdown = (colName: string) => {
+    if (!session) return;
+    const key = colName.trim().toLowerCase();
+    const current = fieldDropdowns[key];
+    const nextEnabled = !current?.enabled;
+    const existingOptions = current?.options ?? [];
+    try {
+      const saved = session.setFieldDropdown(colName, {
+        enabled: nextEnabled,
+        options: existingOptions,
+      });
+      setFieldDropdowns((prev) => ({ ...prev, [key]: saved }));
+      setRowError(null);
+      setNewDropdownOptionDraft('');
+      setNewDropdownOptionError(null);
+      if (nextEnabled) {
+        setRowManualEntry((prev) => ({ ...prev, [colName]: false }));
+        setOpenDropdownEditorCol(colName);
+        focusDropdownOptionInput();
+      } else if (openDropdownEditorCol === colName) {
+        setOpenDropdownEditorCol(null);
+      }
+      void onDatabaseChanged();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : 'Could not update dropdown setting.');
+    }
+  };
+
+  const handleAddDropdownOption = (colName: string, selectAfter = true) => {
+    if (!session) return;
+    const trimmed = newDropdownOptionDraft.trim();
+    if (!trimmed) {
+      setNewDropdownOptionError('Enter a choice to add.');
+      return;
+    }
+    const key = colName.trim().toLowerCase();
+    try {
+      const existing = fieldDropdowns[key];
+      const existingMatch = existing?.options.find(
+        (opt) => opt.toLowerCase() === trimmed.toLowerCase(),
+      );
+      if (existingMatch) {
+        if (selectAfter) {
+          setRowValues((prev) => ({ ...prev, [colName]: existingMatch }));
+          setRowNulls((prev) => ({ ...prev, [colName]: false }));
+          setRowManualEntry((prev) => ({ ...prev, [colName]: false }));
+        }
+        setNewDropdownOptionDraft('');
+        setNewDropdownOptionError(`"${existingMatch}" is already in this list.`);
+        return;
+      }
+
+      const saved = session.addFieldDropdownOption(colName, trimmed);
+      setFieldDropdowns((prev) => ({ ...prev, [key]: saved }));
+      if (selectAfter) {
+        setRowValues((prev) => ({ ...prev, [colName]: trimmed }));
+        setRowNulls((prev) => ({ ...prev, [colName]: false }));
+        setRowManualEntry((prev) => ({ ...prev, [colName]: false }));
+      }
+      setNewDropdownOptionDraft('');
+      setNewDropdownOptionError(null);
+      setRowError(null);
+      void onDatabaseChanged();
+      focusDropdownOptionInput();
+    } catch (err) {
+      setNewDropdownOptionError(
+        err instanceof Error ? err.message : 'Could not add dropdown option.',
+      );
+    }
+  };
+
+  const handleRemoveDropdownOption = (colName: string, option: string) => {
+    if (!session) return;
+    const key = colName.trim().toLowerCase();
+    try {
+      const saved = session.removeFieldDropdownOption(colName, option);
+      setFieldDropdowns((prev) => ({ ...prev, [key]: saved }));
+      setRowValues((prev) =>
+        (prev[colName] ?? '').toLowerCase() === option.toLowerCase()
+          ? { ...prev, [colName]: '' }
+          : prev,
+      );
+      setNewDropdownOptionError(null);
+      void onDatabaseChanged();
+    } catch (err) {
+      setNewDropdownOptionError(
+        err instanceof Error ? err.message : 'Could not remove dropdown option.',
+      );
+    }
   };
 
   // All relational candidate fields grouped by existing table (for New Table builder)
@@ -405,17 +536,18 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     [editableTables],
   );
 
-  // Distinct values across the DB file for each relational column in the Add Row target table
+  // Distinct values across the DB file for each relational or custom-dropdown column in Add Row
   const relationalValuesByCol = useMemo(() => {
     const map = new Map<string, { values: string[]; sources: string[] }>();
     if (!session || !selectedRowTable || rightMode !== 'add-row') return map;
     for (const col of selectedRowTable.columns) {
-      if (col.references) {
+      const fieldKey = col.name.trim().toLowerCase();
+      if (col.references || fieldDropdowns[fieldKey]?.enabled) {
         map.set(col.name, session.getDistinctValuesAcrossDb(col.name, col.references));
       }
     }
     return map;
-  }, [session, selectedRowTable, rightMode, tables]);
+  }, [session, selectedRowTable, rightMode, tables, fieldDropdowns]);
 
   const handleOpenCreateDb = () => {
     setNewDbName('');
@@ -2338,12 +2470,38 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                             const relData = relationalValuesByCol.get(col.name);
                             const hasRel = Boolean(col.references);
                             const relValues = relData?.values ?? [];
+                            const fieldKey = col.name.trim().toLowerCase();
+                            const customDropdown = fieldDropdowns[fieldKey];
+                            const customEnabled = Boolean(customDropdown?.enabled);
+                            const customOptions = customDropdown?.options ?? [];
+                            const canHaveCustomDropdown = !col.autoIncrement && !isBlob;
+                            const sharedTables = fieldTableUsage.get(fieldKey) ?? [];
+                            const isSharedField = sharedTables.length > 1;
+                            const customOptionLowerSet = new Set(
+                              customOptions.map((opt) => opt.toLowerCase()),
+                            );
+                            const extraRelValues = customEnabled
+                              ? relValues.filter((v) => !customOptionLowerSet.has(v.toLowerCase()))
+                              : relValues;
+                            const allDropdownValues = customEnabled
+                              ? [...customOptions, ...extraRelValues]
+                              : relValues;
+                            const hasAnyDropdown = hasRel || customEnabled;
+                            const hasAnyOptions = allDropdownValues.length > 0;
+                            const isDropdownEditorOpen =
+                              customEnabled &&
+                              !isNullChecked &&
+                              (openDropdownEditorCol === col.name ||
+                                (!hasAnyOptions && !hasRel));
                             const useManual =
-                              !hasRel || Boolean(rowManualEntry[col.name]) || relValues.length === 0;
+                              !hasAnyDropdown ||
+                              Boolean(rowManualEntry[col.name]) ||
+                              !hasAnyOptions;
                             const NEW_ENTRY_SENTINEL = '__foliosheets_new_entry__';
+                            const ADD_OPTION_SENTINEL = '__foliosheets_add_option__';
 
                             return (
-                              <div key={col.name} className="space-y-1">
+                              <div key={col.name} className="space-y-1.5">
                                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                                   <label
                                     htmlFor={`sqlite-col-${col.name}`}
@@ -2366,10 +2524,63 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                                         {col.references.table}.{col.references.column}
                                       </span>
                                     )}
+                                    {customEnabled && isSharedField && (
+                                      <span
+                                        className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-slate-600"
+                                        title={`Shared dropdown list used in: ${sharedTables.join(', ')}`}
+                                      >
+                                        Shared · {sharedTables.length} tables
+                                      </span>
+                                    )}
                                   </label>
 
-                                  <div className="flex items-center gap-3">
-                                    {hasRel && relValues.length > 0 && !isNullChecked && (
+                                  <div className="flex flex-wrap items-center gap-2.5">
+                                    {canHaveCustomDropdown && !isNullChecked && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleToggleCustomDropdown(col.name)}
+                                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                                          customEnabled
+                                            ? 'bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+                                            : 'text-slate-500 hover:bg-slate-100 hover:text-[#0D6E52]'
+                                        }`}
+                                        title={
+                                          customEnabled
+                                            ? `Turn off custom dropdown for "${col.name}" (choices stay saved)`
+                                            : isSharedField
+                                              ? `Enable custom dropdown for "${col.name}" across ${sharedTables.join(', ')}`
+                                              : `Enable custom dropdown choices for "${col.name}"`
+                                        }
+                                      >
+                                        <ListChecks className="h-3 w-3" />
+                                        <span>{customEnabled ? 'Dropdown on' : 'Dropdown'}</span>
+                                      </button>
+                                    )}
+                                    {customEnabled && !isNullChecked && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (openDropdownEditorCol === col.name) {
+                                            setOpenDropdownEditorCol(null);
+                                            setNewDropdownOptionDraft('');
+                                            setNewDropdownOptionError(null);
+                                          } else {
+                                            setOpenDropdownEditorCol(col.name);
+                                            setNewDropdownOptionDraft('');
+                                            setNewDropdownOptionError(null);
+                                            focusDropdownOptionInput();
+                                          }
+                                        }}
+                                        className="text-[11px] font-semibold text-[#0D6E52] hover:underline cursor-pointer"
+                                      >
+                                        {openDropdownEditorCol === col.name
+                                          ? 'Hide choices'
+                                          : customOptions.length > 0
+                                            ? `Edit choices (${customOptions.length})`
+                                            : '+ Add choices'}
+                                      </button>
+                                    )}
+                                    {hasAnyDropdown && hasAnyOptions && !isNullChecked && (
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -2379,11 +2590,11 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                                           }));
                                           setRowError(null);
                                         }}
-                                        className="text-[11px] font-semibold text-[#0D6E52] hover:underline cursor-pointer"
+                                        className="text-[11px] font-medium text-slate-600 hover:text-[#0D6E52] hover:underline cursor-pointer"
                                       >
                                         {useManual
-                                          ? `Pick existing (${relValues.length})`
-                                          : '+ New entry'}
+                                          ? `Use list (${allDropdownValues.length})`
+                                          : 'Type manually'}
                                       </button>
                                     )}
                                     {canToggleNull && (
@@ -2399,6 +2610,9 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                                             }));
                                             if (checked) {
                                               setRowValues((prev) => ({ ...prev, [col.name]: '' }));
+                                              if (openDropdownEditorCol === col.name) {
+                                                setOpenDropdownEditorCol(null);
+                                              }
                                             }
                                             setRowError(null);
                                           }}
@@ -2410,17 +2624,22 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                                   </div>
                                 </div>
 
-                                {hasRel && !useManual && !isNullChecked ? (
+                                {hasAnyDropdown && !useManual && !isNullChecked ? (
                                   <select
                                     id={`sqlite-col-${col.name}`}
                                     value={
-                                      relValues.includes(rowValues[col.name] ?? '')
+                                      allDropdownValues.includes(rowValues[col.name] ?? '')
                                         ? (rowValues[col.name] ?? '')
                                         : ''
                                     }
                                     onChange={(e) => {
                                       const val = e.target.value;
-                                      if (val === NEW_ENTRY_SENTINEL) {
+                                      if (val === ADD_OPTION_SENTINEL) {
+                                        setOpenDropdownEditorCol(col.name);
+                                        setNewDropdownOptionDraft('');
+                                        setNewDropdownOptionError(null);
+                                        focusDropdownOptionInput();
+                                      } else if (val === NEW_ENTRY_SENTINEL) {
                                         setRowManualEntry((prev) => ({
                                           ...prev,
                                           [col.name]: true,
@@ -2434,14 +2653,43 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                                     className="w-full h-9 rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
                                   >
                                     <option value="">
-                                      Select existing “{col.name}” value ({relValues.length} found)…
+                                      Select “{col.name}” ({allDropdownValues.length}{' '}
+                                      {allDropdownValues.length === 1 ? 'option' : 'options'})…
                                     </option>
-                                    {relValues.map((v) => (
-                                      <option key={v} value={v}>
-                                        {v}
+                                    {customEnabled && extraRelValues.length > 0 ? (
+                                      <>
+                                        {customOptions.length > 0 && (
+                                          <optgroup label="Custom choices">
+                                            {customOptions.map((v) => (
+                                              <option key={`custom-${v}`} value={v}>
+                                                {v}
+                                              </option>
+                                            ))}
+                                          </optgroup>
+                                        )}
+                                        <optgroup label="From database">
+                                          {extraRelValues.map((v) => (
+                                            <option key={`rel-${v}`} value={v}>
+                                              {v}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      </>
+                                    ) : (
+                                      allDropdownValues.map((v) => (
+                                        <option key={v} value={v}>
+                                          {v}
+                                        </option>
+                                      ))
+                                    )}
+                                    {customEnabled && (
+                                      <option value={ADD_OPTION_SENTINEL}>
+                                        + Add new choice to dropdown…
                                       </option>
-                                    ))}
-                                    <option value={NEW_ENTRY_SENTINEL}>+ Create new entry…</option>
+                                    )}
+                                    <option value={NEW_ENTRY_SENTINEL}>
+                                      Type a one-off value…
+                                    </option>
                                   </select>
                                 ) : (
                                   <input
@@ -2458,14 +2706,176 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                                     placeholder={
                                       isNullChecked
                                         ? 'NULL'
-                                        : hasRel && relValues.length === 0
-                                          ? 'No existing values yet — type a new entry'
-                                          : hasRel
-                                            ? 'Type a new value for this relational field'
-                                            : placeholder
+                                        : customEnabled && customOptions.length === 0
+                                          ? 'Add dropdown choices below or type a value'
+                                          : hasRel && relValues.length === 0
+                                            ? 'No existing values yet — type a new entry'
+                                            : hasRel
+                                              ? 'Type a new value for this relational field'
+                                              : placeholder
                                     }
                                     className="w-full h-9 rounded-lg border border-slate-300 bg-white px-3 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-400 disabled:italic focus:border-[#0D6E52] focus:outline-none focus:ring-2 focus:ring-[#0D6E52]/20"
                                   />
+                                )}
+
+                                {isDropdownEditorOpen && (
+                                  <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2.5 space-y-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-[11px] font-semibold text-slate-700">
+                                        Dropdown choices for{' '}
+                                        <span className="font-mono text-slate-900">{col.name}</span>
+                                        {isSharedField && (
+                                          <span className="ml-1.5 font-normal text-slate-500">
+                                            (shared with{' '}
+                                            {sharedTables
+                                              .filter((t) => t !== selectedRowTable.name)
+                                              .join(', ')}
+                                            )
+                                          </span>
+                                        )}
+                                      </span>
+                                      {hasAnyOptions && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenDropdownEditorCol(null);
+                                            setNewDropdownOptionDraft('');
+                                            setNewDropdownOptionError(null);
+                                          }}
+                                          className="text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                                        >
+                                          Done
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {extraRelValues.length > 0 && (
+                                      <p
+                                        className="text-[11px] text-slate-500"
+                                        title={
+                                          relData && relData.sources.length > 0
+                                            ? `Pulled live from: ${relData.sources.join(', ')}`
+                                            : undefined
+                                        }
+                                      >
+                                        Automatically includes {extraRelValues.length} distinct{' '}
+                                        {extraRelValues.length === 1 ? 'value' : 'values'} from the
+                                        database
+                                        {relData && relData.sources.length > 0
+                                          ? ` (${relData.sources.join(', ')})`
+                                          : ''}
+                                        .
+                                      </p>
+                                    )}
+
+                                    {customOptions.length > 0 && (
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {customOptions.map((opt) => {
+                                          const isSelected = (rowValues[col.name] ?? '') === opt;
+                                          return (
+                                            <span
+                                              key={opt}
+                                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
+                                                isSelected
+                                                  ? 'border-[#0D6E52] bg-[#ECFDF5] font-medium text-[#065F46]'
+                                                  : 'border-slate-200 bg-white text-slate-700'
+                                              }`}
+                                            >
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setRowValues((prev) => ({
+                                                    ...prev,
+                                                    [col.name]: opt,
+                                                  }));
+                                                  setRowNulls((prev) => ({
+                                                    ...prev,
+                                                    [col.name]: false,
+                                                  }));
+                                                  setRowManualEntry((prev) => ({
+                                                    ...prev,
+                                                    [col.name]: false,
+                                                  }));
+                                                  setRowError(null);
+                                                }}
+                                                className="cursor-pointer hover:underline"
+                                                title={`Select "${opt}"`}
+                                              >
+                                                {opt}
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleRemoveDropdownOption(col.name, opt)
+                                                }
+                                                className="text-slate-400 hover:text-red-600 cursor-pointer"
+                                                aria-label={`Remove choice "${opt}"`}
+                                                title={`Remove "${opt}"`}
+                                              >
+                                                <X className="h-3 w-3" />
+                                              </button>
+                                            </span>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        ref={
+                                          openDropdownEditorCol === col.name
+                                            ? dropdownOptionInputRef
+                                            : undefined
+                                        }
+                                        type="text"
+                                        inputMode={isInt ? 'numeric' : isNum ? 'decimal' : 'text'}
+                                        value={
+                                          openDropdownEditorCol === col.name
+                                            ? newDropdownOptionDraft
+                                            : ''
+                                        }
+                                        onFocus={() => {
+                                          if (openDropdownEditorCol !== col.name) {
+                                            setOpenDropdownEditorCol(col.name);
+                                            setNewDropdownOptionDraft('');
+                                            setNewDropdownOptionError(null);
+                                          }
+                                        }}
+                                        onChange={(e) => {
+                                          setOpenDropdownEditorCol(col.name);
+                                          setNewDropdownOptionDraft(e.target.value);
+                                          if (newDropdownOptionError) {
+                                            setNewDropdownOptionError(null);
+                                          }
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            handleAddDropdownOption(col.name, true);
+                                          }
+                                        }}
+                                        placeholder="Add a dropdown choice (press Enter)"
+                                        aria-label={`New dropdown choice for ${col.name}`}
+                                        className="flex-1 min-w-0 h-8 rounded-md border border-slate-300 bg-white px-2.5 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0D6E52] focus:outline-none"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleAddDropdownOption(col.name, true)}
+                                        className="inline-flex h-8 items-center gap-1 rounded-md bg-[#0D6E52] px-2.5 text-xs font-semibold text-white hover:bg-[#0A5842] shrink-0 cursor-pointer"
+                                      >
+                                        <Plus className="h-3 w-3" />
+                                        Add
+                                      </button>
+                                    </div>
+
+                                    {openDropdownEditorCol === col.name &&
+                                      newDropdownOptionError && (
+                                        <p className="text-[11px] text-red-600">
+                                          {newDropdownOptionError}
+                                        </p>
+                                      )}
+                                  </div>
                                 )}
                               </div>
                             );

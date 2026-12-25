@@ -45,6 +45,28 @@ export interface SqliteQueryResult {
   rowsAffected?: number;
 }
 
+export interface SqliteFieldDropdownConfig {
+  fieldName: string;
+  enabled: boolean;
+  options: string[];
+}
+
+const FIELD_DROPDOWNS_TABLE = '_foliosheets_field_dropdowns';
+
+function normalizeDropdownOptions(raw: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const trimmed = String(item ?? '').trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 let sqlPromise: Promise<SqlJsStatic> | null = null;
 
 async function getSqlEngine(): Promise<SqlJsStatic> {
@@ -245,7 +267,7 @@ export class SqliteSession {
 
   private readTables(includeRowCounts: boolean): SqliteTableInfo[] {
     const master = this.db.exec(
-      "SELECT name, type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name COLLATE NOCASE;",
+      `SELECT name, type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' AND name != '${FIELD_DROPDOWNS_TABLE}' ORDER BY type, name COLLATE NOCASE;`,
     );
     if (master.length === 0) return [];
 
@@ -627,6 +649,117 @@ export class SqliteSession {
 
     values.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
     return { values, sources };
+  }
+
+  private hasFieldDropdownsTable(): boolean {
+    const res = this.db.exec(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '${FIELD_DROPDOWNS_TABLE}';`,
+    );
+    return res.length > 0 && res[0].values.length > 0;
+  }
+
+  private ensureFieldDropdownsTable(): void {
+    this.db.run(
+      `CREATE TABLE IF NOT EXISTS ${escapeIdent(FIELD_DROPDOWNS_TABLE)} (
+        "field_key" TEXT PRIMARY KEY,
+        "field_name" TEXT NOT NULL,
+        "enabled" INTEGER NOT NULL DEFAULT 1,
+        "options_json" TEXT NOT NULL DEFAULT '[]',
+        "updated_at" TEXT NOT NULL
+      );`,
+    );
+  }
+
+  /**
+   * Read all custom field dropdown configurations stored inside this database file.
+   * Returns an empty map without modifying the database if none have been saved yet.
+   */
+  getFieldDropdowns(): Record<string, SqliteFieldDropdownConfig> {
+    if (!this.hasFieldDropdownsTable()) return {};
+    const out: Record<string, SqliteFieldDropdownConfig> = {};
+    try {
+      const res = this.db.exec(
+        `SELECT "field_key", "field_name", "enabled", "options_json" FROM ${escapeIdent(FIELD_DROPDOWNS_TABLE)};`,
+      );
+      if (res.length === 0) return out;
+      for (const row of res[0].values) {
+        const key = String(row[0] ?? '').trim().toLowerCase();
+        if (!key) continue;
+        const fieldName = String(row[1] ?? key);
+        const enabled = Number(row[2]) === 1;
+        let parsed: string[] = [];
+        try {
+          const json = JSON.parse(String(row[3] ?? '[]'));
+          if (Array.isArray(json)) {
+            parsed = normalizeDropdownOptions(json.map(String));
+          }
+        } catch {
+          parsed = [];
+        }
+        out[key] = { fieldName, enabled, options: parsed };
+      }
+    } catch {
+      return {};
+    }
+    return out;
+  }
+
+  setFieldDropdown(
+    fieldName: string,
+    config: { enabled: boolean; options: string[] },
+  ): SqliteFieldDropdownConfig {
+    const cleanName = fieldName.trim();
+    if (!cleanName) {
+      throw new Error('Field name is required.');
+    }
+    const key = cleanName.toLowerCase();
+    const normalized = normalizeDropdownOptions(config.options);
+
+    if (!config.enabled && normalized.length === 0 && !this.hasFieldDropdownsTable()) {
+      return { fieldName: cleanName, enabled: false, options: [] };
+    }
+
+    this.ensureFieldDropdownsTable();
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      `INSERT INTO ${escapeIdent(FIELD_DROPDOWNS_TABLE)} ("field_key", "field_name", "enabled", "options_json", "updated_at")
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT("field_key") DO UPDATE SET
+         "field_name" = excluded."field_name",
+         "enabled" = excluded."enabled",
+         "options_json" = excluded."options_json",
+         "updated_at" = excluded."updated_at";`,
+    );
+    try {
+      stmt.run([key, cleanName, config.enabled ? 1 : 0, JSON.stringify(normalized), now]);
+    } finally {
+      stmt.free();
+    }
+    return { fieldName: cleanName, enabled: config.enabled, options: normalized };
+  }
+
+  addFieldDropdownOption(fieldName: string, option: string): SqliteFieldDropdownConfig {
+    const trimmed = option.trim();
+    if (!trimmed) {
+      throw new Error('Enter an option value.');
+    }
+    const current = this.getFieldDropdowns()[fieldName.trim().toLowerCase()];
+    const existingOptions = current?.options ?? [];
+    return this.setFieldDropdown(fieldName, {
+      enabled: true,
+      options: [...existingOptions, trimmed],
+    });
+  }
+
+  removeFieldDropdownOption(fieldName: string, option: string): SqliteFieldDropdownConfig {
+    const current = this.getFieldDropdowns()[fieldName.trim().toLowerCase()];
+    const existingOptions = current?.options ?? [];
+    const targetLower = option.trim().toLowerCase();
+    const nextOptions = existingOptions.filter((opt) => opt.toLowerCase() !== targetLower);
+    return this.setFieldDropdown(fieldName, {
+      enabled: current?.enabled ?? true,
+      options: nextOptions,
+    });
   }
 
   dropColumn(tableName: string, columnName: string): { warnings: string[] } {
@@ -1012,7 +1145,7 @@ export class SqliteSession {
     ];
 
     const tableRes = this.db.exec(
-      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY rowid;",
+      `SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != '${FIELD_DROPDOWNS_TABLE}' AND sql IS NOT NULL ORDER BY rowid;`,
     );
     const tables: Array<{ name: string; sql: string }> =
       tableRes.length > 0
