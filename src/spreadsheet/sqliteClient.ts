@@ -590,9 +590,12 @@ export class SqliteSession {
     columnName: string,
     refHint?: SqliteForeignKeyRef,
     limit = 300,
+    preloadedTables?: SqliteTableInfo[],
   ): { values: string[]; sources: string[] } {
     const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit) || 300));
-    const allTables = this.listTableSchemas().filter((t) => t.type === 'table');
+    const allTables = (preloadedTables ?? this.listTableSchemas()).filter(
+      (t) => t.type === 'table',
+    );
     const seen = new Set<string>();
     const values: string[] = [];
     const sources: string[] = [];

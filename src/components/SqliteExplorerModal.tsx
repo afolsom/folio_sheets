@@ -289,6 +289,9 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     setLastExecutedSql('');
     setBuilderError(null);
     setBuilderSuccess(null);
+    setDragBuilderColId(null);
+    setDropBuilderTarget(null);
+    armedBuilderDragRef.current = null;
     setRowError(null);
     setRowSuccess(null);
     setRowValues({});
@@ -403,21 +406,10 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     [builderCols],
   );
 
-  if (!open) return null;
-
-  const resetRowInputs = () => {
-    setRowValues({});
-    setRowNulls({});
-    setRowManualEntry({});
-    setOpenDropdownEditorCol(null);
-    setNewDropdownOptionDraft('');
-    setNewDropdownOptionError(null);
-    setRowError(null);
-  };
-
   // Map lowercase field name -> editable tables that contain that field name
   const fieldTableUsage = useMemo(() => {
     const map = new Map<string, string[]>();
+    if (!open) return map;
     for (const t of editableTables) {
       const seenInTable = new Set<string>();
       for (const col of t.columns) {
@@ -430,7 +422,58 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
       }
     }
     return map;
-  }, [editableTables]);
+  }, [open, editableTables]);
+
+  // All relational candidate fields grouped by existing table (for New Table builder)
+  const dbRelationalTables = useMemo(
+    () =>
+      open
+        ? editableTables
+            .filter((t) => t.columns.length > 0)
+            .map((t) => ({ tableName: t.name, columns: t.columns }))
+        : [],
+    [open, editableTables],
+  );
+
+  // Stable key of columns with custom dropdowns enabled so adding/removing options
+  // doesn't trigger redundant SELECT DISTINCT scans across the entire database.
+  const enabledDropdownColsKey = useMemo(() => {
+    if (!open || !session || !selectedRowTable || rightMode !== 'add-row') return '';
+    return selectedRowTable.columns
+      .map((col) => col.name.trim().toLowerCase())
+      .filter((key) => Boolean(fieldDropdowns[key]?.enabled))
+      .sort()
+      .join('\0');
+  }, [open, session, selectedRowTable, rightMode, fieldDropdowns]);
+
+  // Distinct values across the DB file for each relational or custom-dropdown column in Add Row
+  const relationalValuesByCol = useMemo(() => {
+    const map = new Map<string, { values: string[]; sources: string[] }>();
+    if (!open || !session || !selectedRowTable || rightMode !== 'add-row') return map;
+    const enabledSet = enabledDropdownColsKey ? new Set(enabledDropdownColsKey.split('\0')) : null;
+    for (const col of selectedRowTable.columns) {
+      const fieldKey = col.name.trim().toLowerCase();
+      if (col.references || enabledSet?.has(fieldKey)) {
+        map.set(
+          col.name,
+          session.getDistinctValuesAcrossDb(col.name, col.references, 300, editableTables),
+        );
+      }
+    }
+    return map;
+  }, [open, session, selectedRowTable, rightMode, editableTables, enabledDropdownColsKey]);
+
+  if (!open) return null;
+
+  const resetRowInputs = () => {
+    setRowValues({});
+    setRowNulls({});
+    setRowManualEntry({});
+    setOpenDropdownEditorCol(null);
+    setNewDropdownOptionDraft('');
+    setNewDropdownOptionError(null);
+    setRowError(null);
+  };
 
   const focusDropdownOptionInput = () => {
     requestAnimationFrame(() => dropdownOptionInputRef.current?.focus());
@@ -526,28 +569,6 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
       );
     }
   };
-
-  // All relational candidate fields grouped by existing table (for New Table builder)
-  const dbRelationalTables = useMemo(
-    () =>
-      editableTables
-        .filter((t) => t.columns.length > 0)
-        .map((t) => ({ tableName: t.name, columns: t.columns })),
-    [editableTables],
-  );
-
-  // Distinct values across the DB file for each relational or custom-dropdown column in Add Row
-  const relationalValuesByCol = useMemo(() => {
-    const map = new Map<string, { values: string[]; sources: string[] }>();
-    if (!session || !selectedRowTable || rightMode !== 'add-row') return map;
-    for (const col of selectedRowTable.columns) {
-      const fieldKey = col.name.trim().toLowerCase();
-      if (col.references || fieldDropdowns[fieldKey]?.enabled) {
-        map.set(col.name, session.getDistinctValuesAcrossDb(col.name, col.references));
-      }
-    }
-    return map;
-  }, [session, selectedRowTable, rightMode, tables, fieldDropdowns]);
 
   const handleOpenCreateDb = () => {
     setNewDbName('');

@@ -555,6 +555,39 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedExistingTable?.name, sourceSignature]);
 
+  // Build 5-row preview based on current mode
+  const preview = useMemo(() => {
+    if (!open || !extracted.ok) return null;
+    if (mode === 'create-table') {
+      const cols = createCols.filter((c) => c.include);
+      const headers = cols.map((c) => c.name || 'col');
+      const rows = extracted.rows.slice(0, 5).map((r) =>
+        cols.map((c) =>
+          coerceValueForSqlite(r.values[c.sourceIndex], c.type, {
+            emptyAsNull,
+            formattedText: r.formatted[c.sourceIndex],
+          }),
+        ),
+      );
+      return { headers, rows };
+    }
+    if (!selectedExistingTable) return null;
+    const mapped = selectedExistingTable.columns.filter(
+      (c) => columnMappings[c.name] && columnMappings[c.name] !== SKIP_COLUMN_VALUE,
+    );
+    const headers = mapped.map((c) => c.name);
+    const rows = extracted.rows.slice(0, 5).map((r) =>
+      mapped.map((col) => {
+        const srcIdx = Number(columnMappings[col.name]);
+        return coerceValueForSqlite(r.values[srcIdx], col.type || 'TEXT', {
+          emptyAsNull,
+          formattedText: r.formatted[srcIdx],
+        });
+      }),
+    );
+    return { headers, rows };
+  }, [open, extracted, mode, createCols, selectedExistingTable, columnMappings, emptyAsNull]);
+
   if (!open) return null;
 
   const existingTableNamesLower = new Set(targetTables.map((t) => t.name.toLowerCase()));
@@ -745,39 +778,6 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
       setSubmitting(false);
     }
   };
-
-  // Build 5-row preview based on current mode
-  const preview = useMemo(() => {
-    if (!extracted.ok) return null;
-    if (mode === 'create-table') {
-      const cols = createCols.filter((c) => c.include);
-      const headers = cols.map((c) => c.name || 'col');
-      const rows = extracted.rows.slice(0, 5).map((r) =>
-        cols.map((c) =>
-          coerceValueForSqlite(r.values[c.sourceIndex], c.type, {
-            emptyAsNull,
-            formattedText: r.formatted[c.sourceIndex],
-          }),
-        ),
-      );
-      return { headers, rows };
-    }
-    if (!selectedExistingTable) return null;
-    const mapped = selectedExistingTable.columns.filter(
-      (c) => columnMappings[c.name] && columnMappings[c.name] !== SKIP_COLUMN_VALUE,
-    );
-    const headers = mapped.map((c) => c.name);
-    const rows = extracted.rows.slice(0, 5).map((r) =>
-      mapped.map((col) => {
-        const srcIdx = Number(columnMappings[col.name]);
-        return coerceValueForSqlite(r.values[srcIdx], col.type || 'TEXT', {
-          emptyAsNull,
-          formattedText: r.formatted[srcIdx],
-        });
-      }),
-    );
-    return { headers, rows };
-  }, [extracted, mode, createCols, selectedExistingTable, columnMappings, emptyAsNull]);
 
   return (
     <div
