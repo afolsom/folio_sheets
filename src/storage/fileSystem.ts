@@ -982,6 +982,43 @@ export async function readWorkspaceFileBinary(
   return encoded.buffer;
 }
 
+async function putVfsFileWithParents(record: VfsRecord): Promise<void> {
+  const parent = parentDirOf(record.path);
+  const parentPaths: string[] = [];
+  if (parent) {
+    let acc = '';
+    for (const part of parent.split('/')) {
+      acc = joinPath(acc, part);
+      parentPaths.push(acc);
+    }
+  }
+  const now = record.lastModified;
+  await runIdbOp(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_VFS, 'readwrite');
+        const os = tx.objectStore(STORE_VFS);
+        for (const dirPath of parentPaths) {
+          const checkReq = os.getKey(dirPath);
+          checkReq.onsuccess = () => {
+            if (checkReq.result === undefined) {
+              os.put({
+                path: dirPath,
+                type: 'directory',
+                lastModified: now,
+              } satisfies VfsRecord);
+            }
+          };
+          checkReq.onerror = () => reject(checkReq.error);
+        }
+        os.put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted'));
+      }),
+  );
+}
+
 export async function writeWorkspaceFileBinary(
   backend: StorageBackend,
   localRoot: FileSystemDirectoryHandle | null,
@@ -1000,23 +1037,7 @@ export async function writeWorkspaceFileBinary(
     return;
   }
 
-  const parent = parentDirOf(clean);
-  if (parent) {
-    const parts = parent.split('/');
-    let acc = '';
-    for (const part of parts) {
-      acc = joinPath(acc, part);
-      const existing = await idbGet<VfsRecord>(STORE_VFS, acc);
-      if (!existing) {
-        await idbPut<VfsRecord>(STORE_VFS, {
-          path: acc,
-          type: 'directory',
-          lastModified: Date.now(),
-        });
-      }
-    }
-  }
-  await idbPut<VfsRecord>(STORE_VFS, {
+  await putVfsFileWithParents({
     path: clean,
     type: 'file',
     binary: buffer,
@@ -1039,23 +1060,7 @@ export async function writeWorkspaceFile(
     await writable.close();
     return;
   }
-  const parent = parentDirOf(clean);
-  if (parent) {
-    const parts = parent.split('/');
-    let acc = '';
-    for (const part of parts) {
-      acc = joinPath(acc, part);
-      const existing = await idbGet<VfsRecord>(STORE_VFS, acc);
-      if (!existing) {
-        await idbPut<VfsRecord>(STORE_VFS, {
-          path: acc,
-          type: 'directory',
-          lastModified: Date.now(),
-        });
-      }
-    }
-  }
-  await idbPut<VfsRecord>(STORE_VFS, {
+  await putVfsFileWithParents({
     path: clean,
     type: 'file',
     content,
@@ -1157,23 +1162,26 @@ export async function deleteWorkspaceEntry(
   }
 
   // Delete entry (and any nested children for directories) atomically in one IDB transaction
-  const db = await openDB();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_VFS, 'readwrite');
-    const os = tx.objectStore(STORE_VFS);
-    const req = os.getAllKeys();
-    req.onsuccess = () => {
-      const keys = (req.result as string[]) || [];
-      for (const key of keys) {
-        if (key === clean || key.startsWith(`${clean}/`)) {
-          os.delete(key);
-        }
-      }
-    };
-    req.onerror = () => reject(req.error);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  await runIdbOp(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_VFS, 'readwrite');
+        const os = tx.objectStore(STORE_VFS);
+        const req = os.getAllKeys();
+        req.onsuccess = () => {
+          const keys = (req.result as string[]) || [];
+          for (const key of keys) {
+            if (key === clean || key.startsWith(`${clean}/`)) {
+              os.delete(key);
+            }
+          }
+        };
+        req.onerror = () => reject(req.error);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB delete aborted'));
+      }),
+  );
 }
 
 export async function moveWorkspaceEntry(
@@ -1221,21 +1229,39 @@ export async function moveWorkspaceEntry(
     return destPath;
   }
 
-  // Virtual browser filesystem move
-  const all = await idbGetAll<VfsRecord>(STORE_VFS);
+  // Virtual browser filesystem move — atomic single IDB transaction
   const prefix = `${cleanSrc}/`;
-  const toMove = all.filter((r) => r.path === cleanSrc || r.path.startsWith(prefix));
-  if (toMove.length === 0) throw new Error('Item not found.');
-
-  for (const r of toMove) {
-    const updatedPath = r.path === cleanSrc ? destPath : `${destPath}/${r.path.slice(prefix.length)}`;
-    await idbDelete(STORE_VFS, r.path);
-    await idbPut<VfsRecord>(STORE_VFS, {
-      ...r,
-      path: updatedPath,
-      lastModified: Date.now(),
-    });
-  }
+  const now = Date.now();
+  await runIdbOp(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_VFS, 'readwrite');
+        const os = tx.objectStore(STORE_VFS);
+        const req = os.getAll();
+        req.onsuccess = () => {
+          const all = (req.result as VfsRecord[]) || [];
+          const toMove = all.filter((r) => r.path === cleanSrc || r.path.startsWith(prefix));
+          if (toMove.length === 0) {
+            reject(new Error('Item not found.'));
+            return;
+          }
+          for (const r of toMove) {
+            const updatedPath =
+              r.path === cleanSrc ? destPath : `${destPath}/${r.path.slice(prefix.length)}`;
+            os.delete(r.path);
+            os.put({
+              ...r,
+              path: updatedPath,
+              lastModified: now,
+            });
+          }
+        };
+        req.onerror = () => reject(req.error);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB move aborted'));
+      }),
+  );
   return destPath;
 }
 

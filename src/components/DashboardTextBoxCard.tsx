@@ -710,6 +710,42 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
       runExecCommand('formatBlock', `<${tag}>`);
     };
 
+    const clearSelectionTextColor = (root: HTMLElement, sel: Selection) => {
+      const range = sel.getRangeAt(0);
+      const fragment = range.extractContents();
+      const stripColor = (node: Node) => {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const elem = node as HTMLElement;
+          if (elem.style?.color) {
+            elem.style.removeProperty('color');
+          }
+          if (elem.tagName.toLowerCase() === 'font' && elem.hasAttribute('color')) {
+            elem.removeAttribute('color');
+          }
+        }
+        node.childNodes.forEach(stripColor);
+      };
+      stripColor(fragment);
+      range.insertNode(fragment);
+      // Clean any ancestor color wrapper that held only the selected text
+      let cur: Node | null = range.commonAncestorContainer;
+      while (cur && cur !== root) {
+        if (cur.nodeType === Node.ELEMENT_NODE) {
+          const elem = cur as HTMLElement;
+          if (!elem.textContent?.trim()) {
+            if (elem.style?.color) elem.style.removeProperty('color');
+            if (elem.tagName.toLowerCase() === 'font' && elem.hasAttribute('color')) {
+              elem.removeAttribute('color');
+            }
+          }
+        }
+        cur = cur.parentNode;
+      }
+      root.normalize();
+      commitEditorDom();
+      refreshActiveCmds();
+    };
+
     const applyTextColor = (hex: string) => {
       const el = editorRef.current;
       const sel = window.getSelection();
@@ -720,9 +756,9 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
         sel.rangeCount > 0 &&
         el.contains(sel.getRangeAt(0).commonAncestorContainer);
 
-      if (hasSelectionInEditor) {
+      if (hasSelectionInEditor && el && sel) {
         if (!hex) {
-          runExecCommand('removeFormat');
+          clearSelectionTextColor(el, sel);
         } else {
           runExecCommand('foreColor', hex);
         }

@@ -577,6 +577,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 
   // Evaluate all referenced non-dashboard sheets (including sheets referenced by inline dashboard charts/pivots).
+  // Cache against data-sheet snapshots so dashboard-only edits (e.g. typing in a text box, renaming/reordering Insights)
+  // never trigger expensive formula recalculations across unrelated worksheets.
+  const evalCacheRef = useRef<{
+    deps: Array<{
+      id: string;
+      name: string;
+      rowCount: number;
+      colCount: number;
+      cells: SheetData['cells'];
+      tables: SheetData['tables'];
+      merges: SheetData['merges'];
+    }>;
+    cache: Map<string, Record<string, EvalValue>>;
+  } | null>(null);
+
   const evalCache = useMemo(() => {
     const needed = new Set<string>();
     const includeAll =
@@ -602,12 +617,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         }
       }
     }
-    const cache = new Map<string, Record<string, EvalValue>>();
+
+    const prev = evalCacheRef.current;
+    const dataUnchanged =
+      prev !== null &&
+      prev.deps.length === dataSheets.length &&
+      dataSheets.every((s, idx) => {
+        const p = prev.deps[idx];
+        return (
+          p.id === s.id &&
+          p.name === s.name &&
+          p.rowCount === s.rowCount &&
+          p.colCount === s.colCount &&
+          p.cells === s.cells &&
+          p.tables === s.tables &&
+          p.merges === s.merges
+        );
+      });
+
+    const cache = dataUnchanged ? new Map(prev.cache) : new Map<string, Record<string, EvalValue>>();
+    let changed = !dataUnchanged;
     for (const s of dataSheets) {
-      if (needed.has(s.id)) {
+      if (needed.has(s.id) && !cache.has(s.id)) {
         cache.set(s.id, evaluateSheetWithSpills(s, workbook).values);
+        changed = true;
       }
     }
+
+    if (!changed && prev) {
+      return prev.cache;
+    }
+
+    evalCacheRef.current = {
+      deps: dataSheets.map((s) => ({
+        id: s.id,
+        name: s.name,
+        rowCount: s.rowCount,
+        colCount: s.colCount,
+        cells: s.cells,
+        tables: s.tables,
+        merges: s.merges,
+      })),
+      cache,
+    };
     return cache;
   }, [
     workbook,

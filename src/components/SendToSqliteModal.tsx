@@ -507,6 +507,7 @@ export const SendToSqliteModal: React.FC<SendToSqliteModalProps> = ({
     if (!extracted.ok) return;
     setNewTableName(extracted.suggestedTableName);
     const deduped = deduplicateNames(extracted.columns.map((c) => c.header));
+    setAddAutoId(!deduped.some((n) => n.toLowerCase() === 'id'));
     setCreateCols(
       extracted.columns.map((c, i) => ({
         sourceIndex: c.index,

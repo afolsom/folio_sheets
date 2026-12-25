@@ -61,41 +61,91 @@ import {
   analyzeFormulaAtCaret,
 } from './spreadsheet/formulaDocs';
 
-const ChartsModal = React.lazy(() =>
-  import('./components/ChartsModal').then((m) => ({ default: m.ChartsModal })),
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>,
+  cacheKey: string,
+): React.LazyExoticComponent<T> {
+  return React.lazy(async () => {
+    try {
+      const mod = await factory();
+      try {
+        window.sessionStorage.removeItem(`fs-lazy-retry:${cacheKey}`);
+      } catch {
+        // Ignore storage errors
+      }
+      return mod;
+    } catch (err) {
+      // Wait briefly and retry once for transient network / dev-server glitches
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      try {
+        return await factory();
+      } catch {
+        // If still failing (e.g. stale module hash after update), reload once safely
+        try {
+          const flag = `fs-lazy-retry:${cacheKey}`;
+          if (!window.sessionStorage.getItem(flag)) {
+            window.sessionStorage.setItem(flag, '1');
+            window.location.reload();
+          }
+        } catch {
+          // Ignore storage errors
+        }
+        throw err;
+      }
+    }
+  });
+}
+
+const ChartsModal = lazyWithRetry(
+  () => import('./components/ChartsModal').then((m) => ({ default: m.ChartsModal })),
+  'ChartsModal',
 );
-const DataEntryModal = React.lazy(() =>
-  import('./components/DataEntryModal').then((m) => ({ default: m.DataEntryModal })),
+const DataEntryModal = lazyWithRetry(
+  () => import('./components/DataEntryModal').then((m) => ({ default: m.DataEntryModal })),
+  'DataEntryModal',
 );
-const FunctionDocsModal = React.lazy(() =>
-  import('./components/FunctionDocsModal').then((m) => ({ default: m.FunctionDocsModal })),
+const FunctionDocsModal = lazyWithRetry(
+  () => import('./components/FunctionDocsModal').then((m) => ({ default: m.FunctionDocsModal })),
+  'FunctionDocsModal',
 );
-const ShareModal = React.lazy(() =>
-  import('./components/ShareModal').then((m) => ({ default: m.ShareModal })),
+const ShareModal = lazyWithRetry(
+  () => import('./components/ShareModal').then((m) => ({ default: m.ShareModal })),
+  'ShareModal',
 );
-const SqliteExplorerModal = React.lazy(() =>
-  import('./components/SqliteExplorerModal').then((m) => ({ default: m.SqliteExplorerModal })),
+const SqliteExplorerModal = lazyWithRetry(
+  () => import('./components/SqliteExplorerModal').then((m) => ({ default: m.SqliteExplorerModal })),
+  'SqliteExplorerModal',
 );
-const SqlNewColumnsModal = React.lazy(() =>
-  import('./components/SqlNewColumnsModal').then((m) => ({ default: m.SqlNewColumnsModal })),
+const SqlNewColumnsModal = lazyWithRetry(
+  () => import('./components/SqlNewColumnsModal').then((m) => ({ default: m.SqlNewColumnsModal })),
+  'SqlNewColumnsModal',
 );
-const SqlQueryInspectorModal = React.lazy(() =>
-  import('./components/SqlQueryInspectorModal').then((m) => ({ default: m.SqlQueryInspectorModal })),
+const SqlQueryInspectorModal = lazyWithRetry(
+  () =>
+    import('./components/SqlQueryInspectorModal').then((m) => ({
+      default: m.SqlQueryInspectorModal,
+    })),
+  'SqlQueryInspectorModal',
 );
-const TableModal = React.lazy(() =>
-  import('./components/TableModal').then((m) => ({ default: m.TableModal })),
+const TableModal = lazyWithRetry(
+  () => import('./components/TableModal').then((m) => ({ default: m.TableModal })),
+  'TableModal',
 );
-const PivotTableModal = React.lazy(() =>
-  import('./components/PivotTableModal').then((m) => ({ default: m.PivotTableModal })),
+const PivotTableModal = lazyWithRetry(
+  () => import('./components/PivotTableModal').then((m) => ({ default: m.PivotTableModal })),
+  'PivotTableModal',
 );
-const PivotEditorDrawer = React.lazy(() =>
-  import('./components/PivotEditorDrawer').then((m) => ({ default: m.PivotEditorDrawer })),
+const PivotEditorDrawer = lazyWithRetry(
+  () => import('./components/PivotEditorDrawer').then((m) => ({ default: m.PivotEditorDrawer })),
+  'PivotEditorDrawer',
 );
-const DashboardView = React.lazy(() =>
-  import('./components/DashboardView').then((m) => ({ default: m.DashboardView })),
+const DashboardView = lazyWithRetry(
+  () => import('./components/DashboardView').then((m) => ({ default: m.DashboardView })),
+  'DashboardView',
 );
-const SendToSqliteModal = React.lazy(() =>
-  import('./components/SendToSqliteModal').then((m) => ({ default: m.SendToSqliteModal })),
+const SendToSqliteModal = lazyWithRetry(
+  () => import('./components/SendToSqliteModal').then((m) => ({ default: m.SendToSqliteModal })),
+  'SendToSqliteModal',
 );
 
 const EMPTY_HIDDEN_ROWS = new Set<number>();

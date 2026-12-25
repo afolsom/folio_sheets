@@ -101,8 +101,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -149,10 +148,18 @@ export default defineConfig(() => {
         },
       },
     },
-    // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
-    // with HMR disabled cannot split React across mismatched .vite/deps hashes.
+    // Pre-bundle runtime and lazily imported libraries at boot so lazy discovery
+    // with HMR disabled cannot split or rotate .vite/deps hashes mid-session.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'lucide-react',
+        'html-to-image',
+        'jspdf',
+        'sql.js',
+      ],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],
