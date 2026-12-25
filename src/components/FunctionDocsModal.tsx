@@ -31,17 +31,16 @@ interface FeatureGuide {
 const FEATURE_GUIDES: FeatureGuide[] = [
   {
     id: 'data-entry',
-    title: 'Data Entry Launcher',
+    title: 'Data Entry & SQLite Quick Launch',
     category: 'Data Entry',
     summary:
-      'Jump straight into adding records from the sidebar without hunting through menus.',
+      'Jump straight into adding records or opening a SQLite database from the sidebar without hunting through menus.',
     steps: [
-      'Click the green Data Entry button near the top of the file sidebar.',
-      'Choose Table Forms to open the Add Row form for your active or first structured table (or Create Table if none exist yet).',
-      'Choose SQLite Editor to open or create a SQLite database, edit rows directly, or pull query results into a worksheet.',
+      'Click the green Data Entry button near the top of the file sidebar to launch Table Forms (Add Row for your active or first structured table, or Create Table if none exist yet).',
+      'Click the SQLite button right next to Data Entry in the sidebar to connect a database file, open one from your workspace, or create a new database.',
     ],
     tips: [
-      'Each option shows your live table or database status so you can pick the right workflow in one click.',
+      'Each launcher option reflects your live table or database status so you can jump into the right workflow in one click.',
     ],
   },
   {
@@ -63,7 +62,7 @@ const FEATURE_GUIDES: FeatureGuide[] = [
   },
   {
     id: 'calculated-fields',
-    title: 'Calculated Fields',
+    title: 'Table Calculated Fields',
     category: 'Tables',
     summary:
       'Mark table columns as calculated so forms skip them and formulas automatically carry down to new rows.',
@@ -79,17 +78,91 @@ const FEATURE_GUIDES: FeatureGuide[] = [
   },
   {
     id: 'sqlite-editor',
-    title: 'SQLite Database Editor',
+    title: 'SQLite Database Editor & Relational Map',
     category: 'Data Entry',
     summary:
-      'Work with real SQLite .db / .sqlite files offline right in the browser and sync results into sheets.',
+      'Work with real SQLite .db / .sqlite files offline right in the browser, inspect table relationships, edit schemas, and sync query results into sheets.',
     steps: [
-      'Click SQLite in the toolbar (or Data Entry → SQLite Editor in the sidebar) to connect a local database file, open one from your workspace, or create a new database.',
-      'Browse tables, edit records, or run custom SQL queries inside the editor.',
-      'Insert query results into the active sheet or a new sheet as a structured table so formulas and charts can reference them.',
+      'Click SQLite next to Data Entry in the sidebar (or Data Entry → SQLite Editor) to connect a local database file, open one from your workspace, or create a new database.',
+      'Browse tables, edit records, run custom SQL queries, or open Edit Table to adjust table schemas and configure relational lookup fields.',
+      'Switch to Relational Map to visualize tables and their foreign-key connections, and click any table to jump into editing its schema.',
+      'Insert query results into the active sheet or a new sheet as a structured table so formulas, pivots, and charts can reference them.',
     ],
     tips: [
-      'Tables created from SQLite queries remember their source query so you can refresh them in place later.',
+      'Tables created from SQLite queries remember their source query so you can edit or refresh them in place later.',
+    ],
+  },
+  {
+    id: 'send-to-sqlite',
+    title: 'Send Workbook Data to SQLite',
+    category: 'Data Entry',
+    summary:
+      'Push a structured table, selected table cells, or any worksheet range straight into a new or existing SQLite database table.',
+    steps: [
+      'Right-click inside a structured table and choose Send table to SQLite… (or Send selected cells to SQLite… when a subset is selected). For regular cells, select a range and right-click → Send range to SQLite…. You can also click Send to SQLite… inside Table → Manage.',
+      'Choose your target Database file—an open local session, an existing .db file in your workspace, or + Create new .db file…—and select either Create new table or Insert into existing.',
+      'In Create new table mode, rename columns, adjust inferred SQLite data types, uncheck Use to skip columns, and toggle Add auto-increment id PK (or set your own PK and Not null constraints). In Insert into existing mode, map each database column to a source column or leave it as (skip / default).',
+      'Review the import options (Skip completely empty rows, Treat blank cells as NULL, Format date cells as text) and check the live 5-row Preview.',
+      'Click Create table & insert (or Insert N rows). Once finished, click Open in SQLite Explorer to inspect or query the data, or Done to return to your sheet.',
+    ],
+    tips: [
+      'When sending a subset of rows inside a structured table, FolioSheets automatically keeps the table’s header row for column names and mapping.',
+      'Required columns that are left unmapped during Insert into existing show a warning highlight so you can match them before inserting.',
+    ],
+  },
+  {
+    id: 'pivot-tables',
+    title: 'Pivot Tables',
+    category: 'Analysis',
+    summary:
+      'Summarize large ranges or structured tables into interactive cross-tabs with sorting, filters, grand totals, and CSV export.',
+    steps: [
+      'Select a range or click inside a structured table, then click Pivot in the toolbar to create a pivot table on the worksheet (or add one directly inside a Dashboard).',
+      'In the Pivot Editor drawer, add source fields to Rows, Columns, Filters, and Values.',
+      'Choose an aggregation for each value (Sum, Average, Count, CountA, Min, Max, Median, Product, or Count unique), adjust number formatting, or display values as % of grand total, row total, or column total.',
+      'Sort rows and columns A–Z or Z–A, toggle grand totals, or click Export CSV to download the summarized table.',
+    ],
+    tips: [
+      'Pivot outputs are written as real numeric cells on the sheet, so charts and formulas can reference them directly.',
+    ],
+  },
+  {
+    id: 'pivot-calculated-fields',
+    title: 'Pivot Calculated Fields',
+    category: 'Analysis',
+    summary:
+      'Create custom formula columns inside any pivot table using field chips, aggregate-first math, common functions, and divide-by-zero fallbacks.',
+    steps: [
+      'Open the Pivot Editor drawer and click + Calculated inside the Values section.',
+      'Give the field a name, then build your expression in the formula bar by clicking source-field chips (inserted as [FieldName]) and quick-insert operator or function buttons.',
+      'Check the live validation message and grand-total preview as you type, and pick a Number Format such as Currency or Percent.',
+      'Optionally set "If error / ÷0" to custom text (for example N/A); leave it empty to display a blank cell on divide-by-zero or calculation errors.',
+    ],
+    tips: [
+      'Formulas evaluate aggregate-first: unwrapped [Field] defaults to SUM([Field]) for each group. Wrap with AVG, COUNT, MIN, MAX, MEDIAN, PRODUCT, or DISTINCT to override.',
+      'Supports arithmetic (+ - * / ^), comparisons (= <> != < <= > >=), and functions including IF (short-circuiting), IFERROR, COALESCE, AND, OR, NOT, ABS, ROUND, ROUNDUP, ROUNDDOWN, INT, FLOOR, CEIL/CEILING, MOD, SQRT, and POW.',
+      'Calculated fields save automatically with your workbook and work in worksheet pivots, Dashboard pivots, CSV exports, and pivot charts.',
+    ],
+  },
+  {
+    id: 'dashboards-insights',
+    title: 'Dashboards, Insights & Export',
+    category: 'Visuals',
+    summary:
+      'Build multi-page presentation dashboards combining charts, pivot tables, rich text boxes, and live cell ranges, then export them as PDF or images.',
+    steps: [
+      'Click + Dashboard in the bottom tab bar (next to the blue + Sheet button) to add a dashboard tab to your workbook.',
+      'Choose a layout mode in the dashboard header: 2 Vertical, 2 Horizontal, or 2×2 Grid.',
+      'Fill any empty slot using New chart, New pivot, Cell range, Text box, or Add existing (to link charts and pivot tables already on your worksheets).',
+      'Drag items from the dashboard library straight onto any slot, or drag filled cards between slots to swap positions.',
+      'Use the Insights pager below the header to create multiple pages—click Prev/Next to step through pages, double-click an Insight tab to rename it, drag tabs to reorder them, or use the tab menu to duplicate or delete pages.',
+      'Click Export to pick which Insight pages to include and download them as a single Landscape PDF (one page per Insight) or as PNG or JPG images.',
+    ],
+    tips: [
+      'Dashboard-owned New chart and New pivot cards live directly inside the dashboard without cluttering your worksheets, and inline pivots open the full Pivot Editor drawer (including calculated fields).',
+      'Cell range cards link to a structured table or A1 range and let you toggle gridlines, row/column headers, and Fit width.',
+      'Text box cards support headings, bulleted and numbered lists, bold/italic/underline/strikethrough, alignment, and custom text or background colors.',
+      'Exports automatically render in crisp light print styling even when you are using Dark Mode.',
     ],
   },
   {
@@ -121,15 +194,49 @@ const FEATURE_GUIDES: FeatureGuide[] = [
     ],
   },
   {
+    id: 'dropdowns',
+    title: 'Dropdowns',
+    category: 'Formatting',
+    summary:
+      'Create reusable, color-coded dropdown lists for worksheet cells and structured table columns to keep entries consistent and fast.',
+    steps: [
+      'Select one or more cells and click Dropdowns in the toolbar to open the dropdown manager (it shows your live dropdown count when lists exist).',
+      'Click New dropdown, name your list, add options below it, and click the color swatch next to any option to pick its pill color.',
+      'Click Apply to cell (or Apply to N cells) to assign the dropdown to your selection. Click a dropdown pill on the grid to choose an option, use Arrow keys + Enter, or click Type to enter a custom value or formula.',
+      'In a structured table’s Add Row form, click Set as dropdown next to any field to bind an existing list or create a new one for every row in that column.',
+    ],
+    tips: [
+      'Lists with more than 6 options automatically show a search box so you can filter choices quickly.',
+      'Click Edit inside any open cell dropdown popover—or return to Dropdowns in the toolbar—to rename the list, recolor/rename/remove options, or see how many cells use it.',
+      'To unlink a selection, open Dropdowns and click Remove dropdown from selection.',
+      'Clear removes the cell’s current value without removing the dropdown itself.',
+    ],
+  },
+  {
+    id: 'freeze-panes',
+    title: 'Freeze Rows & Columns',
+    category: 'Editing',
+    summary:
+      'Lock both header rows and leading columns in place simultaneously while scrolling large sheets.',
+    steps: [
+      'Select the cell where you want scrolling to begin and click Freeze in the toolbar.',
+      'Choose "Up to Row & Col" to lock both rows and columns at your active cell in one click, or adjust the row and column counts independently with the steppers, numeric inputs, or quick presets.',
+      'You can also right-click row or column headers to freeze or unfreeze directly.',
+    ],
+    tips: [
+      'Frozen row and column counts automatically adjust downward when frozen rows or columns are deleted.',
+    ],
+  },
+  {
     id: 'filtering-sorting',
-    title: 'Filtering & Sorting',
+    title: 'Filter & Sort',
     category: 'Analysis',
     summary:
-      'Filter ranges without shifting the grid down, and sort columns cleanly in ascending or descending order.',
+      'Filter ranges and sort columns ascending or descending from one unified toolbar menu.',
     steps: [
-      'Select a range or click inside a table, then click Filter in the toolbar to enable per-column filter popovers.',
-      'When filtering is active, the Filter toolbar button displays the filtered range and active column filter count without adding extra banner rows above the grid.',
-      'Click any header filter icon to pick specific values, or use the Sort controls in the toolbar to reorder rows.',
+      'Select a range or click inside a table, then click Filter & Sort in the toolbar.',
+      'Toggle filtering on to add per-column filter popovers, or sort the active column A–Z or Z–A directly from the same menu.',
+      'When filtering is active, the Filter & Sort button displays the active filter count without adding extra banner rows above the grid.',
     ],
   },
   {
@@ -160,17 +267,33 @@ const FEATURE_GUIDES: FeatureGuide[] = [
     ],
   },
   {
-    id: 'sheets-workspace',
-    title: 'Worksheets, Split Screen & Offline Sync',
+    id: 'sharing-links',
+    title: 'Sharing & Snapshot Links',
     category: 'Workspace',
     summary:
-      'Organize workbooks with draggable sheet tabs, side-by-side split view, local folder sync, and offline PWA support.',
+      'Share links to local workspace files or send self-contained snapshots across devices with zero server uploads.',
     steps: [
-      'Drag bottom worksheet tabs left or right on desktop—or press and hold briefly on touch screens—to reorder them. Right-click a tab to rename, duplicate, add, or delete.',
-      'Drag any spreadsheet file from the sidebar onto the left or right edge of the canvas to open two workbooks side by side.',
-      'Use the root folder switcher at the top of the sidebar to keep files in the offline Browser Workspace or connect up to 5 local disk folders (Chrome and Edge).',
+      'Click Share in the top bar to open the Share dialog.',
+      'Choose Workspace link to point directly to the file path in your browser workspace or connected folder.',
+      'Choose Snapshot link to share across devices (such as desktop to phone). For multi-sheet workbooks, pick whether to include the entire workbook or just the active sheet.',
     ],
     tips: [
+      'Snapshot data is stored in the link fragment (#share=), so it never gets uploaded to a server.',
+    ],
+  },
+  {
+    id: 'sheets-workspace',
+    title: 'Worksheets, Split Screen, Dark Mode & Offline Sync',
+    category: 'Workspace',
+    summary:
+      'Organize workbooks cleanly with draggable tabs, hidden file extensions, dark mode, split view, local folder sync, and offline PWA support.',
+    steps: [
+      'Use + Dashboard and the blue + Sheet buttons at the bottom of the workbook to add tabs. Drag tabs left or right on desktop—or press and hold briefly on touch screens—to reorder them.',
+      'Drag any spreadsheet file from the sidebar onto the left or right edge of the canvas to open two workbooks side by side.',
+      'Use the root folder switcher at the top of the sidebar to stay in the offline Browser Workspace or connect up to 5 local disk folders (Chrome and Edge), and toggle Dark/Light mode from the top bar.',
+    ],
+    tips: [
+      'Workbook file extensions are hidden in the sidebar for a cleaner list while remaining intact on disk so other apps can read them (.csv, .tsv, and .db extensions stay visible, and full names appear on hover).',
       'All workbooks and calculations run locally with no account required, and the app can be installed for offline use.',
     ],
   },
