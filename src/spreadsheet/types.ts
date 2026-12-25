@@ -116,6 +116,8 @@ export interface SheetTable {
   sqlSource?: SheetSqlSource;
   /** Map of table-relative column offset (col - range.minCol) to calculated field metadata */
   calculatedFields?: Record<number, TableCalculatedField>;
+  /** Map of table-relative column offset (col - range.minCol) to enforced column format type */
+  columnFormats?: Record<number, NumberFormatType>;
 }
 
 export type PivotAggFn =

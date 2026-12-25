@@ -1,6 +1,8 @@
 import type {
+  CellStyle,
   EvalValue,
   NormalizedRange,
+  NumberFormatType,
   SheetData,
   SheetTable,
   TableCalculatedField,
@@ -993,6 +995,122 @@ export function cleanCalculatedFieldsMap(
   return out;
 }
 
+export function cleanColumnFormatsMap(
+  map: Record<number, NumberFormatType> | undefined,
+): Record<number, NumberFormatType> | undefined {
+  if (!map) return undefined;
+  const out: Record<number, NumberFormatType> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(map)) {
+    const off = Number(k);
+    if (!Number.isInteger(off) || off < 0) continue;
+    if (!v || v === 'auto') continue;
+    out[off] = v;
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+}
+
+export function getTableColumnFormat(
+  table: SheetTable,
+  col: number,
+): NumberFormatType | undefined {
+  if (!table.columnFormats) return undefined;
+  const offset = col - table.range.minCol;
+  if (offset < 0 || col > table.range.maxCol) return undefined;
+  const fmt = table.columnFormats[offset];
+  return fmt && fmt !== 'auto' ? fmt : undefined;
+}
+
+/**
+ * Applies a table column's enforced format to rows `[fromRow, toRow]`.
+ * - When `force` is true (user picked a format in the table header), updates every cell
+ *   in the specified column(s) — clearing `numFormat` if the format is `'auto'` and clearing
+ *   stale `decimals` so the new format displays with its natural defaults.
+ * - When `force` is false (new/extended rows), applies each table column's configured
+ *   `columnFormats` entry to cells that do not already have an explicit format.
+ */
+export function applyColumnFormatsForRows<T extends { raw: string; style?: CellStyle }>(
+  table: SheetTable,
+  fromRow: number,
+  toRow: number,
+  cells: Record<string, T>,
+  options?: { onlyCols?: number[]; force?: boolean; explicitFormat?: NumberFormatType },
+): boolean {
+  if (toRow < fromRow) return false;
+  const force = Boolean(options?.force);
+  const onlyCols = options?.onlyCols;
+  const explicitFormat = options?.explicitFormat;
+
+  const targets: Array<{ col: number; fmt: NumberFormatType }> = [];
+  if (onlyCols && explicitFormat !== undefined) {
+    for (const col of onlyCols) {
+      if (col >= table.range.minCol && col <= table.range.maxCol) {
+        targets.push({ col, fmt: explicitFormat });
+      }
+    }
+  } else if (table.columnFormats) {
+    for (const [offsetStr, fmt] of Object.entries(table.columnFormats)) {
+      const offset = Number(offsetStr);
+      if (!Number.isInteger(offset) || offset < 0) continue;
+      if (!fmt || fmt === 'auto') continue;
+      const col = table.range.minCol + offset;
+      if (col > table.range.maxCol) continue;
+      if (onlyCols && !onlyCols.includes(col)) continue;
+      targets.push({ col, fmt });
+    }
+  }
+
+  if (targets.length === 0) return false;
+  let changed = false;
+
+  for (const { col, fmt } of targets) {
+    for (let r = fromRow; r <= toRow; r++) {
+      const k = makeKey(r, col);
+      const existing = cells[k];
+      if (!force && existing?.style?.numFormat) {
+        continue;
+      }
+
+      if (fmt === 'auto') {
+        if (!existing?.style || (existing.style.numFormat === undefined && existing.style.decimals === undefined)) {
+          continue;
+        }
+        const { numFormat: _nf, decimals: _dec, ...restStyle } = existing.style;
+        const hasStyleKeys = Object.keys(restStyle).length > 0;
+        if (existing.raw === '' && !hasStyleKeys) {
+          delete cells[k];
+        } else {
+          cells[k] = (
+            hasStyleKeys ? { raw: existing.raw, style: restStyle } : { raw: existing.raw }
+          ) as T;
+        }
+        changed = true;
+      } else {
+        const prevStyle = existing?.style ?? {};
+        const formatChanged = prevStyle.numFormat !== fmt;
+        if (!formatChanged && !force) continue;
+        const { decimals: _dec, ...restStyle } = prevStyle;
+        const nextStyle: CellStyle = {
+          ...(formatChanged ? restStyle : prevStyle),
+          numFormat: fmt,
+        };
+        if (existing) {
+          if (prevStyle.numFormat === fmt && (!formatChanged || prevStyle.decimals === undefined)) {
+            continue;
+          }
+          cells[k] = { ...existing, style: nextStyle } as T;
+        } else {
+          cells[k] = { raw: '', style: nextStyle } as T;
+        }
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
+}
+
 export function shiftTablesOnInsertCol(
   tables: SheetTable[] | undefined,
   insertAt: number,
@@ -1010,6 +1128,16 @@ export function shiftTablesOnInsertCol(
       }
       nextCalculated = nextMap;
     }
+    let nextFormats = t.columnFormats;
+    if (t.columnFormats && insertAt > minCol && insertAt <= maxCol) {
+      const shiftedOffset = insertAt - minCol;
+      const nextMap: Record<number, NumberFormatType> = {};
+      for (const [k, v] of Object.entries(t.columnFormats)) {
+        const off = Number(k);
+        nextMap[off >= shiftedOffset ? off + 1 : off] = v;
+      }
+      nextFormats = cleanColumnFormatsMap(nextMap);
+    }
     return {
       ...t,
       range: {
@@ -1019,6 +1147,7 @@ export function shiftTablesOnInsertCol(
         maxCol: insertAt <= maxCol ? maxCol + 1 : maxCol,
       },
       ...(nextCalculated !== undefined ? { calculatedFields: nextCalculated } : {}),
+      ...(nextFormats !== undefined ? { columnFormats: nextFormats } : {}),
     };
   });
 }
@@ -1045,11 +1174,23 @@ export function shiftTablesOnDeleteCol(
       }
       nextCalculated = cleanCalculatedFieldsMap(nextMap);
     }
-    const { calculatedFields: _prevCalc, ...rest } = t;
+    let nextFormats = t.columnFormats;
+    if (t.columnFormats && delAt >= minCol && delAt <= maxCol) {
+      const delOffset = delAt - minCol;
+      const nextMap: Record<number, NumberFormatType> = {};
+      for (const [k, v] of Object.entries(t.columnFormats)) {
+        const off = Number(k);
+        if (off === delOffset) continue;
+        nextMap[off > delOffset ? off - 1 : off] = v;
+      }
+      nextFormats = cleanColumnFormatsMap(nextMap);
+    }
+    const { calculatedFields: _prevCalc, columnFormats: _prevFmt, ...rest } = t;
     next.push({
       ...rest,
       range: { minRow, maxRow, minCol: nextMin, maxCol: nextMax },
       ...(nextCalculated ? { calculatedFields: nextCalculated } : {}),
+      ...(nextFormats ? { columnFormats: nextFormats } : {}),
     });
   }
   return next.length > 0 ? next : undefined;

@@ -49,6 +49,10 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { FileSidebar } from './components/FileSidebar';
 import { FilterPopover } from './components/FilterPopover';
+import {
+  TableColumnFormatPopover,
+  getTableFormatMeta,
+} from './components/TableColumnFormatPopover';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -218,9 +222,11 @@ import {
 } from './spreadsheet/pivotTableUtils';
 import {
   TABLE_THEME_LIST,
+  applyColumnFormatsForRows,
   buildDefaultTotalFormula,
   buildWorkbookTableAutocompleteList,
   cleanCalculatedFieldsMap,
+  cleanColumnFormatsMap,
   createTableId,
   extendTablesForBottomRange,
   fillCalculatedFieldsForRows,
@@ -229,6 +235,7 @@ import {
   findTableAt,
   formatRangeA1,
   getTableColumnFields,
+  getTableColumnFormat,
   getTableDataBounds,
   isTableColumnCalculated,
   renameTableInFormula,
@@ -524,6 +531,11 @@ export default function App() {
   const [formulaCaretPos, setFormulaCaretPos] = useState(0);
   const [helperActiveIndex, setHelperActiveIndex] = useState(0);
   const [openFilterMenu, setOpenFilterMenu] = useState<{ col: number; rect: DOMRect } | null>(null);
+  const [openTableFormatMenu, setOpenTableFormatMenu] = useState<{
+    tableId: string;
+    col: number;
+    rect: DOMRect;
+  } | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
@@ -778,6 +790,7 @@ export default function App() {
 
   useEffect(() => {
     setOpenFilterMenu(null);
+    setOpenTableFormatMenu(null);
     setSelectedCols([]);
     setSelectedRows([]);
   }, [doc?.path, doc?.workbook.activeSheetId]);
@@ -1596,6 +1609,7 @@ export default function App() {
     setSelectedChartId(null);
     setSelectedCols([]);
     setOpenFilterMenu(null);
+    setOpenTableFormatMenu(null);
     setHistory([]);
     setFuture([]);
   };
@@ -2198,7 +2212,26 @@ export default function App() {
               nextCalculatedFields = cleanCalculatedFieldsMap(rebased);
             }
           }
-          const { calculatedFields: _oldCalc, ...existingBase } = existing;
+          let nextColumnFormats = existing.columnFormats;
+          if (nextColumnFormats && updates.range) {
+            const colDelta = existing.range.minCol - nextRange.minCol;
+            const maxOffset = nextRange.maxCol - nextRange.minCol;
+            if (colDelta !== 0 || nextRange.maxCol < existing.range.maxCol) {
+              const rebased: Record<number, NumberFormatType> = {};
+              for (const [k, v] of Object.entries(nextColumnFormats)) {
+                const nextOff = Number(k) + colDelta;
+                if (nextOff >= 0 && nextOff <= maxOffset) {
+                  rebased[nextOff] = v;
+                }
+              }
+              nextColumnFormats = cleanColumnFormatsMap(rebased);
+            }
+          }
+          const {
+            calculatedFields: _oldCalc,
+            columnFormats: _oldFmt,
+            ...existingBase
+          } = existing;
 
           const updatedTable: SheetTable = {
             ...existingBase,
@@ -2212,6 +2245,7 @@ export default function App() {
               ? { sqlSource: { ...existing.sqlSource, tableId: existing.id, tableName: nextName } }
               : {}),
             ...(nextCalculatedFields ? { calculatedFields: nextCalculatedFields } : {}),
+            ...(nextColumnFormats ? { columnFormats: nextColumnFormats } : {}),
           };
 
           const nextSheetSqlSource =
@@ -2379,6 +2413,7 @@ export default function App() {
           Object.assign(cells, sheet.cells);
         }
         fillCalculatedFieldsForRows(target, insertAt, insertAt, cells, shiftFormula, false);
+        applyColumnFormatsForRows(target, insertAt, insertAt, cells, { force: false });
         return {
           ...sheet,
           rowCount: nextRowCount,
@@ -2477,6 +2512,7 @@ export default function App() {
 
           // Carry down formulas for any calculated fields into the newly added/populated row
           fillCalculatedFieldsForRows(liveTable, insertAt, insertAt, cells, shiftFormula, false);
+          applyColumnFormatsForRows(liveTable, insertAt, insertAt, cells, { force: false });
 
           const nextMaxRow = reuseRow ? liveTable.range.maxRow : liveTable.range.maxRow + 1;
           const nextRowCount = Math.max(s.rowCount, nextMaxRow + 1);
@@ -2838,6 +2874,73 @@ export default function App() {
         });
         showToast(`Converted "${fieldName}" back to a standard field`);
       }
+    },
+    [activeSheet, updateActiveSheet, showToast],
+  );
+
+  const handleSetTableColumnFormat = useCallback(
+    (tableId: string, col: number, numFormat: NumberFormatType) => {
+      if (!activeSheet) return;
+      const table = activeSheet.tables?.find((t) => t.id === tableId);
+      if (!table) return;
+      const offset = col - table.range.minCol;
+      if (offset < 0 || col > table.range.maxCol) return;
+
+      const fields = getTableColumnFields(table, activeSheet);
+      const fieldName = fields.find((f) => f.col === col)?.name ?? colIndexToLetter(col);
+      const formatLabel = getTableFormatMeta(numFormat).label;
+
+      updateActiveSheet((s) => {
+        const currentTable = s.tables?.find((t) => t.id === tableId);
+        if (!currentTable) return s;
+
+        const nextFormatsMap: Record<number, NumberFormatType> = {
+          ...(currentTable.columnFormats ?? {}),
+        };
+        if (numFormat === 'auto') {
+          delete nextFormatsMap[offset];
+        } else {
+          nextFormatsMap[offset] = numFormat;
+        }
+        const cleanedFormats = cleanColumnFormatsMap(nextFormatsMap);
+        const { columnFormats: _oldFmt, ...restTable } = currentTable;
+        const updatedTable: SheetTable = {
+          ...restTable,
+          ...(cleanedFormats ? { columnFormats: cleanedFormats } : {}),
+        };
+
+        const cells = { ...s.cells };
+        const bounds = getTableDataBounds(updatedTable);
+        if (bounds.hasDataRows) {
+          applyColumnFormatsForRows(updatedTable, bounds.minRow, bounds.maxRow, cells, {
+            onlyCols: [col],
+            explicitFormat: numFormat,
+            force: true,
+          });
+        }
+
+        let nextColWidths = s.colWidths;
+        if (numFormat === 'datetime' || numFormat === 'timestamp' || numFormat === 'date') {
+          const minW = numFormat === 'date' ? 116 : 156;
+          const curW = s.colWidths[col] ?? DEFAULT_COL_WIDTH;
+          if (curW < minW) {
+            nextColWidths = { ...s.colWidths, [col]: minW };
+          }
+        }
+
+        return {
+          ...s,
+          cells,
+          colWidths: nextColWidths,
+          tables: (s.tables ?? []).map((t) => (t.id === tableId ? updatedTable : t)),
+        };
+      });
+
+      showToast(
+        numFormat === 'auto'
+          ? `Reset "${fieldName}" column format to Auto`
+          : `Formatted "${fieldName}" column as ${formatLabel}`,
+      );
     },
     [activeSheet, updateActiveSheet, showToast],
   );
@@ -4248,6 +4351,29 @@ export default function App() {
               shiftFormula,
               false,
             );
+            applyColumnFormatsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
+              force: false,
+            });
+          }
+          // Ensure edits inside an existing table data row inherit the column's enforced format
+          if (ext.tables && ext.tables.length > 0) {
+            for (const t of ext.tables) {
+              if (editingCell.col < t.range.minCol || editingCell.col > t.range.maxCol) continue;
+              const bounds = getTableDataBounds(t);
+              if (
+                !bounds.hasDataRows ||
+                editingCell.row < bounds.minRow ||
+                editingCell.row > bounds.maxRow
+              ) {
+                continue;
+              }
+              if (getTableColumnFormat(t, editingCell.col)) {
+                applyColumnFormatsForRows(t, editingCell.row, editingCell.row, cells, {
+                  onlyCols: [editingCell.col],
+                  force: false,
+                });
+              }
+            }
           }
 
           let nextTables = ext.tables;
@@ -4947,6 +5073,21 @@ export default function App() {
             shiftFormula,
             false,
           );
+          applyColumnFormatsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
+            force: false,
+          });
+        }
+        if (ext.tables && ext.tables.length > 0) {
+          const pasteMaxR = startR + rows.length - 1;
+          const pasteMaxC = startC + maxPasteCols - 1;
+          for (const t of ext.tables) {
+            const bounds = getTableDataBounds(t);
+            if (!bounds.hasDataRows || !t.columnFormats) continue;
+            const r0 = Math.max(bounds.minRow, startR);
+            const r1 = Math.min(bounds.maxRow, pasteMaxR);
+            if (r1 < r0 || pasteMaxC < t.range.minCol || startC > t.range.maxCol) continue;
+            applyColumnFormatsForRows(t, r0, r1, cells, { force: false });
+          }
         }
         return {
           ...sheet,
@@ -5043,6 +5184,9 @@ export default function App() {
             shiftFormula,
             false,
           );
+          applyColumnFormatsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
+            force: false,
+          });
         }
         return { ...sheet, cells, tables: ext.tables, autoFilter: ext.autoFilter };
       });
@@ -5544,7 +5688,7 @@ export default function App() {
         return;
       }
 
-      if (inInput || modal.type !== 'none' || openFilterMenu || editingCell) return;
+      if (inInput || modal.type !== 'none' || openFilterMenu || openTableFormatMenu || editingCell) return;
       if (!activeSheet) return;
 
       if (e.key === 'Escape' && selectedChartId) {
@@ -5937,8 +6081,18 @@ export default function App() {
 
   // Stable callbacks so React.memo(SpreadsheetGrid) avoids full re-renders on unrelated state updates
   const handleOpenFilterMenu = useCallback((col: number, rect: DOMRect) => {
+    setOpenTableFormatMenu(null);
     setOpenFilterMenu((prev) => (prev?.col === col ? null : { col, rect }));
   }, []);
+  const handleOpenTableFormatMenu = useCallback(
+    (tableId: string, col: number, rect: DOMRect) => {
+      setOpenFilterMenu(null);
+      setOpenTableFormatMenu((prev) =>
+        prev?.tableId === tableId && prev.col === col ? null : { tableId, col, rect },
+      );
+    },
+    [],
+  );
   const handleGridEditChange = useCallback(
     (val: string) => {
       clearFormulaPickState();
@@ -7438,6 +7592,7 @@ export default function App() {
                 autoFilter={activeAutoFilter}
                 hiddenRows={hiddenRows}
                 onOpenFilterMenu={handleOpenFilterMenu}
+                onOpenTableFormatMenu={handleOpenTableFormatMenu}
                 onSelect={handleGridSelect}
                 onSelectColumns={handleSelectColumns}
                 onSelectRows={handleSelectRows}
@@ -8413,6 +8568,35 @@ export default function App() {
           onClose={() => setOpenFilterMenu(null)}
         />
       )}
+
+      {/* Structured Table Column Format Popover */}
+      {openTableFormatMenu && activeSheet && (() => {
+        const fmtTable = activeSheet.tables?.find((t) => t.id === openTableFormatMenu.tableId);
+        if (!fmtTable || !fmtTable.hasHeaders) return null;
+        if (
+          openTableFormatMenu.col < fmtTable.range.minCol ||
+          openTableFormatMenu.col > fmtTable.range.maxCol
+        ) {
+          return null;
+        }
+        const headerVal =
+          activeSheet.cells[cellKey(fmtTable.range.minRow, openTableFormatMenu.col)]?.raw ?? '';
+        const headerText = headerVal.trim() || colIndexToLetter(openTableFormatMenu.col);
+        const currentFormat = getTableColumnFormat(fmtTable, openTableFormatMenu.col) ?? 'auto';
+        return (
+          <TableColumnFormatPopover
+            key={`${fmtTable.id}:${openTableFormatMenu.col}`}
+            tableName={fmtTable.name}
+            headerText={headerText}
+            currentFormat={currentFormat}
+            anchorRect={openTableFormatMenu.rect}
+            onSelect={(fmt) =>
+              handleSetTableColumnFormat(fmtTable.id, openTableFormatMenu.col, fmt)
+            }
+            onClose={() => setOpenTableFormatMenu(null)}
+          />
+        );
+      })()}
 
       {/* Context Menu (Cells, Rows, Columns, Corner, Sheet Tabs, Charts) */}
       {contextMenu && activeSheet && doc && (() => {

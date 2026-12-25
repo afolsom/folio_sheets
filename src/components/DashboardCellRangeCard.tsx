@@ -6,7 +6,11 @@ import {
   formatDisplayValue,
   isErrorValue,
 } from '../spreadsheet/formulaEngine';
-import { getTableTheme, isTableColumnCalculated } from '../spreadsheet/tableUtils';
+import {
+  getTableColumnFormat,
+  getTableTheme,
+  isTableColumnCalculated,
+} from '../spreadsheet/tableUtils';
 import type {
   DashboardCellRange,
   EvalValue,
@@ -14,6 +18,7 @@ import type {
   SheetData,
   SheetTable,
 } from '../spreadsheet/types';
+import { TableFormatIcon, getTableFormatMeta } from './TableColumnFormatPopover';
 
 interface DashboardCellRangeCardProps {
   sheet: SheetData;
@@ -252,6 +257,10 @@ export const DashboardCellRangeCard = React.memo<DashboardCellRangeCardProps>(
                       const isTableCalcHeaderCell = Boolean(
                         isTableHeaderCell && cellTable && isTableColumnCalculated(cellTable, c),
                       );
+                      const tableColFormat =
+                        isTableHeaderCell && cellTable
+                          ? getTableColumnFormat(cellTable, c)
+                          : undefined;
                       const isTableTotalsCell = Boolean(
                         cellTable && cellTable.showTotalsRow && r === cellTable.range.maxRow,
                       );
@@ -370,7 +379,49 @@ export const DashboardCellRangeCard = React.memo<DashboardCellRangeCardProps>(
                           }`}
                           title={display || undefined}
                         >
-                          {display}
+                          {isTableHeaderCell && (tableColFormat || isTableCalcHeaderCell) ? (
+                            <span
+                              className={`inline-flex w-full min-w-0 items-center gap-1 overflow-hidden ${
+                                align === 'right'
+                                  ? 'justify-end'
+                                  : align === 'center'
+                                    ? 'justify-center'
+                                    : 'justify-start'
+                              }`}
+                            >
+                              {tableColFormat && (
+                                <span
+                                  className={`inline-flex shrink-0 items-center justify-center rounded-[3px] ${
+                                    style?.bg
+                                      ? 'h-[14px] min-w-[14px] px-[2px] border border-current/30 opacity-85'
+                                      : 'h-[14px] min-w-[14px] px-[2px] bg-white/20 text-white ring-1 ring-inset ring-white/30'
+                                  }`}
+                                  title={`Format: ${getTableFormatMeta(tableColFormat).label}`}
+                                  aria-hidden="true"
+                                >
+                                  <TableFormatIcon
+                                    format={tableColFormat}
+                                    className="h-[9px] w-[9px]"
+                                  />
+                                </span>
+                              )}
+                              {isTableCalcHeaderCell && (
+                                <span
+                                  className={`inline-flex shrink-0 items-center justify-center rounded-[3px] px-[3px] py-[1px] font-mono text-[8.5px] font-bold italic leading-none tracking-tight ${
+                                    style?.bg
+                                      ? 'border border-current/30 opacity-85'
+                                      : 'bg-white/18 text-white ring-1 ring-inset ring-white/30'
+                                  }`}
+                                  aria-hidden="true"
+                                >
+                                  fx
+                                </span>
+                              )}
+                              <span className="min-w-0 truncate">{display}</span>
+                            </span>
+                          ) : (
+                            display
+                          )}
                         </td>
                       );
                     })}

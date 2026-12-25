@@ -17,6 +17,7 @@ import {
 } from '../spreadsheet/mergeUtils';
 import {
   findTableByName,
+  getTableColumnFormat,
   getTableDataBounds,
   getTableTheme,
   isTableColumnCalculated,
@@ -38,6 +39,7 @@ import type {
   SheetData,
   SpillRangeInfo,
 } from '../spreadsheet/types';
+import { TableFormatIcon, getTableFormatMeta } from './TableColumnFormatPopover';
 import { FloatingChartsLayer } from './FloatingChartsLayer';
 
 const FORMULA_REF_COLORS = [
@@ -264,6 +266,7 @@ interface SpreadsheetGridProps {
   onCornerContextMenu?: (e: React.MouseEvent) => void;
   onChartContextMenu?: (e: React.MouseEvent, chartId: string) => void;
   onQuickAddTableColumn?: (tableId: string) => void;
+  onOpenTableFormatMenu?: (tableId: string, col: number, anchorRect: DOMRect) => void;
   editSelectAllSeq?: number;
 }
 
@@ -355,6 +358,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onCornerContextMenu,
   onChartContextMenu,
   onQuickAddTableColumn,
+  onOpenTableFormatMenu,
   editSelectAllSeq = 0,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1486,6 +1490,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const isTableCalcHeaderCell = Boolean(
                     isTableHeaderCell && cellTable && isTableColumnCalculated(cellTable, c),
                   );
+                  const tableColFormat =
+                    isTableHeaderCell && cellTable
+                      ? getTableColumnFormat(cellTable, c)
+                      : undefined;
                   const isTableTotalsCell = Boolean(
                     cellTable && cellTable.showTotalsRow && r === cellTable.range.maxRow,
                   );
@@ -1711,6 +1719,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       }}
                       style={tdStyle}
                       className={`relative border-b border-r border-slate-200 px-2 py-0 text-[13px] leading-tight align-middle tabular-nums ${
+                        isTableHeaderCell ? 'group/tblhdr' : ''
+                      } ${
                         showTableAddColBtn
                           ? isFrozenRow
                             ? 'sticky z-[17]'
@@ -1802,7 +1812,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         )
                       ) : (
                         <>
-                          {isTableCalcHeaderCell ? (
+                          {isTableHeaderCell && cellTable && (tableColFormat || onOpenTableFormatMenu || isTableCalcHeaderCell) ? (
                             <span
                               className={`flex w-full min-w-0 items-center gap-1 overflow-hidden min-h-[1em] ${
                                 align === 'right'
@@ -1820,18 +1830,81 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                                     : ''
                               }`}
                             >
-                              <span
-                                className={`inline-flex shrink-0 items-center justify-center rounded-[3px] px-[3px] py-[1px] font-mono text-[9.5px] font-bold italic leading-none tracking-tight ${
-                                  style?.bg
-                                    ? 'border border-current/30 opacity-85'
-                                    : 'bg-white/18 text-white ring-1 ring-inset ring-white/30'
-                                }`}
-                                aria-hidden="true"
-                              >
-                                fx
-                              </span>
+                              {onOpenTableFormatMenu ? (
+                                <button
+                                  type="button"
+                                  data-table-format-btn={`${cellTable.id}:${c}`}
+                                  aria-label={`Column format for ${display || colIndexToLetter(c)}: ${getTableFormatMeta(tableColFormat).label}`}
+                                  title={
+                                    tableColFormat
+                                      ? `Format: ${getTableFormatMeta(tableColFormat).label} — click to change`
+                                      : 'Format: Auto — click to set column format'
+                                  }
+                                  onMouseDown={(e) => {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                  }}
+                                  onTouchStart={(e) => {
+                                    e.stopPropagation();
+                                  }}
+                                  onDoubleClick={(e) => {
+                                    e.stopPropagation();
+                                  }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenTableFormatMenu(
+                                      cellTable.id,
+                                      c,
+                                      e.currentTarget.getBoundingClientRect(),
+                                    );
+                                  }}
+                                  className={`inline-flex shrink-0 items-center justify-center rounded-[4px] transition-all cursor-pointer ${
+                                    tableColFormat
+                                      ? style?.bg
+                                        ? 'h-[17px] min-w-[17px] px-[2px] border border-current/30 bg-black/5 opacity-95 hover:bg-black/10'
+                                        : 'h-[17px] min-w-[17px] px-[2px] bg-white/20 text-white ring-1 ring-inset ring-white/30 hover:bg-white/30'
+                                      : style?.bg
+                                        ? 'h-[17px] min-w-[17px] px-[2px] opacity-40 group-hover/tblhdr:opacity-85 hover:bg-black/10'
+                                        : 'h-[17px] min-w-[17px] px-[2px] text-white/80 opacity-45 group-hover/tblhdr:opacity-100 hover:bg-white/20'
+                                  }`}
+                                >
+                                  <TableFormatIcon
+                                    format={tableColFormat ?? 'auto'}
+                                    className="h-[10.5px] w-[10.5px]"
+                                  />
+                                </button>
+                              ) : tableColFormat ? (
+                                <span
+                                  className={`inline-flex shrink-0 items-center justify-center rounded-[4px] ${
+                                    style?.bg
+                                      ? 'h-[17px] min-w-[17px] px-[2px] border border-current/30 opacity-90'
+                                      : 'h-[17px] min-w-[17px] px-[2px] bg-white/20 text-white ring-1 ring-inset ring-white/30'
+                                  }`}
+                                  title={`Format: ${getTableFormatMeta(tableColFormat).label}`}
+                                  aria-hidden="true"
+                                >
+                                  <TableFormatIcon
+                                    format={tableColFormat}
+                                    className="h-[10.5px] w-[10.5px]"
+                                  />
+                                </span>
+                              ) : null}
+                              {isTableCalcHeaderCell && (
+                                <span
+                                  className={`inline-flex shrink-0 items-center justify-center rounded-[3px] px-[3px] py-[1px] font-mono text-[9.5px] font-bold italic leading-none tracking-tight ${
+                                    style?.bg
+                                      ? 'border border-current/30 opacity-85'
+                                      : 'bg-white/18 text-white ring-1 ring-inset ring-white/30'
+                                  }`}
+                                  aria-hidden="true"
+                                >
+                                  fx
+                                </span>
+                              )}
                               <span className="min-w-0 truncate">{display}</span>
-                              <span className="sr-only"> (calculated field)</span>
+                              {isTableCalcHeaderCell && (
+                                <span className="sr-only"> (calculated field)</span>
+                              )}
                             </span>
                           ) : (
                             <span
