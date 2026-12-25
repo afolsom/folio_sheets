@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDownSquare,
   ChevronRight,
+  ListPlus,
   Plus,
   Trash2,
   X,
@@ -36,6 +37,7 @@ interface DropdownManagerBarProps {
   onDeleteDropdown: (dropdownId: string) => void;
   onApplyToSelection: (dropdownId: string) => void;
   onRemoveFromSelection: () => void;
+  onOpenFromRange?: (mode: 'create' | 'add', targetDropdownId?: string | null) => void;
   onClose: () => void;
 }
 
@@ -55,6 +57,7 @@ export const DropdownManagerBar: React.FC<DropdownManagerBarProps> = ({
   onDeleteDropdown,
   onApplyToSelection,
   onRemoveFromSelection,
+  onOpenFromRange,
   onClose,
 }) => {
   const active = activeDropdownId
@@ -305,6 +308,20 @@ export const DropdownManagerBar: React.FC<DropdownManagerBarProps> = ({
                 <Plus className="h-3.5 w-3.5" />
                 <span>New dropdown</span>
               </button>
+              {onOpenFromRange && (
+                <button
+                  type="button"
+                  onClick={() => onOpenFromRange('create', null)}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52]/40 hover:bg-[#ECFDF5] hover:text-[#065F46] transition-colors cursor-pointer"
+                >
+                  <ListPlus className="h-3.5 w-3.5" />
+                  <span>
+                    {selectedCellCount > 1
+                      ? `From selection (${selectedCellCount} cells)`
+                      : 'From selection'}
+                  </span>
+                </button>
+              )}
               {selectionHasDropdown && (
                 <button
                   type="button"
@@ -517,6 +534,20 @@ export const DropdownManagerBar: React.FC<DropdownManagerBarProps> = ({
                   <Plus className="h-3 w-3" />
                 </button>
               </form>
+              {onOpenFromRange && (
+                <button
+                  type="button"
+                  onClick={() => onOpenFromRange('add', active.id)}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:border-[#0D6E52]/40 hover:bg-[#ECFDF5] hover:text-[#065F46] transition-colors cursor-pointer"
+                >
+                  <ListPlus className="h-3.5 w-3.5" />
+                  <span>
+                    {selectedCellCount > 1
+                      ? `Add distinct from selection (${selectedCellCount})`
+                      : 'Add from selection'}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-2.5 py-2 shrink-0">

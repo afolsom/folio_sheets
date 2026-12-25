@@ -244,3 +244,155 @@ export function sanitizeWorkbookDropdowns(raw: unknown): CellDropdown[] {
 
   return out;
 }
+
+export const MAX_DROPDOWN_RANGE_OPTIONS = 200;
+
+const ERROR_TEXT_RE = /^#(REF|DIV\/0|VALUE|NAME\?|N\/A|ERROR|SPILL|NUM|NULL)!?$/i;
+const NATURAL_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+export interface DistinctValuesExtraction {
+  values: string[];
+  totalDistinct: number;
+  truncated: boolean;
+  totalCells: number;
+  skippedBlanks: number;
+  skippedErrors: number;
+  rangeLabel: string;
+  suggestedName: string;
+}
+
+/**
+ * Generates a unique dropdown name from a preferred label (or falls back to "Dropdown").
+ */
+export function makeUniqueDropdownName(
+  preferred: string | undefined,
+  existingNames: string[] = [],
+): string {
+  const lower = new Set(existingNames.map((n) => n.trim().toLowerCase()));
+  const base = preferred?.trim() || 'Dropdown';
+  if (!lower.has(base.toLowerCase())) return base;
+  let idx = 2;
+  while (lower.has(`${base} ${idx}`.toLowerCase())) {
+    idx++;
+  }
+  return `${base} ${idx}`;
+}
+
+/**
+ * Extracts trimmed, case-insensitively deduplicated, natural A–Z sorted values
+ * from one or more normalized cell ranges while skipping blank cells and formula errors.
+ * Uses a sparse scan when the selection is larger than the populated cell map.
+ */
+export function extractDistinctValuesFromRanges(params: {
+  cells: Record<string, { raw: string; style?: unknown }>;
+  ranges: Array<{ minRow: number; maxRow: number; minCol: number; maxCol: number }>;
+  getDisplayValue: (row: number, col: number, key: string) => string | null;
+  parseKey: (key: string) => { row: number; col: number } | null;
+  makeKey: (row: number, col: number) => string;
+  formatRange: (range: { minRow: number; maxRow: number; minCol: number; maxCol: number }) => string;
+  preferredName?: string;
+  existingNames?: string[];
+  maxOptions?: number;
+}): DistinctValuesExtraction {
+  const {
+    cells,
+    ranges,
+    getDisplayValue,
+    parseKey,
+    makeKey,
+    formatRange,
+    preferredName,
+    existingNames = [],
+    maxOptions = MAX_DROPDOWN_RANGE_OPTIONS,
+  } = params;
+
+  let totalCells = 0;
+  for (const r of ranges) {
+    totalCells += (r.maxRow - r.minRow + 1) * (r.maxCol - r.minCol + 1);
+  }
+
+  const deduped = new Map<string, string>();
+  let skippedBlanks = 0;
+  let skippedErrors = 0;
+  let visitedNonEmpty = 0;
+
+  const processCell = (row: number, col: number, key: string) => {
+    const text = getDisplayValue(row, col, key);
+    if (text === null) {
+      skippedBlanks++;
+      return;
+    }
+    const trimmed = text.trim();
+    if (!trimmed) {
+      skippedBlanks++;
+      return;
+    }
+    if (ERROR_TEXT_RE.test(trimmed)) {
+      skippedErrors++;
+      return;
+    }
+    visitedNonEmpty++;
+    const lower = trimmed.toLowerCase();
+    if (!deduped.has(lower)) {
+      deduped.set(lower, trimmed);
+    }
+  };
+
+  const cellEntries = Object.keys(cells);
+  if (totalCells > cellEntries.length) {
+    // Sparse scan: avoids iterating empty rows/columns on full-column or select-all selections
+    for (const k of cellEntries) {
+      const ref = parseKey(k);
+      if (!ref) continue;
+      if (
+        ranges.some(
+          (n) =>
+            ref.row >= n.minRow &&
+            ref.row <= n.maxRow &&
+            ref.col >= n.minCol &&
+            ref.col <= n.maxCol,
+        )
+      ) {
+        processCell(ref.row, ref.col, k);
+      }
+    }
+    skippedBlanks = Math.max(0, totalCells - visitedNonEmpty - skippedErrors);
+  } else {
+    for (const n of ranges) {
+      for (let r = n.minRow; r <= n.maxRow; r++) {
+        for (let c = n.minCol; c <= n.maxCol; c++) {
+          processCell(r, c, makeKey(r, c));
+        }
+      }
+    }
+  }
+
+  const sorted = Array.from(deduped.values()).sort((a, b) =>
+    NATURAL_COLLATOR.compare(a, b),
+  );
+  const totalDistinct = sorted.length;
+  const truncated = totalDistinct > maxOptions;
+  const values = truncated ? sorted.slice(0, maxOptions) : sorted;
+
+  const rangeLabel =
+    ranges.length === 0
+      ? ''
+      : ranges.length === 1
+        ? formatRange(ranges[0])
+        : `${formatRange(ranges[0])}, +${ranges.length - 1} more`;
+
+  return {
+    values,
+    totalDistinct,
+    truncated,
+    totalCells,
+    skippedBlanks,
+    skippedErrors,
+    rangeLabel,
+    suggestedName: makeUniqueDropdownName(preferredName, existingNames),
+  };
+}
+

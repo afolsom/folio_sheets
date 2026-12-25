@@ -20,6 +20,7 @@ import {
   FunctionSquare,
   HelpCircle,
   LayoutDashboard,
+  ListPlus,
   Menu,
   Merge,
   Moon,
@@ -49,6 +50,10 @@ import {
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CellDropdownPopover } from './components/CellDropdownPopover';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
+import {
+  DropdownFromRangeModal,
+  type DropdownFromRangeCommitPayload,
+} from './components/DropdownFromRangeModal';
 import { DropdownManagerBar } from './components/DropdownManagerBar';
 import { FileSidebar } from './components/FileSidebar';
 import { FilterPopover } from './components/FilterPopover';
@@ -57,10 +62,12 @@ import {
   getTableFormatMeta,
 } from './components/TableColumnFormatPopover';
 import {
+  type DistinctValuesExtraction,
   computeDropdownUsageCounts,
   createDefaultDropdown,
   createDropdownId,
   createDropdownOptionId,
+  extractDistinctValuesFromRanges,
   findDropdownById,
   getDropdownColorPreset,
   pickNextDropdownColor,
@@ -468,6 +475,19 @@ export default function App() {
   } | null>(null);
   const [editSelectAllSeq, setEditSelectAllSeq] = useState(0);
   const [dropdownManagerOpen, setDropdownManagerOpen] = useState(false);
+  const [dropdownFromRangeState, setDropdownFromRangeState] = useState<{
+    open: boolean;
+    mode: 'create' | 'add';
+    targetDropdownId: string | null;
+    ranges: NormalizedRange[];
+    extraction: DistinctValuesExtraction | null;
+  }>({
+    open: false,
+    mode: 'create',
+    targetDropdownId: null,
+    ranges: [],
+    extraction: null,
+  });
   const [dropdownAnchorRect, setDropdownAnchorRect] = useState<DOMRect | null>(null);
   const [activeDropdownId, setActiveDropdownId] = useState<string | null>(null);
   const [dismissedCsvDropdownNoticePath, setDismissedCsvDropdownNoticePath] = useState<string | null>(
@@ -5826,6 +5846,235 @@ export default function App() {
     [doc, activeSheet, getTargetRanges, updateWorkbook, showToast],
   );
 
+  const handleOpenDropdownFromRange = useCallback(
+    (mode: 'create' | 'add', targetDropdownId?: string | null) => {
+      if (!doc || !activeSheet || activeSheet.dashboard) return;
+      const ranges = getTargetRanges();
+      if (ranges.length === 0) return;
+
+      // Infer smart default name from table column header or cell directly above a single-column selection
+      let preferredName: string | undefined;
+      if (ranges.length === 1 && ranges[0].minCol === ranges[0].maxCol) {
+        const { minRow, minCol } = ranges[0];
+        const table = findTableAt(activeSheet.tables, minRow, minCol);
+        if (table?.hasHeaders && minRow >= table.range.minRow) {
+          const hk = cellKey(table.range.minRow, minCol);
+          const hdrEval = evaluated[hk];
+          const hdrCell = activeSheet.cells[hk];
+          const hdrText = (
+            hdrEval !== undefined && hdrEval !== null
+              ? formatDisplayValue(hdrEval, hdrCell?.style)
+              : hdrCell?.raw ?? ''
+          ).trim();
+          if (hdrText && minRow > table.range.minRow) {
+            preferredName = hdrText;
+          }
+        }
+        if (!preferredName && minRow > 0) {
+          const ak = cellKey(minRow - 1, minCol);
+          const aboveEval = evaluated[ak];
+          const aboveCell = activeSheet.cells[ak];
+          const aboveText = (
+            aboveEval !== undefined && aboveEval !== null
+              ? formatDisplayValue(aboveEval, aboveCell?.style)
+              : aboveCell?.raw ?? ''
+          ).trim();
+          if (aboveText && Number.isNaN(Number(aboveText.replace(/[,$%]/g, '')))) {
+            preferredName = aboveText;
+          }
+        }
+      }
+
+      const existingNames = (doc.workbook.dropdowns ?? []).map((d) => d.name);
+      const extraction = extractDistinctValuesFromRanges({
+        cells: activeSheet.cells,
+        ranges,
+        getDisplayValue: (_r, _c, k) => {
+          const evalVal = evaluated[k];
+          const cell = activeSheet.cells[k];
+          if (evalVal !== undefined && evalVal !== null) {
+            return formatDisplayValue(evalVal, cell?.style);
+          }
+          if (!cell) return null;
+          return cell.raw ?? null;
+        },
+        parseKey: (k) => parseCellRef(k),
+        makeKey: cellKey,
+        formatRange: formatRangeA1,
+        preferredName,
+        existingNames,
+      });
+
+      setDropdownManagerOpen(false);
+      setDropdownFromRangeState({
+        open: true,
+        mode: mode === 'add' && (doc.workbook.dropdowns?.length ?? 0) > 0 ? 'add' : 'create',
+        targetDropdownId: targetDropdownId ?? null,
+        ranges,
+        extraction,
+      });
+    },
+    [doc, activeSheet, getTargetRanges, evaluated],
+  );
+
+  const handleCommitDropdownFromRange = useCallback(
+    (payload: DropdownFromRangeCommitPayload) => {
+      if (!doc || !activeSheet) return;
+      const { mode, name, targetDropdownId, selectedLabels, applyToSelection, ranges } = payload;
+
+      let targetName = name.trim() || 'Dropdown';
+      let addedCount = 0;
+      const appliedCellCount = applyToSelection
+        ? ranges.reduce(
+            (sum, n) => sum + (n.maxRow - n.minRow + 1) * (n.maxCol - n.minCol + 1),
+            0,
+          )
+        : 0;
+
+      if (mode === 'create') {
+        const dedupedLabels: string[] = [];
+        const seen = new Set<string>();
+        for (const raw of selectedLabels) {
+          const t = raw.trim();
+          const low = t.toLowerCase();
+          if (!t || seen.has(low)) continue;
+          seen.add(low);
+          dedupedLabels.push(t);
+        }
+        if (dedupedLabels.length === 0) return;
+
+        const created: CellDropdown = {
+          id: createDropdownId(),
+          name: targetName,
+          options: dedupedLabels.map((label, idx) => ({
+            id: createDropdownOptionId(),
+            label,
+            color: pickNextDropdownColor(idx),
+          })),
+        };
+        addedCount = created.options.length;
+
+        updateWorkbook((wb) => {
+          const nextDropdowns = [...(wb.dropdowns ?? []), created];
+          if (!applyToSelection || ranges.length === 0) {
+            return { ...wb, dropdowns: nextDropdowns };
+          }
+          return {
+            ...wb,
+            dropdowns: nextDropdowns,
+            sheets: wb.sheets.map((s) => {
+              if (s.id !== wb.activeSheetId) return s;
+              const cells = { ...s.cells };
+              for (const n of ranges) {
+                for (let r = n.minRow; r <= n.maxRow; r++) {
+                  for (let c = n.minCol; c <= n.maxCol; c++) {
+                    const k = cellKey(r, c);
+                    const cur = cells[k];
+                    cells[k] = {
+                      raw: cur?.raw ?? '',
+                      ...(cur?.style ? { style: cur.style } : {}),
+                      dropdownId: created.id,
+                    };
+                  }
+                }
+              }
+              return { ...s, cells };
+            }),
+          };
+        });
+      } else {
+        if (!targetDropdownId) return;
+        const existing = findDropdownById(doc.workbook.dropdowns, targetDropdownId);
+        if (!existing) return;
+        targetName = existing.name;
+
+        const existingLower = new Set(
+          existing.options.map((o) => o.label.trim().toLowerCase()).filter(Boolean),
+        );
+        const newOptions = [] as CellDropdown['options'];
+        let colorIdx = existing.options.length;
+        for (const raw of selectedLabels) {
+          const t = raw.trim();
+          const low = t.toLowerCase();
+          if (!t || existingLower.has(low)) continue;
+          existingLower.add(low);
+          newOptions.push({
+            id: createDropdownOptionId(),
+            label: t,
+            color: pickNextDropdownColor(colorIdx++),
+          });
+        }
+        addedCount = newOptions.length;
+
+        if (addedCount === 0 && (!applyToSelection || ranges.length === 0)) return;
+
+        updateWorkbook((wb) => {
+          const nextDropdowns =
+            addedCount > 0
+              ? (wb.dropdowns ?? []).map((d) =>
+                  d.id === targetDropdownId
+                    ? { ...d, options: [...d.options, ...newOptions] }
+                    : d,
+                )
+              : (wb.dropdowns ?? []);
+          if (!applyToSelection || ranges.length === 0) {
+            return { ...wb, dropdowns: nextDropdowns };
+          }
+          return {
+            ...wb,
+            dropdowns: nextDropdowns,
+            sheets: wb.sheets.map((s) => {
+              if (s.id !== wb.activeSheetId) return s;
+              const cells = { ...s.cells };
+              for (const n of ranges) {
+                for (let r = n.minRow; r <= n.maxRow; r++) {
+                  for (let c = n.minCol; c <= n.maxCol; c++) {
+                    const k = cellKey(r, c);
+                    const cur = cells[k];
+                    cells[k] = {
+                      raw: cur?.raw ?? '',
+                      ...(cur?.style ? { style: cur.style } : {}),
+                      dropdownId: targetDropdownId,
+                    };
+                  }
+                }
+              }
+              return { ...s, cells };
+            }),
+          };
+        });
+      }
+
+      const isDelimitedFile = doc.fileType === 'csv' || doc.fileType === 'tsv';
+      if (isDelimitedFile) {
+        setDismissedCsvDropdownNoticePath((prev) => (prev === doc.path ? null : prev));
+      }
+
+      if (isDelimitedFile) {
+        showToast(`Updated “${targetName}” — save as a workbook to keep dropdowns`);
+      } else if (mode === 'create') {
+        showToast(
+          applyToSelection && appliedCellCount > 0
+            ? `Created “${targetName}” with ${addedCount} ${addedCount === 1 ? 'option' : 'options'} and applied to ${appliedCellCount} ${appliedCellCount === 1 ? 'cell' : 'cells'}`
+            : `Created “${targetName}” with ${addedCount} ${addedCount === 1 ? 'option' : 'options'}`,
+        );
+      } else if (addedCount > 0) {
+        showToast(
+          applyToSelection && appliedCellCount > 0
+            ? `Added ${addedCount} ${addedCount === 1 ? 'value' : 'values'} to “${targetName}” and applied to ${appliedCellCount} ${appliedCellCount === 1 ? 'cell' : 'cells'}`
+            : `Added ${addedCount} ${addedCount === 1 ? 'value' : 'values'} to “${targetName}”`,
+        );
+      } else {
+        showToast(
+          appliedCellCount === 1
+            ? `Applied “${targetName}” dropdown to cell`
+            : `Applied “${targetName}” dropdown to ${appliedCellCount} cells`,
+        );
+      }
+    },
+    [doc, activeSheet, updateWorkbook, showToast],
+  );
+
   const handleRenameDropdown = useCallback(
     (dropdownId: string, name: string) => {
       updateWorkbook((wb) => ({
@@ -6623,6 +6872,7 @@ export default function App() {
         tableModalState.open ||
         dataEntryOpen ||
         pivotModalState.open ||
+        dropdownFromRangeState.open ||
         sendToSqliteState.open ||
         shareModalOpen ||
         sqliteOpen
@@ -7044,6 +7294,7 @@ export default function App() {
         tableModalState.open ||
         dataEntryOpen ||
         pivotModalState.open ||
+        dropdownFromRangeState.open ||
         sendToSqliteState.open ||
         shareModalOpen ||
         sqliteOpen
@@ -8561,6 +8812,7 @@ export default function App() {
                   onDeleteDropdown={handleDeleteDropdown}
                   onApplyToSelection={handleApplyDropdownToSelection}
                   onRemoveFromSelection={handleRemoveDropdownFromSelection}
+                  onOpenFromRange={handleOpenDropdownFromRange}
                   onClose={() => setDropdownManagerOpen(false)}
                 />
               )}
@@ -9973,6 +10225,19 @@ export default function App() {
         )}
       </Suspense>
 
+      {dropdownFromRangeState.open && (
+        <DropdownFromRangeModal
+          open={dropdownFromRangeState.open}
+          initialMode={dropdownFromRangeState.mode}
+          initialTargetDropdownId={dropdownFromRangeState.targetDropdownId}
+          dropdowns={workbookDropdowns}
+          ranges={dropdownFromRangeState.ranges}
+          extraction={dropdownFromRangeState.extraction}
+          onConfirm={handleCommitDropdownFromRange}
+          onClose={() => setDropdownFromRangeState((prev) => ({ ...prev, open: false }))}
+        />
+      )}
+
       {/* Range Filter Column Popover */}
       {openFilterMenu && activeSheet && activeAutoFilter && (
         <FilterPopover
@@ -10170,6 +10435,22 @@ export default function App() {
               icon: <Plus className="h-3.5 w-3.5" />,
               onSelect: () => handleCreateDropdown(true),
             },
+            {
+              id: 'create-dd-from-range',
+              label: 'Create dropdown from selection…',
+              icon: <ListPlus className="h-3.5 w-3.5" />,
+              onSelect: () => handleOpenDropdownFromRange('create', null),
+            },
+            ...(workbookDropdowns.length > 0
+              ? [
+                  {
+                    id: 'add-dd-from-range',
+                    label: 'Add distinct values to dropdown…',
+                    icon: <ListPlus className="h-3.5 w-3.5" />,
+                    onSelect: () => handleOpenDropdownFromRange('add', workbookDropdowns[0].id),
+                  } satisfies ContextMenuItem,
+                ]
+              : []),
             {
               id: 'manage-dd',
               label: 'Manage dropdowns…',
