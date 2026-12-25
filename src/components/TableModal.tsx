@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { findDropdownById, getTableColumnDropdownId } from '../spreadsheet/dropdownUtils';
 import { cellKey, shiftFormula } from '../spreadsheet/formulaEngine';
 import {
   TABLE_THEME_LIST,
@@ -346,16 +347,48 @@ export const TableModal: React.FC<TableModalProps> = ({
   const distinctOptionsByCol = useMemo(() => {
     const map: Record<number, string[]> = {};
     if (!selectedEntry || tab !== 'add-row') return map;
+    const validDropdownIds = new Set((workbook.dropdowns ?? []).map((d) => d.id));
     for (const field of inputFields) {
-      map[field.col] = getDistinctFieldValues(
+      const existingValues = getDistinctFieldValues(
         selectedEntry.table,
         selectedEntry.sheet,
         field.col,
         selectedEvaluated,
       );
+      const colDropdownId =
+        validDropdownIds.size > 0
+          ? getTableColumnDropdownId(
+              selectedEntry.sheet,
+              selectedEntry.table,
+              field.col,
+              validDropdownIds,
+            )
+          : undefined;
+      const colDropdown = findDropdownById(workbook.dropdowns, colDropdownId);
+      if (!colDropdown || colDropdown.options.length === 0) {
+        map[field.col] = existingValues;
+        continue;
+      }
+      const seen = new Set<string>();
+      const merged: string[] = [];
+      for (const opt of colDropdown.options) {
+        const label = opt.label.trim();
+        if (!label) continue;
+        const key = label.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(label);
+      }
+      for (const val of existingValues) {
+        const key = val.trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        merged.push(val);
+      }
+      map[field.col] = merged;
     }
     return map;
-  }, [selectedEntry, tab, inputFields, selectedEvaluated]);
+  }, [selectedEntry, tab, inputFields, selectedEvaluated, workbook.dropdowns]);
 
   if (!open) return null;
 

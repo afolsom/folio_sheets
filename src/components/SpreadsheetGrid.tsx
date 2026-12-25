@@ -29,8 +29,10 @@ import {
   parseDateOrTimestamp,
   toDateInputValue,
 } from '../spreadsheet/dateFunctions';
+import { getDropdownColorPreset } from '../spreadsheet/dropdownUtils';
 import type {
   CellAddress,
+  CellDropdown,
   ChartLayout,
   EvalValue,
   NormalizedRange,
@@ -267,6 +269,8 @@ interface SpreadsheetGridProps {
   onChartContextMenu?: (e: React.MouseEvent, chartId: string) => void;
   onQuickAddTableColumn?: (tableId: string) => void;
   onOpenTableFormatMenu?: (tableId: string, col: number, anchorRect: DOMRect) => void;
+  dropdowns?: CellDropdown[];
+  onOpenCellDropdown?: (addr: CellAddress, dropdownId: string, anchorRect: DOMRect) => void;
   editSelectAllSeq?: number;
 }
 
@@ -359,8 +363,26 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onChartContextMenu,
   onQuickAddTableColumn,
   onOpenTableFormatMenu,
+  dropdowns,
+  onOpenCellDropdown,
   editSelectAllSeq = 0,
 }) => {
+  const dropdownById = useMemo(() => {
+    const map = new Map<
+      string,
+      { dropdown: CellDropdown; optionsByLower: Map<string, CellDropdown['options'][number]> }
+    >();
+    if (!dropdowns) return map;
+    for (const dd of dropdowns) {
+      const optionsByLower = new Map<string, CellDropdown['options'][number]>();
+      for (const opt of dd.options) {
+        const key = opt.label.trim().toLowerCase();
+        if (key && !optionsByLower.has(key)) optionsByLower.set(key, opt);
+      }
+      map.set(dd.id, { dropdown: dd, optionsByLower });
+    }
+    return map;
+  }, [dropdowns]);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [draggingSelect, setDraggingSelect] = useState(false);
@@ -1678,6 +1700,21 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     mergeEndCol >= selectedPivotRange.minCol;
 
                   const display = formatDisplayValue(val, style);
+                  const dropdownEntry =
+                    cell?.dropdownId && !isTableHeaderCell
+                      ? dropdownById.get(cell.dropdownId)
+                      : undefined;
+                  const cellDropdown = dropdownEntry?.dropdown;
+                  const dropdownOpt =
+                    dropdownEntry && !cell?.raw?.startsWith('=') && display !== ''
+                      ? dropdownEntry.optionsByLower.get(display.trim().toLowerCase())
+                      : undefined;
+                  const dropdownPreset = dropdownOpt
+                    ? getDropdownColorPreset(dropdownOpt.color)
+                    : undefined;
+                  const showDropdownTrigger = Boolean(
+                    cellDropdown && onOpenCellDropdown && !isFilterHeaderCell,
+                  );
                   const temporalHint =
                     temporalFmt && !cell?.raw?.startsWith('=')
                       ? temporalFmt === 'date'
@@ -1694,7 +1731,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       ? `Spilled from ${spilledFrom[k]}`
                       : isTableCalcHeaderCell
                         ? `${display || colIndexToLetter(c)} — Calculated field (formula carries down automatically)`
-                        : temporalHint;
+                        : cellDropdown
+                          ? `${cellDropdown.name}${display ? `: ${display}` : ''} — click arrow to choose`
+                          : temporalHint;
 
                   return (
                     <td
@@ -1714,8 +1753,22 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         e.stopPropagation();
                         onCellContextMenu(e, { row: r, col: c });
                       }}
-                      onDoubleClick={() => {
-                        if (!isFormulaMode) onStartEdit({ row: r, col: c });
+                      onDoubleClick={(e) => {
+                        if (isFormulaMode) return;
+                        if (
+                          cellDropdown &&
+                          onOpenCellDropdown &&
+                          !cell?.raw?.startsWith('=') &&
+                          !isTableHeaderCell
+                        ) {
+                          onOpenCellDropdown(
+                            { row: r, col: c },
+                            cellDropdown.id,
+                            e.currentTarget.getBoundingClientRect(),
+                          );
+                          return;
+                        }
+                        onStartEdit({ row: r, col: c });
                       }}
                       style={tdStyle}
                       className={`relative border-b border-r border-slate-200 px-2 py-0 text-[13px] leading-tight align-middle tabular-nums ${
@@ -1915,11 +1968,59 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                                     : 'pr-6'
                                   : showTableAddColBtn && isLastSheetCol
                                     ? 'pr-7'
-                                    : ''
+                                    : showDropdownTrigger
+                                      ? 'pr-5'
+                                      : ''
                               }`}
                             >
-                              {display}
+                              {dropdownPreset && display !== '' ? (
+                                <span
+                                  className="inline-flex max-w-full items-center truncate rounded-full border px-2 py-[1px] text-[12px] font-medium leading-tight align-middle"
+                                  style={{
+                                    backgroundColor: dropdownPreset.bg,
+                                    borderColor: dropdownPreset.border,
+                                    color: dropdownPreset.text,
+                                  }}
+                                >
+                                  {display}
+                                </span>
+                              ) : (
+                                display
+                              )}
                             </span>
+                          )}
+                          {showDropdownTrigger && cellDropdown && onOpenCellDropdown && (
+                            <button
+                              type="button"
+                              data-cell-dropdown-btn={k}
+                              aria-label={`Open ${cellDropdown.name} dropdown`}
+                              title={`${cellDropdown.name} — choose option`}
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                e.preventDefault();
+                              }}
+                              onTouchStart={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const tdEl = e.currentTarget.closest('td');
+                                const rect = (tdEl ?? e.currentTarget).getBoundingClientRect();
+                                onOpenCellDropdown({ row: r, col: c }, cellDropdown.id, rect);
+                              }}
+                              className={`absolute right-0.5 top-1/2 -translate-y-1/2 z-[14] flex items-center justify-center rounded border transition-colors cursor-pointer ${
+                                isTouch ? 'h-5 w-5' : 'h-[17px] w-[17px]'
+                              } ${
+                                isActive
+                                  ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#0D6E52] hover:bg-[#D1FAE5]'
+                                  : 'border-slate-200/90 bg-white/90 text-slate-400 hover:border-[#0D6E52]/40 hover:bg-[#ECFDF5] hover:text-[#0D6E52]'
+                              }`}
+                            >
+                              <ChevronDown className="h-3 w-3" strokeWidth={2.3} />
+                            </button>
                           )}
                           {showTableAddColBtn && cellTable && onQuickAddTableColumn && (
                             <button

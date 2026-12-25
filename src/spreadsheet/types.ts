@@ -36,9 +36,24 @@ export interface CellStyle {
   borders?: CellBorders;
 }
 
+export interface DropdownOption {
+  id: string;
+  label: string;
+  /** Optional color preset ID (e.g. 'emerald', 'sky', 'amber', 'rose') */
+  color?: string;
+}
+
+export interface CellDropdown {
+  id: string;
+  name: string;
+  options: DropdownOption[];
+}
+
 export interface CellData {
   raw: string;
   style?: CellStyle;
+  /** Optional reference to a workbook-level CellDropdown definition */
+  dropdownId?: string;
 }
 
 export interface SheetSqlSource {
@@ -310,6 +325,8 @@ export interface WorkbookData {
   sheets: SheetData[];
   activeSheetId: string;
   updatedAt: string;
+  /** Reusable cell dropdown definitions shared across all sheets in this workbook */
+  dropdowns?: CellDropdown[];
 }
 
 export interface CellAddress {

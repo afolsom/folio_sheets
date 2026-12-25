@@ -3363,7 +3363,15 @@ export function serializeWorkbookContent(
   return serializeDelimited(active, fileType === 'tsv' ? '\t' : ',', false);
 }
 
-export function buildCellData(raw: string, existingStyle?: CellStyle): CellData | undefined {
-  if (raw === '' && !existingStyle) return undefined;
-  return existingStyle ? { raw, style: existingStyle } : { raw };
+export function buildCellData(
+  raw: string,
+  existingStyle?: CellStyle,
+  existingDropdownId?: string,
+): CellData | undefined {
+  if (raw === '' && !existingStyle && !existingDropdownId) return undefined;
+  return {
+    raw,
+    ...(existingStyle ? { style: existingStyle } : {}),
+    ...(existingDropdownId ? { dropdownId: existingDropdownId } : {}),
+  };
 }

@@ -7,6 +7,7 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronDownSquare,
   ChevronRight,
   ClipboardPaste,
   Code2,
@@ -46,13 +47,23 @@ import {
   X,
 } from 'lucide-react';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CellDropdownPopover } from './components/CellDropdownPopover';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
+import { DropdownManagerBar } from './components/DropdownManagerBar';
 import { FileSidebar } from './components/FileSidebar';
 import { FilterPopover } from './components/FilterPopover';
 import {
   TableColumnFormatPopover,
   getTableFormatMeta,
 } from './components/TableColumnFormatPopover';
+import {
+  computeDropdownUsageCounts,
+  createDefaultDropdown,
+  createDropdownOptionId,
+  findDropdownById,
+  getDropdownColorPreset,
+  getTableColumnDropdownId,
+} from './spreadsheet/dropdownUtils';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -431,6 +442,15 @@ export default function App() {
   const [selectedChartId, setSelectedChartId] = useState<string | null>(null);
   const [editingChartId, setEditingChartId] = useState<string | null>(null);
   const [editSelectAllSeq, setEditSelectAllSeq] = useState(0);
+  const [dropdownManagerOpen, setDropdownManagerOpen] = useState(false);
+  const [dropdownAnchorRect, setDropdownAnchorRect] = useState<DOMRect | null>(null);
+  const [activeDropdownId, setActiveDropdownId] = useState<string | null>(null);
+  const [cellDropdownPopover, setCellDropdownPopover] = useState<{
+    row: number;
+    col: number;
+    dropdownId: string;
+    rect: DOMRect;
+  } | null>(null);
   const [functionDocsState, setFunctionDocsState] = useState<{
     open: boolean;
     tab: 'features' | 'functions' | 'shortcuts';
@@ -791,9 +811,16 @@ export default function App() {
   useEffect(() => {
     setOpenFilterMenu(null);
     setOpenTableFormatMenu(null);
+    setCellDropdownPopover(null);
     setSelectedCols([]);
     setSelectedRows([]);
   }, [doc?.path, doc?.workbook.activeSheetId]);
+
+  useEffect(() => {
+    setDropdownManagerOpen(false);
+    setActiveDropdownId(null);
+    setDropdownAnchorRect(null);
+  }, [doc?.path]);
 
   useEffect(() => {
     setAddressDraft(selectedColsDisplayLabel);
@@ -1610,6 +1637,10 @@ export default function App() {
     setSelectedCols([]);
     setOpenFilterMenu(null);
     setOpenTableFormatMenu(null);
+    setCellDropdownPopover(null);
+    setDropdownManagerOpen(false);
+    setActiveDropdownId(null);
+    setDropdownAnchorRect(null);
     setHistory([]);
     setFuture([]);
   };
@@ -2414,6 +2445,15 @@ export default function App() {
         }
         fillCalculatedFieldsForRows(target, insertAt, insertAt, cells, shiftFormula, false);
         applyColumnFormatsForRows(target, insertAt, insertAt, cells, { force: false });
+        const validDropdownIds = new Set((doc?.workbook.dropdowns ?? []).map((d) => d.id));
+        if (validDropdownIds.size > 0) {
+          for (let col = target.range.minCol; col <= target.range.maxCol; col++) {
+            const inheritedId = getTableColumnDropdownId(sheet, target, col, validDropdownIds);
+            if (!inheritedId) continue;
+            const k = cellKey(insertAt, col);
+            cells[k] = { raw: cells[k]?.raw ?? '', ...(cells[k]?.style ? { style: cells[k].style } : {}), dropdownId: inheritedId };
+          }
+        }
         return {
           ...sheet,
           rowCount: nextRowCount,
@@ -2432,7 +2472,7 @@ export default function App() {
       });
       showToast(`Added row to "${target.name}"`);
     },
-    [activeSheet, showToast, updateActiveSheet],
+    [activeSheet, doc?.workbook.dropdowns, showToast, updateActiveSheet],
   );
 
   const handleAddTableRowWithValues = useCallback(
@@ -2513,6 +2553,21 @@ export default function App() {
           // Carry down formulas for any calculated fields into the newly added/populated row
           fillCalculatedFieldsForRows(liveTable, insertAt, insertAt, cells, shiftFormula, false);
           applyColumnFormatsForRows(liveTable, insertAt, insertAt, cells, { force: false });
+          const validDropdownIds = new Set((wb.dropdowns ?? []).map((d) => d.id));
+          if (validDropdownIds.size > 0) {
+            for (let col = liveTable.range.minCol; col <= liveTable.range.maxCol; col++) {
+              const inheritedId = getTableColumnDropdownId(s, liveTable, col, validDropdownIds);
+              if (!inheritedId) continue;
+              const k = cellKey(insertAt, col);
+              if (!cells[k]?.dropdownId) {
+                cells[k] = {
+                  raw: cells[k]?.raw ?? '',
+                  ...(cells[k]?.style ? { style: cells[k].style } : {}),
+                  dropdownId: inheritedId,
+                };
+              }
+            }
+          }
 
           const nextMaxRow = reuseRow ? liveTable.range.maxRow : liveTable.range.maxRow + 1;
           const nextRowCount = Math.max(s.rowCount, nextMaxRow + 1);
@@ -4310,7 +4365,7 @@ export default function App() {
       if ((existing?.raw ?? '') !== editValue) {
         // Compute table extensions synchronously so toast never drops under React 19 batching
         const previewCells = { ...activeSheet.cells };
-        const previewUpdated = buildCellData(editValue, existing?.style);
+        const previewUpdated = buildCellData(editValue, existing?.style, existing?.dropdownId);
         if (previewUpdated) previewCells[k] = previewUpdated;
         else delete previewCells[k];
         const previewExt = extendTablesForBottomRange(
@@ -4328,7 +4383,7 @@ export default function App() {
 
         updateActiveSheet((sheet) => {
           const cells = { ...sheet.cells };
-          const updated = buildCellData(editValue, existing?.style);
+          const updated = buildCellData(editValue, existing?.style, existing?.dropdownId);
           if (updated) cells[k] = updated;
           else delete cells[k];
           const ext = extendTablesForBottomRange(
@@ -4997,8 +5052,15 @@ export default function App() {
             const k = cellKey(r, c);
             const cur = cells[k];
             if (!cur) continue;
-            if (cur.style) cells[k] = { raw: '', style: cur.style };
-            else delete cells[k];
+            if (cur.style || cur.dropdownId) {
+              cells[k] = {
+                raw: '',
+                ...(cur.style ? { style: cur.style } : {}),
+                ...(cur.dropdownId ? { dropdownId: cur.dropdownId } : {}),
+              };
+            } else {
+              delete cells[k];
+            }
           }
         }
       }
@@ -5006,22 +5068,37 @@ export default function App() {
     });
   }, [activeSheet, getTargetRanges, updateActiveSheet]);
 
-  const internalClipboardRef = useRef<string | null>(null);
+  const internalClipboardRef = useRef<{
+    text: string;
+    cells: Array<Array<{ raw: string; dropdownId?: string } | null>>;
+  } | null>(null);
 
   const copySelectionToClipboard = useCallback(
     async (isCut = false) => {
       if (!activeSheet) return;
       const n = normalizeRange(selection);
       const lines: string[] = [];
+      const clipCells: Array<Array<{ raw: string; dropdownId?: string } | null>> = [];
       for (let r = n.minRow; r <= n.maxRow; r++) {
         const vals: string[] = [];
+        const rowClip: Array<{ raw: string; dropdownId?: string } | null> = [];
         for (let c = n.minCol; c <= n.maxCol; c++) {
-          vals.push(activeSheet.cells[cellKey(r, c)]?.raw ?? '');
+          const cellObj = activeSheet.cells[cellKey(r, c)];
+          vals.push(cellObj?.raw ?? '');
+          rowClip.push(
+            cellObj
+              ? {
+                  raw: cellObj.raw,
+                  ...(cellObj.dropdownId ? { dropdownId: cellObj.dropdownId } : {}),
+                }
+              : null,
+          );
         }
         lines.push(vals.join('\t'));
+        clipCells.push(rowClip);
       }
       const text = lines.join('\n');
-      internalClipboardRef.current = text;
+      internalClipboardRef.current = { text, cells: clipCells };
       try {
         await navigator.clipboard.writeText(text);
       } catch {
@@ -5040,6 +5117,10 @@ export default function App() {
   const pasteTextAtSelection = useCallback(
     (text: string) => {
       if (!activeSheet || !text) return;
+      const clip = internalClipboardRef.current;
+      const normalizeClipText = (s: string) => s.replace(/\r\n/g, '\n').replace(/\n$/, '');
+      const matchesInternalClip =
+        clip !== null && normalizeClipText(clip.text) === normalizeClipText(text);
       const rows = parseDelimited(text, text.includes('\t') ? '\t' : ',');
       const startR = selection.start.row;
       const startC = selection.start.col;
@@ -5050,7 +5131,20 @@ export default function App() {
           maxPasteCols = Math.max(maxPasteCols, rVals.length);
           rVals.forEach((val, ci) => {
             const k = cellKey(startR + ri, startC + ci);
-            cells[k] = val === '' ? { raw: '' } : { raw: val, ...(cells[k]?.style ? { style: cells[k].style } : {}) };
+            const prev = cells[k];
+            const clipCell = matchesInternalClip ? clip?.cells[ri]?.[ci] : undefined;
+            const nextDropdownId = matchesInternalClip
+              ? clipCell?.dropdownId
+              : prev?.dropdownId;
+            if (val === '' && !prev?.style && !nextDropdownId) {
+              delete cells[k];
+            } else {
+              cells[k] = {
+                raw: val,
+                ...(prev?.style ? { style: prev.style } : {}),
+                ...(nextDropdownId ? { dropdownId: nextDropdownId } : {}),
+              };
+            }
           });
         });
         const ext = extendTablesForBottomRange(
@@ -5113,7 +5207,7 @@ export default function App() {
       // Fall back to internal clipboard when browser blocks clipboard read
     }
     if (!text && internalClipboardRef.current) {
-      text = internalClipboardRef.current;
+      text = internalClipboardRef.current.text;
     }
     if (!text) {
       showToast('Clipboard is empty');
@@ -5122,6 +5216,365 @@ export default function App() {
     pasteTextAtSelection(text);
     showToast('Pasted');
   }, [activeSheet, pasteTextAtSelection, showToast]);
+
+  // --- Workbook Cell Dropdowns ---
+  const workbookDropdowns = useMemo(
+    () => doc?.workbook.dropdowns ?? [],
+    [doc?.workbook.dropdowns],
+  );
+
+  const dropdownUsageCounts = useMemo(() => {
+    if (!doc || !dropdownManagerOpen) return {};
+    return computeDropdownUsageCounts(doc.workbook);
+  }, [doc?.workbook.dropdowns, doc?.workbook.sheets, dropdownManagerOpen]);
+
+  const isCellContextMenuOpen = contextMenu?.target.kind === 'cell';
+
+  const selectionDropdownStats = useMemo(() => {
+    if (!activeSheet || (!dropdownManagerOpen && !isCellContextMenuOpen)) {
+      return { count: 0, hasDropdown: false };
+    }
+    const ranges = getTargetRanges();
+    let count = 0;
+    for (const n of ranges) {
+      count += (n.maxRow - n.minRow + 1) * (n.maxCol - n.minCol + 1);
+    }
+    if (workbookDropdowns.length === 0) {
+      return { count, hasDropdown: false };
+    }
+    const validIds = new Set(workbookDropdowns.map((d) => d.id));
+    let hasDropdown = false;
+    const cellEntries = Object.entries(activeSheet.cells);
+    if (count > cellEntries.length) {
+      // Sparse scan: faster for full-column, full-row, or select-all selections
+      for (const [key, cell] of cellEntries) {
+        if (!cell.dropdownId || !validIds.has(cell.dropdownId)) continue;
+        const ref = parseCellRef(key);
+        if (!ref) continue;
+        if (
+          ranges.some(
+            (n) =>
+              ref.row >= n.minRow &&
+              ref.row <= n.maxRow &&
+              ref.col >= n.minCol &&
+              ref.col <= n.maxCol,
+          )
+        ) {
+          hasDropdown = true;
+          break;
+        }
+      }
+    } else {
+      for (const n of ranges) {
+        for (let r = n.minRow; r <= n.maxRow && !hasDropdown; r++) {
+          for (let c = n.minCol; c <= n.maxCol; c++) {
+            const id = activeSheet.cells[cellKey(r, c)]?.dropdownId;
+            if (id && validIds.has(id)) {
+              hasDropdown = true;
+              break;
+            }
+          }
+        }
+        if (hasDropdown) break;
+      }
+    }
+    return { count, hasDropdown };
+  }, [activeSheet, getTargetRanges, workbookDropdowns, dropdownManagerOpen, isCellContextMenuOpen]);
+
+  const handleToggleDropdownManager = useCallback((anchorRect?: DOMRect) => {
+    setDropdownManagerOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setDropdownAnchorRect(anchorRect ?? null);
+        // Always start on the clean dropdown list when clicking the toolbar button
+        setActiveDropdownId(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleApplyDropdownToSelection = useCallback(
+    (dropdownId: string) => {
+      if (!activeSheet || !doc) return;
+      const dd = findDropdownById(doc.workbook.dropdowns, dropdownId);
+      if (!dd) return;
+      const targets = getTargetRanges();
+      let count = 0;
+      updateActiveSheet((sheet) => {
+        const cells = { ...sheet.cells };
+        for (const n of targets) {
+          for (let r = n.minRow; r <= n.maxRow; r++) {
+            for (let c = n.minCol; c <= n.maxCol; c++) {
+              const k = cellKey(r, c);
+              const cur = cells[k];
+              cells[k] = {
+                raw: cur?.raw ?? '',
+                ...(cur?.style ? { style: cur.style } : {}),
+                dropdownId,
+              };
+              count++;
+            }
+          }
+        }
+        return { ...sheet, cells };
+      });
+      showToast(
+        count === 1
+          ? `Inserted “${dd.name}” dropdown`
+          : `Inserted “${dd.name}” dropdown into ${count} cells`,
+      );
+    },
+    [activeSheet, doc, getTargetRanges, updateActiveSheet, showToast],
+  );
+
+  const handleRemoveDropdownFromSelection = useCallback(() => {
+    if (!activeSheet) return;
+    const targets = getTargetRanges();
+    let removed = 0;
+    updateActiveSheet((sheet) => {
+      const cells = { ...sheet.cells };
+      for (const n of targets) {
+        for (let r = n.minRow; r <= n.maxRow; r++) {
+          for (let c = n.minCol; c <= n.maxCol; c++) {
+            const k = cellKey(r, c);
+            const cur = cells[k];
+            if (!cur?.dropdownId) continue;
+            removed++;
+            const updated = buildCellData(cur.raw, cur.style, undefined);
+            if (updated) cells[k] = updated;
+            else delete cells[k];
+          }
+        }
+      }
+      return { ...sheet, cells };
+    });
+    if (removed > 0) {
+      showToast(
+        removed === 1 ? 'Removed dropdown from cell' : `Removed dropdown from ${removed} cells`,
+      );
+    }
+  }, [activeSheet, getTargetRanges, updateActiveSheet, showToast]);
+
+  const handleCreateDropdown = useCallback(
+    (applyToSelection: boolean) => {
+      if (!doc) return;
+      const existingNames = (doc.workbook.dropdowns ?? []).map((d) => d.name);
+      const created = createDefaultDropdown(existingNames);
+      const targets = applyToSelection && activeSheet ? getTargetRanges() : [];
+      updateWorkbook((wb) => {
+        const nextDropdowns = [...(wb.dropdowns ?? []), created];
+        if (!applyToSelection || targets.length === 0) {
+          return { ...wb, dropdowns: nextDropdowns };
+        }
+        return {
+          ...wb,
+          dropdowns: nextDropdowns,
+          sheets: wb.sheets.map((s) => {
+            if (s.id !== wb.activeSheetId) return s;
+            const cells = { ...s.cells };
+            for (const n of targets) {
+              for (let r = n.minRow; r <= n.maxRow; r++) {
+                for (let c = n.minCol; c <= n.maxCol; c++) {
+                  const k = cellKey(r, c);
+                  const cur = cells[k];
+                  cells[k] = {
+                    raw: cur?.raw ?? '',
+                    ...(cur?.style ? { style: cur.style } : {}),
+                    dropdownId: created.id,
+                  };
+                }
+              }
+            }
+            return { ...s, cells };
+          }),
+        };
+      });
+      const btnRect = document
+        .querySelector('[data-dropdown-manager-btn="true"]')
+        ?.getBoundingClientRect();
+      if (btnRect) setDropdownAnchorRect(btnRect);
+      setActiveDropdownId(created.id);
+      setDropdownManagerOpen(true);
+      showToast(
+        applyToSelection
+          ? `Created “${created.name}” and inserted into selection`
+          : `Created “${created.name}” dropdown`,
+      );
+    },
+    [doc, activeSheet, getTargetRanges, updateWorkbook, showToast],
+  );
+
+  const handleRenameDropdown = useCallback(
+    (dropdownId: string, name: string) => {
+      updateWorkbook((wb) => ({
+        ...wb,
+        dropdowns: (wb.dropdowns ?? []).map((d) =>
+          d.id === dropdownId ? { ...d, name } : d,
+        ),
+      }));
+    },
+    [updateWorkbook],
+  );
+
+  const handleAddDropdownOption = useCallback(
+    (dropdownId: string, label: string, color: string) => {
+      const opt = { id: createDropdownOptionId(), label, color };
+      updateWorkbook((wb) => ({
+        ...wb,
+        dropdowns: (wb.dropdowns ?? []).map((d) =>
+          d.id === dropdownId ? { ...d, options: [...d.options, opt] } : d,
+        ),
+      }));
+    },
+    [updateWorkbook],
+  );
+
+  const handleUpdateDropdownOption = useCallback(
+    (
+      dropdownId: string,
+      optionId: string,
+      patch: { label?: string; color?: string },
+    ) => {
+      updateWorkbook((wb) => {
+        const targetDd = (wb.dropdowns ?? []).find((d) => d.id === dropdownId);
+        const oldOpt = targetDd?.options.find((o) => o.id === optionId);
+        const oldLabelLower = oldOpt?.label.trim().toLowerCase();
+        const renamedLabel =
+          patch.label !== undefined && oldOpt && patch.label !== oldOpt.label
+            ? patch.label
+            : null;
+        const nextDropdowns = (wb.dropdowns ?? []).map((d) =>
+          d.id === dropdownId
+            ? {
+                ...d,
+                options: d.options.map((o) =>
+                  o.id === optionId ? { ...o, ...patch } : o,
+                ),
+              }
+            : d,
+        );
+        if (!renamedLabel || !oldLabelLower) {
+          return { ...wb, dropdowns: nextDropdowns };
+        }
+        // Keep existing cells that picked the old option label in sync with the renamed label
+        const nextSheets = wb.sheets.map((s) => {
+          let changed = false;
+          const cells = { ...s.cells };
+          for (const [k, cell] of Object.entries(cells)) {
+            if (
+              cell.dropdownId === dropdownId &&
+              cell.raw.trim().toLowerCase() === oldLabelLower
+            ) {
+              cells[k] = { ...cell, raw: renamedLabel };
+              changed = true;
+            }
+          }
+          return changed ? { ...s, cells } : s;
+        });
+        return { ...wb, dropdowns: nextDropdowns, sheets: nextSheets };
+      });
+    },
+    [updateWorkbook],
+  );
+
+  const handleDeleteDropdownOption = useCallback(
+    (dropdownId: string, optionId: string) => {
+      updateWorkbook((wb) => ({
+        ...wb,
+        dropdowns: (wb.dropdowns ?? []).map((d) =>
+          d.id === dropdownId
+            ? { ...d, options: d.options.filter((o) => o.id !== optionId) }
+            : d,
+        ),
+      }));
+    },
+    [updateWorkbook],
+  );
+
+  const handleDeleteDropdown = useCallback(
+    (dropdownId: string) => {
+      if (!doc) return;
+      const target = findDropdownById(doc.workbook.dropdowns, dropdownId);
+      updateWorkbook((wb) => ({
+        ...wb,
+        dropdowns: (wb.dropdowns ?? []).filter((d) => d.id !== dropdownId),
+        sheets: wb.sheets.map((s) => {
+          let changed = false;
+          const cells = { ...s.cells };
+          for (const [k, cell] of Object.entries(cells)) {
+            if (cell.dropdownId !== dropdownId) continue;
+            changed = true;
+            const updated = buildCellData(cell.raw, cell.style, undefined);
+            if (updated) cells[k] = updated;
+            else delete cells[k];
+          }
+          return changed ? { ...s, cells } : s;
+        }),
+      }));
+      if (activeDropdownId === dropdownId) {
+        setActiveDropdownId(null);
+      }
+      if (cellDropdownPopover?.dropdownId === dropdownId) {
+        setCellDropdownPopover(null);
+      }
+      if (target) {
+        showToast(`Deleted “${target.name}” dropdown`);
+      }
+    },
+    [doc, activeDropdownId, cellDropdownPopover, updateWorkbook, showToast],
+  );
+
+  const handleOpenCellDropdown = useCallback(
+    (addr: CellAddress, dropdownId: string, anchorRect: DOMRect) => {
+      if (editingCell) commitEdit('stay');
+      setSelection({ start: addr, end: addr });
+      setSelectedCols([]);
+      setSelectedRows([]);
+      setCellDropdownPopover({
+        row: addr.row,
+        col: addr.col,
+        dropdownId,
+        rect: anchorRect,
+      });
+    },
+    [editingCell, commitEdit],
+  );
+
+  const handlePickDropdownValue = useCallback(
+    (row: number, col: number, value: string) => {
+      if (!activeSheet) return;
+      const k = cellKey(row, col);
+      updateActiveSheet((sheet) => {
+        const cells = { ...sheet.cells };
+        const existing = cells[k];
+        const updated = buildCellData(value, existing?.style, existing?.dropdownId);
+        if (updated) cells[k] = updated;
+        else delete cells[k];
+        const ext = extendTablesForBottomRange(
+          sheet.tables,
+          sheet.autoFilter,
+          { minRow: row, maxRow: row, minCol: col, maxCol: col },
+          cells,
+        );
+        for (const item of ext.extendedTables) {
+          fillCalculatedFieldsForRows(
+            item.table,
+            item.prevMaxRow + 1,
+            item.nextMaxRow,
+            cells,
+            shiftFormula,
+            false,
+          );
+          applyColumnFormatsForRows(item.table, item.prevMaxRow + 1, item.nextMaxRow, cells, {
+            force: false,
+          });
+        }
+        return { ...sheet, cells, tables: ext.tables, autoFilter: ext.autoFilter };
+      });
+      setCellDropdownPopover(null);
+    },
+    [activeSheet, updateActiveSheet],
+  );
 
   const insertAtFormulaCaret = useCallback(
     (token: string) => {
@@ -5171,6 +5624,7 @@ export default function App() {
             cells[cellKey(r, c)] = {
               raw,
               ...(srcCell.style ? { style: { ...srcCell.style } } : {}),
+              ...(srcCell.dropdownId ? { dropdownId: srcCell.dropdownId } : {}),
             };
           }
         }
@@ -7265,11 +7719,35 @@ export default function App() {
                 activePivotName={selectedCellPivot?.name ?? null}
                 pivotCount={workbookPivotCount}
                 onOpenPivot={handleOpenPivotToolbar}
+                dropdownCount={workbookDropdowns.length}
+                dropdownManagerOpen={dropdownManagerOpen}
+                onToggleDropdownManager={handleToggleDropdownManager}
                 onOpenFunctionDocs={handleOpenDocsToolbar}
                 onOpenSqlite={handleOpenSqliteToolbar}
                 onImportCsv={handleImportCsvToolbar}
                 onExportCsv={handleExportCsvToolbar}
               />
+
+              {dropdownManagerOpen && (
+                <DropdownManagerBar
+                  dropdowns={workbookDropdowns}
+                  activeDropdownId={activeDropdownId}
+                  anchorRect={dropdownAnchorRect}
+                  selectedCellCount={selectionDropdownStats.count}
+                  selectionHasDropdown={selectionDropdownStats.hasDropdown}
+                  usageCounts={dropdownUsageCounts}
+                  onSelectDropdown={setActiveDropdownId}
+                  onCreateDropdown={handleCreateDropdown}
+                  onRenameDropdown={handleRenameDropdown}
+                  onAddOption={handleAddDropdownOption}
+                  onUpdateOption={handleUpdateDropdownOption}
+                  onDeleteOption={handleDeleteDropdownOption}
+                  onDeleteDropdown={handleDeleteDropdown}
+                  onApplyToSelection={handleApplyDropdownToSelection}
+                  onRemoveFromSelection={handleRemoveDropdownFromSelection}
+                  onClose={() => setDropdownManagerOpen(false)}
+                />
+              )}
 
               {/* Shared Snapshot Preview Banner */}
               {doc.isPreview && (
@@ -7625,6 +8103,8 @@ export default function App() {
                 onCornerContextMenu={handleCornerContextMenu}
                 onChartContextMenu={handleChartContextMenu}
                 onQuickAddTableColumn={handleQuickAddTableColumn}
+                dropdowns={workbookDropdowns}
+                onOpenCellDropdown={handleOpenCellDropdown}
                 editSelectAllSeq={editSelectAllSeq}
               />
               {editorPivotLocation && (
@@ -8372,8 +8852,12 @@ export default function App() {
                     await openFile(targetPath);
                     showToast(
                       resolvedTableName
-                        ? `Created table “${resolvedTableName}” (${result.rowCount} rows)`
-                        : `Inserted ${result.rowCount} rows into “${tabName}”`,
+                        ? result.rowCount === 0
+                          ? `Created table “${resolvedTableName}” with headers and a blank row`
+                          : `Created table “${resolvedTableName}” (${result.rowCount} rows)`
+                        : result.rowCount === 0
+                          ? `Inserted headers into “${tabName}”`
+                          : `Inserted ${result.rowCount} rows into “${tabName}”`,
                     );
                   } catch (err) {
                     showToast(
@@ -8394,16 +8878,24 @@ export default function App() {
                 setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
                 showToast(
                   resolvedTableName
-                    ? `Created table “${resolvedTableName}” on tab “${tabName}” (${result.rowCount} rows)`
-                    : `Added tab “${tabName}” (${result.rowCount} rows)`,
+                    ? result.rowCount === 0
+                      ? `Created table “${resolvedTableName}” on tab “${tabName}” (headers + blank row)`
+                      : `Created table “${resolvedTableName}” on tab “${tabName}” (${result.rowCount} rows)`
+                    : result.rowCount === 0
+                      ? `Added tab “${tabName}” with headers`
+                      : `Added tab “${tabName}” (${result.rowCount} rows)`,
                 );
               } else {
                 updateActiveSheet((cur) => ({ ...built, id: cur.id, name: cur.name }));
                 setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
                 showToast(
                   resolvedTableName
-                    ? `Created table “${resolvedTableName}” on “${activeSheet?.name || tabName}” (${result.rowCount} rows)`
-                    : `Inserted ${result.rowCount} rows into “${activeSheet?.name || tabName}”`,
+                    ? result.rowCount === 0
+                      ? `Created table “${resolvedTableName}” on “${activeSheet?.name || tabName}” (headers + blank row)`
+                      : `Created table “${resolvedTableName}” on “${activeSheet?.name || tabName}” (${result.rowCount} rows)`
+                    : result.rowCount === 0
+                      ? `Inserted headers into “${activeSheet?.name || tabName}”`
+                      : `Inserted ${result.rowCount} rows into “${activeSheet?.name || tabName}”`,
                 );
               }
             }}
@@ -8598,6 +9090,40 @@ export default function App() {
         );
       })()}
 
+      {/* Cell Dropdown Picker Popover */}
+      {cellDropdownPopover && activeSheet && (() => {
+        const dd = findDropdownById(workbookDropdowns, cellDropdownPopover.dropdownId);
+        if (!dd) return null;
+        const curRaw =
+          activeSheet.cells[cellKey(cellDropdownPopover.row, cellDropdownPopover.col)]?.raw ?? '';
+        return (
+          <CellDropdownPopover
+            key={`${cellDropdownPopover.row},${cellDropdownPopover.col}:${dd.id}`}
+            dropdown={dd}
+            currentValue={curRaw}
+            anchorRect={cellDropdownPopover.rect}
+            onSelect={(val) =>
+              handlePickDropdownValue(cellDropdownPopover.row, cellDropdownPopover.col, val)
+            }
+            onEditCustom={() => {
+              const addr = { row: cellDropdownPopover.row, col: cellDropdownPopover.col };
+              setCellDropdownPopover(null);
+              startEdit(addr);
+            }}
+            onManageDropdown={(ddId) => {
+              setCellDropdownPopover(null);
+              const btnRect = document
+                .querySelector('[data-dropdown-manager-btn="true"]')
+                ?.getBoundingClientRect();
+              setDropdownAnchorRect(btnRect ?? null);
+              setActiveDropdownId(ddId);
+              setDropdownManagerOpen(true);
+            }}
+            onClose={() => setCellDropdownPopover(null)}
+          />
+        );
+      })()}
+
       {/* Context Menu (Cells, Rows, Columns, Corner, Sheet Tabs, Charts) */}
       {contextMenu && activeSheet && doc && (() => {
         const t = contextMenu.target;
@@ -8669,6 +9195,68 @@ export default function App() {
                   <Pencil className="h-3.5 w-3.5" />
                 ),
               onSelect: () => startEdit({ row: t.row, col: t.col }),
+            });
+          }
+
+          // Dropdown insert / remove submenu (works for single cell AND multi-cell selections)
+          const dropdownSubItems: ContextMenuItem[] = workbookDropdowns.map((dd) => {
+            const firstPreset = getDropdownColorPreset(dd.options[0]?.color);
+            return {
+              id: `apply-dd-${dd.id}`,
+              label: dd.name,
+              icon: (
+                <span
+                  className="h-2.5 w-2.5 rounded-full border border-black/10"
+                  style={{ backgroundColor: firstPreset.dot }}
+                />
+              ),
+              shortcut: `${dd.options.length}`,
+              onSelect: () => handleApplyDropdownToSelection(dd.id),
+            };
+          });
+          if (dropdownSubItems.length > 0) {
+            dropdownSubItems.push({ type: 'separator', id: 'sep-dd-actions' });
+          }
+          dropdownSubItems.push(
+            {
+              id: 'create-dd',
+              label: 'New dropdown…',
+              icon: <Plus className="h-3.5 w-3.5" />,
+              onSelect: () => handleCreateDropdown(true),
+            },
+            {
+              id: 'manage-dd',
+              label: 'Manage dropdowns…',
+              icon: <ChevronDownSquare className="h-3.5 w-3.5" />,
+              onSelect: () => {
+                const btnRect = document
+                  .querySelector('[data-dropdown-manager-btn="true"]')
+                  ?.getBoundingClientRect();
+                setDropdownAnchorRect(btnRect ?? null);
+                setActiveDropdownId(null);
+                setDropdownManagerOpen(true);
+              },
+            },
+          );
+          items.push({
+            type: 'submenu',
+            id: 'insert-dropdown',
+            label:
+              selectionDropdownStats.count > 1
+                ? `Insert dropdown (${selectionDropdownStats.count})`
+                : 'Insert dropdown',
+            icon: <ChevronDownSquare className="h-3.5 w-3.5" />,
+            children: dropdownSubItems,
+          });
+          if (selectionDropdownStats.hasDropdown) {
+            items.push({
+              id: 'remove-dropdown',
+              label:
+                selectionDropdownStats.count > 1
+                  ? 'Remove dropdowns'
+                  : 'Remove dropdown',
+              icon: <X className="h-3.5 w-3.5" />,
+              onSelect: handleRemoveDropdownFromSelection,
             });
           }
 

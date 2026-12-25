@@ -1799,22 +1799,35 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                               </tr>
                             </thead>
                             <tbody>
-                              {previewRows.map((row, ri) => (
-                                <tr key={ri} className="hover:bg-slate-50">
-                                  {row.map((val, ci) => (
-                                    <td
-                                      key={ci}
-                                      className="border-b border-r border-slate-100 px-2.5 py-1.5 text-slate-800 whitespace-nowrap max-w-[240px] truncate tabular-nums"
-                                    >
-                                      {val === '' ? (
-                                        <span className="text-slate-300">—</span>
-                                      ) : (
-                                        val
-                                      )}
-                                    </td>
-                                  ))}
+                              {previewRows.length === 0 ? (
+                                <tr>
+                                  <td
+                                    colSpan={result.columns.length}
+                                    className="border-b border-slate-100 px-3 py-6 text-center text-xs text-slate-400"
+                                  >
+                                    {createAsTable
+                                      ? 'No rows yet — inserting as a table adds headers and a blank row.'
+                                      : 'No rows yet — inserting adds column headers.'}
+                                  </td>
                                 </tr>
-                              ))}
+                              ) : (
+                                previewRows.map((row, ri) => (
+                                  <tr key={ri} className="hover:bg-slate-50">
+                                    {row.map((val, ci) => (
+                                      <td
+                                        key={ci}
+                                        className="border-b border-r border-slate-100 px-2.5 py-1.5 text-slate-800 whitespace-nowrap max-w-[240px] truncate tabular-nums"
+                                      >
+                                        {val === '' ? (
+                                          <span className="text-slate-300">—</span>
+                                        ) : (
+                                          val
+                                        )}
+                                      </td>
+                                    ))}
+                                  </tr>
+                                ))
+                              )}
                             </tbody>
                           </table>
                         </div>

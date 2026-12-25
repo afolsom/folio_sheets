@@ -112,6 +112,95 @@ function stripSqlCommentsAndStrings(sql: string): string {
     .replace(/\[[^\]]*\]/g, '[]');
 }
 
+function extractLastSqlStatement(sql: string): string {
+  const statements: string[] = [];
+  let start = 0;
+  let i = 0;
+  const len = sql.length;
+
+  while (i < len) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    // Line comment: -- ... \n
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < len && sql[i] !== '\n') i++;
+      continue;
+    }
+    // Block comment: /* ... */
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(sql[i] === '*' && sql[i + 1] === '/')) i++;
+      i = Math.min(len, i + 2);
+      continue;
+    }
+    // Single-quoted string literal
+    if (ch === "'") {
+      i++;
+      while (i < len) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "'") {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    // Double-quoted or backtick identifier
+    if (ch === '"' || ch === '`') {
+      const quote = ch;
+      i++;
+      while (i < len) {
+        if (sql[i] === quote && sql[i + 1] === quote) {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    // Bracketed identifier: [...]
+    if (ch === '[') {
+      i++;
+      while (i < len && sql[i] !== ']') i++;
+      i = Math.min(len, i + 1);
+      continue;
+    }
+    // Statement separator
+    if (ch === ';') {
+      const segment = sql.slice(start, i).trim();
+      if (stripSqlCommentsAndStrings(segment).trim().length > 0) {
+        statements.push(segment);
+      }
+      start = i + 1;
+    }
+    i++;
+  }
+
+  const tail = sql.slice(start).trim();
+  if (stripSqlCommentsAndStrings(tail).trim().length > 0) {
+    statements.push(tail);
+  }
+  return statements[statements.length - 1] ?? '';
+}
+
+function isReadOnlyResultStatement(sql: string): boolean {
+  const cleaned = stripSqlCommentsAndStrings(sql).trim();
+  if (!cleaned) return false;
+  if (/^(select|with|values|explain)\b/i.test(cleaned)) return true;
+  if (/^pragma\b/i.test(cleaned) && !cleaned.includes('=')) return true;
+  return false;
+}
+
 function detectMutationSql(sql: string): boolean {
   const cleaned = stripSqlCommentsAndStrings(sql);
   if (
@@ -1091,6 +1180,32 @@ export class SqliteSession {
     const rowsAffected = didMutate ? this.db.getRowsModified() : undefined;
 
     if (results.length === 0) {
+      // sql.js db.exec() returns [] when a SELECT/WITH/PRAGMA query yields 0 rows.
+      // Prepare the last read-only statement (without stepping) to preserve column headers.
+      const lastStmt = extractLastSqlStatement(trimmed);
+      if (lastStmt && isReadOnlyResultStatement(lastStmt)) {
+        try {
+          const stmt = this.db.prepare(lastStmt);
+          try {
+            const cols = stmt.getColumnNames().map(String);
+            if (cols.length > 0) {
+              return {
+                columns: cols,
+                rows: [],
+                rowCount: 0,
+                elapsedMs,
+                didMutate,
+                rowsAffected,
+              };
+            }
+          } finally {
+            stmt.free();
+          }
+        } catch {
+          // Fall through to standard empty-result note if headers cannot be inspected.
+        }
+      }
+
       let note = 'Query ran with no result rows returned.';
       if (didMutate) {
         if (/\b(create|alter|drop)\b/i.test(stripSqlCommentsAndStrings(trimmed))) {
