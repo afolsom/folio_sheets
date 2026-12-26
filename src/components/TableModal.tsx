@@ -20,6 +20,7 @@ import {
   findOverlappingTable,
   formatRangeA1,
   formatStructuredRef,
+  formatThisRowRef,
   getDistinctFieldValues,
   getTableColumnDropdown,
   getTableColumnFields,
@@ -1964,6 +1965,14 @@ export const TableModal: React.FC<TableModalProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => handleCopy(formatThisRowRef(field.name))}
+                                  className="shrink-0 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#065F46] transition-colors cursor-pointer"
+                                  title={`Copy row reference ${formatThisRowRef(field.name)}`}
+                                >
+                                  {copiedRef === formatThisRowRef(field.name) ? 'Copied' : '[@]'}
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     setEditError(null);
                                     setEditCalculatedFields((prev) => {
@@ -2009,7 +2018,7 @@ export const TableModal: React.FC<TableModalProps> = ({
                                         },
                                       }));
                                     }}
-                                    placeholder={`Formula for row ${(calcCfg?.baseRow ?? defaultBaseRow) + 1} (e.g. =B2*C2)`}
+                                    placeholder={`Formula for row ${(calcCfg?.baseRow ?? defaultBaseRow) + 1} (e.g. =[@[Qty]]*[@[Price]])`}
                                     className="h-7 flex-1 min-w-0 rounded border border-slate-300 bg-slate-50/50 px-2 font-mono text-[11px] text-slate-800 focus:border-[#0D6E52] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
                                   />
                                   {onApplyCalculatedFormula && (

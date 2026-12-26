@@ -266,6 +266,8 @@ import {
   findOverlappingTable,
   findTableAt,
   formatRangeA1,
+  formatThisRowRangeRef,
+  formatThisRowRef,
   getTableColumnDropdown,
   getTableColumnFields,
   getTableColumnFormat,
@@ -4514,6 +4516,74 @@ export default function App() {
       const currentValue = editValueRef.current;
       if (!currentValue.startsWith('=')) return;
 
+      // Resolve enclosing structured table when editing inside a table's data row
+      const editingTable =
+        activeSheet && editingCell
+          ? findTableAt(activeSheet.tables, editingCell.row, editingCell.col) ?? null
+          : null;
+      const editingBounds = editingTable ? getTableDataBounds(editingTable) : null;
+      const isEditingInTableData =
+        Boolean(
+          editingTable &&
+            editingBounds?.hasDataRows &&
+            editingCell &&
+            editingCell.row >= editingBounds.minRow &&
+            editingCell.row <= editingBounds.maxRow,
+        );
+      const tableFields =
+        isEditingInTableData && editingTable && activeSheet
+          ? getTableColumnFields(editingTable, activeSheet, evaluated)
+          : null;
+
+      const formatRefForPoint = (start: CellAddress, end: CellAddress): string => {
+        if (
+          isEditingInTableData &&
+          editingTable &&
+          editingCell &&
+          tableFields &&
+          start.row === editingCell.row &&
+          end.row === editingCell.row &&
+          start.col >= editingTable.range.minCol &&
+          start.col <= editingTable.range.maxCol &&
+          end.col >= editingTable.range.minCol &&
+          end.col <= editingTable.range.maxCol
+        ) {
+          const minC = Math.min(start.col, end.col);
+          const maxC = Math.max(start.col, end.col);
+          const fStart = tableFields.find((f) => f.col === minC);
+          const fEnd = tableFields.find((f) => f.col === maxC);
+          if (fStart && minC === maxC) return formatThisRowRef(fStart.name);
+          if (fStart && fEnd) return formatThisRowRangeRef(fStart.name, fEnd.name);
+        }
+        return formatRangeLabel({ start, end });
+      };
+
+      const findTrailingStandaloneStructRefStart = (before: string): number => {
+        if (!before.endsWith(']')) return -1;
+        let depth = 0;
+        let openIdx = -1;
+        for (let i = before.length - 1; i >= 1; i--) {
+          const ch = before[i];
+          if (before[i - 1] === "'" && "[]#'@".includes(ch)) {
+            i--;
+            continue;
+          }
+          if (ch === ']') depth++;
+          else if (ch === '[') {
+            depth--;
+            if (depth === 0) {
+              openIdx = i;
+              break;
+            }
+          }
+        }
+        if (openIdx < 1) return -1;
+        const prev = before[openIdx - 1];
+        // Only treat standalone [...] (preceded by operator/delimiter/whitespace, not a table name)
+        if (/[A-Za-z0-9_.]/.test(prev)) return -1;
+        return openIdx;
+      };
+
       const prevSpan = formulaPickedSpanRef.current;
       const caretStart = Math.min(
         currentValue.length,
@@ -4526,7 +4596,7 @@ export default function App() {
 
       // Extend active reference into a range while dragging or Shift+clicking/Shift+arrowing
       if ((mode === 'drag' || mode === 'shift') && prevSpan) {
-        const refText = formatRangeLabel({ start: prevSpan.anchor, end: addr });
+        const refText = formatRefForPoint(prevSpan.anchor, addr);
         const next =
           currentValue.slice(0, prevSpan.start) +
           refText +
@@ -4544,7 +4614,7 @@ export default function App() {
         return;
       }
 
-      const refText = formatRangeLabel({ start: addr, end: addr });
+      const refText = formatRefForPoint(addr, addr);
 
       // If user just clicked a cell and clicks another without typing an operator,
       // replace the just-picked reference token in place (like Excel/Sheets).
@@ -4572,15 +4642,22 @@ export default function App() {
       }
 
       // Otherwise check if cursor is right after an existing typed cell ref / range token
-      // (and not a function name like SUM) — if so, replace it; else insert at cursor.
+      // or standalone [@[...]] token — if so, replace it; else insert at cursor.
       const before = currentValue.slice(0, caretStart);
-      const trailingRefMatch = before.match(
-        /(?<![A-Za-z0-9_])(\$?[A-Za-z]{1,3}\$?\d{1,6}(?::\$?[A-Za-z]{1,3}\$?\d{1,6})?)$/,
-      );
+      const trailingStructStart =
+        caretStart === caretEnd ? findTrailingStandaloneStructRefStart(before) : -1;
+      const trailingRefMatch =
+        trailingStructStart < 0
+          ? before.match(
+              /(?<![A-Za-z0-9_])(\$?[A-Za-z]{1,3}\$?\d{1,6}(?::\$?[A-Za-z]{1,3}\$?\d{1,6})?)$/,
+            )
+          : null;
 
       let replaceStart = caretStart;
       const replaceEnd = caretEnd;
-      if (trailingRefMatch && caretStart === caretEnd) {
+      if (trailingStructStart >= 0) {
+        replaceStart = trailingStructStart;
+      } else if (trailingRefMatch && caretStart === caretEnd) {
         const parts = trailingRefMatch[1].split(':');
         if (parts.every((p) => parseCellRef(p) !== null)) {
           replaceStart = caretStart - trailingRefMatch[1].length;
@@ -4602,7 +4679,7 @@ export default function App() {
       setEditValue(next);
       scheduleCaret(nextEnd, target);
     },
-    [scheduleCaret],
+    [scheduleCaret, activeSheet, editingCell, evaluated],
   );
 
   const startEdit = useCallback(
@@ -4625,8 +4702,24 @@ export default function App() {
     if (!editingCell || !editValue.startsWith('=')) {
       return { autocomplete: null, signature: null };
     }
-    return analyzeFormulaAtCaret(editValue, formulaCaretPos, workbookTableHints);
-  }, [editingCell, editValue, formulaCaretPos, workbookTableHints]);
+    const editingTable = activeSheet
+      ? findTableAt(activeSheet.tables, editingCell.row, editingCell.col) ?? null
+      : null;
+    const editingBounds = editingTable ? getTableDataBounds(editingTable) : null;
+    const activeTableHint =
+      editingTable &&
+      editingBounds?.hasDataRows &&
+      editingCell.row >= editingBounds.minRow &&
+      editingCell.row <= editingBounds.maxRow
+        ? workbookTableHints.find((h) => h.id === editingTable.id) ?? null
+        : null;
+    return analyzeFormulaAtCaret(
+      editValue,
+      formulaCaretPos,
+      workbookTableHints,
+      activeTableHint,
+    );
+  }, [activeSheet, editingCell, editValue, formulaCaretPos, workbookTableHints]);
 
   useEffect(() => {
     setHelperActiveIndex(0);
@@ -7846,7 +7939,11 @@ export default function App() {
           editingPivot: snapshot.data.editingPivot,
           editingPivotSheetId: snapshot.data.editingPivotSheetId ?? null,
         });
-      } else if (snapshot.target === 'dash-chart' || snapshot.target === 'dash-cell-range') {
+      } else if (
+        snapshot.target === 'dash-chart' ||
+        snapshot.target === 'dash-cell-range' ||
+        snapshot.target === 'dash-kpi'
+      ) {
         setPendingDashRestore({ sheetId: targetOriginId, snapshot });
       }
     },
@@ -8001,6 +8098,48 @@ export default function App() {
           title: data.titleEdited ? data.title : `${pickedSheetName} ${a1}`,
         },
       };
+    } else if (session.snapshot.target === 'dash-kpi') {
+      const data = session.snapshot.data;
+      if (data.field === 'submetric' && data.kpi.submetric) {
+        updatedSnapshot = {
+          target: 'dash-kpi',
+          data: {
+            ...data,
+            submetricRangeText: a1,
+            kpi: {
+              ...data.kpi,
+              showSubmetric: true,
+              submetric: {
+                ...data.kpi.submetric,
+                sourceKind: 'range',
+                sourceSheetId: session.pickedSheetId,
+                sourceTableId: undefined,
+                tableColumnIndex: undefined,
+                range: norm,
+              },
+            },
+          },
+        };
+      } else {
+        updatedSnapshot = {
+          target: 'dash-kpi',
+          data: {
+            ...data,
+            metricRangeText: a1,
+            kpi: {
+              ...data.kpi,
+              metric: {
+                ...data.kpi.metric,
+                sourceKind: 'range',
+                sourceSheetId: session.pickedSheetId,
+                sourceTableId: undefined,
+                tableColumnIndex: undefined,
+                range: norm,
+              },
+            },
+          },
+        };
+      }
     }
 
     setRangePickSession(null);
@@ -8068,6 +8207,27 @@ export default function App() {
             ? srcSheet.tables?.find((t) => t.id === ref.cellRange.sourceTableId)
             : undefined;
           const r = liveTable?.range ?? ref.cellRange.range;
+          updateWorkbook((wb) => ({ ...wb, activeSheetId: srcSheet.id }), false);
+          setSelection({
+            start: { row: r.minRow, col: r.minCol },
+            end: { row: r.maxRow, col: r.maxCol },
+          });
+        }
+      } else if (ref.kind === 'kpi') {
+        const m = ref.kpi.metric;
+        const srcSheet =
+          doc.workbook.sheets.find((s) => s.id === m.sourceSheetId) ??
+          (m.sourceKind === 'table' && m.sourceTableId
+            ? doc.workbook.sheets.find((s) =>
+                s.tables?.some((t) => t.id === m.sourceTableId),
+              )
+            : undefined);
+        if (srcSheet) {
+          const liveTable =
+            m.sourceKind === 'table' && m.sourceTableId
+              ? srcSheet.tables?.find((t) => t.id === m.sourceTableId)
+              : undefined;
+          const r = liveTable?.range ?? m.range;
           updateWorkbook((wb) => ({ ...wb, activeSheetId: srcSheet.id }), false);
           setSelection({
             start: { row: r.minRow, col: r.minCol },

@@ -5,6 +5,7 @@ import {
   Download,
   FileImage,
   FileText,
+  Gauge,
   Grid3x3,
   Loader2,
   TableProperties,
@@ -15,6 +16,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DashboardCellRange,
   DashboardInsight,
+  DashboardKpi,
   DashboardLayoutMode,
   DashboardTextBox,
   DashboardWidgetRef,
@@ -56,6 +58,14 @@ export type ExportResolvedWidget =
       sheet: SheetData;
       cellRange: DashboardCellRange;
     }
+  | {
+      ok: true;
+      kind: 'kpi';
+      isInline: true;
+      inlineId: string;
+      sheet: SheetData | null;
+      kpi: DashboardKpi;
+    }
   | { ok: false; label: string };
 
 interface DashboardExportModalProps {
@@ -66,6 +76,7 @@ interface DashboardExportModalProps {
   renderChartBody: (chart: SheetChart, sheet: SheetData) => React.ReactNode;
   renderPivotBody: (pivot: SheetPivotTable) => React.ReactNode;
   renderCellRangeBody: (sheet: SheetData, cellRange: DashboardCellRange) => React.ReactNode;
+  renderKpiBody: (kpi: DashboardKpi) => React.ReactNode;
   onClose: () => void;
   onComplete?: (message: string) => void;
 }
@@ -143,6 +154,7 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
   renderChartBody,
   renderPivotBody,
   renderCellRangeBody,
+  renderKpiBody,
   onClose,
   onComplete,
 }) => {
@@ -416,6 +428,8 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
                     <Type className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                   ) : slotRef.kind === 'cell-range' ? (
                     <Grid3x3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                  ) : slotRef.kind === 'kpi' ? (
+                    <Gauge className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                   ) : (
                     <TableProperties className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                   )}
@@ -427,10 +441,12 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
                           ? resolved.textBox.title.trim() || 'Notes'
                           : resolved.kind === 'cell-range'
                             ? resolved.cellRange.title.trim() || 'Cell range'
-                            : resolved.pivot.name
+                            : resolved.kind === 'kpi'
+                              ? resolved.kpi.title.trim() || 'Key Metric'
+                              : resolved.pivot.name
                       : 'Missing object'}
                   </span>
-                  {resolved.ok && resolved.kind !== 'text-box' && (
+                  {resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
                     <span className="ml-auto shrink-0 rounded bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-medium text-[#065F46]">
                       {resolved.sheet.name}
                     </span>
@@ -439,7 +455,10 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
 
                 <div
                   className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
-                    resolved.ok && (resolved.kind === 'text-box' || resolved.kind === 'cell-range')
+                    resolved.ok &&
+                    (resolved.kind === 'text-box' ||
+                      resolved.kind === 'cell-range' ||
+                      resolved.kind === 'kpi')
                       ? ''
                       : 'p-2.5'
                   }`}
@@ -458,6 +477,8 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
                     />
                   ) : resolved.kind === 'cell-range' ? (
                     renderCellRangeBody(resolved.sheet, resolved.cellRange)
+                  ) : resolved.kind === 'kpi' ? (
+                    renderKpiBody(resolved.kpi)
                   ) : resolved.kind === 'chart' ? (
                     renderChartBody(resolved.chart, resolved.sheet)
                   ) : (

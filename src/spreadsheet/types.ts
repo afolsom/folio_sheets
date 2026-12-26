@@ -298,6 +298,55 @@ export interface DashboardCellRange {
   fitWidth?: boolean;
 }
 
+export type DashboardKpiFunction =
+  | 'sum'
+  | 'average'
+  | 'count'
+  | 'counta'
+  | 'min'
+  | 'max'
+  | 'median'
+  | 'first'
+  | 'last';
+
+export type DashboardKpiNumberFormat =
+  | 'auto'
+  | 'number'
+  | 'integer'
+  | 'currency'
+  | 'percent'
+  | 'compact';
+
+export type DashboardKpiAccent = 'emerald' | 'ocean' | 'amber' | 'rose' | 'slate';
+
+export type DashboardKpiAlign = 'left' | 'center';
+
+export interface DashboardKpiMetricConfig {
+  label?: string;
+  sourceKind: 'table' | 'range';
+  sourceSheetId: string;
+  sourceTableId?: string;
+  /** 0-based column index within the structured table (undefined = entire data range) */
+  tableColumnIndex?: number;
+  range: NormalizedRange;
+  fn: DashboardKpiFunction;
+  format: DashboardKpiNumberFormat;
+  decimals?: number;
+  currencySymbol?: string;
+  prefix?: string;
+  suffix?: string;
+}
+
+export interface DashboardKpi {
+  title: string;
+  subtitle: string;
+  metric: DashboardKpiMetricConfig;
+  submetric?: DashboardKpiMetricConfig | null;
+  showSubmetric?: boolean;
+  accent: DashboardKpiAccent;
+  align: DashboardKpiAlign;
+}
+
 export type DashboardWidgetRef =
   | {
       kind: 'chart';
@@ -330,6 +379,11 @@ export type DashboardWidgetRef =
       kind: 'cell-range';
       id: string;
       cellRange: DashboardCellRange;
+    }
+  | {
+      kind: 'kpi';
+      id: string;
+      kpi: DashboardKpi;
     };
 
 export interface DashboardInsight {

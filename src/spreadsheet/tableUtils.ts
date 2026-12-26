@@ -582,9 +582,16 @@ export function resolveStructuredReference(
   currentRow: number,
   currentSheetId: string,
   headerEvaluator?: (sheet: SheetData, table: SheetTable) => Record<string, EvalValue> | undefined,
+  currentCol?: number,
 ): StructuredRefResolveResult | { error: string } {
-  const loc = findTableByName(tableName, activeSheet, workbook);
-  if (!loc) return { error: '#NAME?' };
+  const loc = tableName
+    ? findTableByName(tableName, activeSheet, workbook)
+    : (() => {
+        if (currentCol === undefined || currentCol < 0 || currentRow < 0) return null;
+        const found = findTableAt(activeSheet.tables, currentRow, currentCol);
+        return found ? { table: found, sheet: activeSheet } : null;
+      })();
+  if (!loc) return { error: tableName ? '#NAME?' : '#VALUE!' };
   const { table, sheet } = loc;
   const dataBounds = getTableDataBounds(table);
   const spec = rawSpec.trim();
@@ -778,6 +785,25 @@ export function formatStructuredRef(tableName: string, fieldName?: string): stri
   if (!fieldName) return tableName;
   const escaped = fieldName.replace(/([\[\]#'@])/g, "'$1");
   return `${tableName}[${escaped}]`;
+}
+
+/**
+ * Formats a same-row implicit structured reference for use inside a table formula.
+ * e.g. formatThisRowRef('Unit Price') -> '[@[Unit Price]]'
+ */
+export function formatThisRowRef(fieldName: string): string {
+  const escaped = fieldName.replace(/([\[\]#'@])/g, "'$1");
+  return `[@[${escaped}]]`;
+}
+
+/**
+ * Formats a same-row implicit structured column range reference for use inside a table formula.
+ * e.g. formatThisRowRangeRef('Qty', 'Price') -> '[@[Qty]:[Price]]'
+ */
+export function formatThisRowRangeRef(fieldA: string, fieldB: string): string {
+  const escA = fieldA.replace(/([\[\]#'@])/g, "'$1");
+  const escB = fieldB.replace(/([\[\]#'@])/g, "'$1");
+  return `[@[${escA}]:[${escB}]]`;
 }
 
 /**

@@ -1,6 +1,7 @@
 import { formatRangeA1 } from './tableUtils';
 import type {
   DashboardCellRange,
+  DashboardKpi,
   NormalizedRange,
   SheetChart,
   SheetPivotTable,
@@ -13,7 +14,8 @@ export type RangePickTarget =
   | 'pivot-dest'
   | 'sheet-chart'
   | 'dash-chart'
-  | 'dash-cell-range';
+  | 'dash-cell-range'
+  | 'dash-kpi';
 
 export interface PivotModalDraftSnapshot {
   mode: 'create' | 'change-source' | 'move';
@@ -75,11 +77,23 @@ export interface DashCellRangeDraftSnapshot {
   initialCellRange?: DashboardCellRange | null;
 }
 
+export interface DashKpiDraftSnapshot {
+  mode: 'create' | 'edit';
+  slotIndex: number | null;
+  widgetId: string | null;
+  field: 'metric' | 'submetric';
+  kpi: DashboardKpi;
+  metricRangeText: string;
+  submetricRangeText: string;
+  initialKpi?: DashboardKpi | null;
+}
+
 export type RangePickDraftSnapshot =
   | { target: 'pivot-source' | 'pivot-dest'; data: PivotModalDraftSnapshot }
   | { target: 'sheet-chart'; data: SheetChartDraftSnapshot }
   | { target: 'dash-chart'; data: DashChartDraftSnapshot }
-  | { target: 'dash-cell-range'; data: DashCellRangeDraftSnapshot };
+  | { target: 'dash-cell-range'; data: DashCellRangeDraftSnapshot }
+  | { target: 'dash-kpi'; data: DashKpiDraftSnapshot };
 
 export interface RangePickSession {
   target: RangePickTarget;

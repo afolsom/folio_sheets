@@ -243,6 +243,31 @@ function tokenize(input: string): Token[] {
       continue;
     }
 
+    const readBracketSpec = (): string => {
+      i++; // consume outer '['
+      const start = i;
+      let depth = 1;
+      while (i < len && depth > 0) {
+        const c = input[i];
+        if (c === "'" && i + 1 < len && "[]#'@".includes(input[i + 1])) {
+          i += 2;
+          continue;
+        }
+        if (c === '[') depth++;
+        else if (c === ']') depth--;
+        if (depth > 0) i++;
+      }
+      if (depth !== 0) throw new Error('#ERROR!');
+      const spec = input.slice(start, i);
+      i++; // consume matching outer ']'
+      return spec;
+    };
+
+    if (ch === '[') {
+      tokens.push({ type: 'structref', value: readBracketSpec() });
+      continue;
+    }
+
     if (/[A-Za-z_$]/.test(ch)) {
       let ident = '';
       while (i < len && /[A-Za-z0-9_$.]/.test(input[i])) {
@@ -256,23 +281,7 @@ function tokenize(input: string): Token[] {
       } else {
         tokens.push({ type: 'ident', value: upper });
         if (i < len && input[i] === '[') {
-          i++; // consume outer '['
-          const start = i;
-          let depth = 1;
-          while (i < len && depth > 0) {
-            const c = input[i];
-            if (c === "'" && i + 1 < len && "[]#'@".includes(input[i + 1])) {
-              i += 2;
-              continue;
-            }
-            if (c === '[') depth++;
-            else if (c === ']') depth--;
-            if (depth > 0) i++;
-          }
-          if (depth !== 0) throw new Error('#ERROR!');
-          const spec = input.slice(start, i);
-          i++; // consume matching outer ']'
-          tokens.push({ type: 'structref', value: spec });
+          tokens.push({ type: 'structref', value: readBracketSpec() });
         }
       }
       continue;
@@ -2035,6 +2044,7 @@ function runEvaluationPass(
       const evalStructuredRef = (tableName: string, spec: string): EvalMatrix => {
         const selfAnchor = parseCellRef(key);
         const curRow = selfAnchor?.row ?? -1;
+        const curCol = selfAnchor?.col ?? -1;
         const resolved = resolveStructuredReference(
           tableName,
           spec,
@@ -2043,6 +2053,7 @@ function runEvaluationPass(
           curRow,
           sheet.id,
           evalHeaderRowForTable,
+          curCol,
         );
         if ('error' in resolved) throw new Error(resolved.error);
         const { range, sheet: targetSheet } = resolved;
@@ -2274,6 +2285,10 @@ function runEvaluationPass(
           const parsed = parseCellRef(tok.value);
           if (!parsed) throw new Error('#REF!');
           return scalarMatrix(evalCell(cellKey(parsed.row, parsed.col)));
+        }
+        if (tok.type === 'structref') {
+          const spec = consume().value;
+          return evalStructuredRef('', spec);
         }
         if (tok.type === 'ident') {
           const name = consume().value;
@@ -2765,18 +2780,76 @@ export function formatDisplayValue(val: EvalValue, style?: CellStyle): string {
 // Shift relative cell references inside formulas (used for Fill Handle, Paste, and calculated fields)
 export function shiftFormula(formula: string, dRow: number, dCol: number): string {
   if (!formula.startsWith('=')) return formula;
-  return formula.replace(
-    /("(?:""|[^"])*")|(\[(?:'[\[\]#'@]|[^\]])*\])|(^|[^A-Za-z0-9_.])(\$?)([A-Za-z]{1,3})(\$?)(\d{1,6})(?!\s*\(|[A-Za-z0-9_.])/g,
-    (match, strLit, bracketRef, prefix, absC, colStr, absR, rowStr) => {
-      if (strLit || bracketRef) return match;
-      const col = colLetterToIndex(colStr);
-      const row = parseInt(rowStr, 10) - 1;
-      const newCol = absC ? col : col + dCol;
-      const newRow = absR ? row : row + dRow;
-      if (newCol < 0 || newRow < 0) return `${prefix}#REF!`;
-      return `${prefix}${absC}${colIndexToLetter(newCol)}${absR}${newRow + 1}`;
-    },
-  );
+  let out = '=';
+  let i = 1;
+  const len = formula.length;
+
+  while (i < len) {
+    const ch = formula[i];
+
+    // Preserve string literals verbatim
+    if (ch === '"') {
+      const start = i++;
+      while (i < len) {
+        if (formula[i] === '"') {
+          if (formula[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += formula.slice(start, i);
+      continue;
+    }
+
+    // Preserve nested structured references like [@[Q1]] or Sales[[#All],[A1]] verbatim
+    if (ch === '[') {
+      const start = i++;
+      let depth = 1;
+      while (i < len && depth > 0) {
+        const c = formula[i];
+        if (c === "'" && i + 1 < len && "[]#'@".includes(formula[i + 1])) {
+          i += 2;
+          continue;
+        }
+        if (c === '[') depth++;
+        else if (c === ']') depth--;
+        i++;
+      }
+      out += formula.slice(start, i);
+      continue;
+    }
+
+    // Check cell reference token at valid identifier boundary
+    const prev = i > 1 ? formula[i - 1] : '';
+    const isBoundary = !prev || !/[A-Za-z0-9_.]/.test(prev);
+    if (isBoundary && (ch === '$' || /[A-Za-z]/.test(ch))) {
+      const rest = formula.slice(i);
+      const m = rest.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,6})(?!\s*\(|[A-Za-z0-9_.])/);
+      if (m) {
+        const [full, absC, colStr, absR, rowStr] = m;
+        const col = colLetterToIndex(colStr);
+        const row = parseInt(rowStr, 10) - 1;
+        const newCol = absC ? col : col + dCol;
+        const newRow = absR ? row : row + dRow;
+        if (newCol < 0 || newRow < 0) {
+          out += '#REF!';
+        } else {
+          out += `${absC}${colIndexToLetter(newCol)}${absR}${newRow + 1}`;
+        }
+        i += full.length;
+        continue;
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
 }
 
 // --- RFC 4180 CSV / TSV Parser & Serializer ---
@@ -3364,6 +3437,77 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                       typeof rg.maxCol === 'number'
                     ) {
                       return slot as NonNullable<SheetData['dashboard']>['slots'][number];
+                    }
+                  }
+                  if (
+                    rec.kind === 'kpi' &&
+                    typeof rec.id === 'string' &&
+                    rec.kpi &&
+                    typeof rec.kpi === 'object'
+                  ) {
+                    const validFns = new Set([
+                      'sum',
+                      'average',
+                      'count',
+                      'counta',
+                      'min',
+                      'max',
+                      'median',
+                      'first',
+                      'last',
+                    ]);
+                    const validFmts = new Set([
+                      'auto',
+                      'number',
+                      'integer',
+                      'currency',
+                      'percent',
+                      'compact',
+                    ]);
+                    const isValidMetric = (m: unknown): boolean => {
+                      if (!m || typeof m !== 'object') return false;
+                      const mr = m as Record<string, unknown>;
+                      const rg = mr.range as Record<string, unknown> | undefined;
+                      return (
+                        typeof mr.sourceSheetId === 'string' &&
+                        (mr.sourceKind === 'table' || mr.sourceKind === 'range') &&
+                        typeof mr.fn === 'string' &&
+                        validFns.has(mr.fn) &&
+                        typeof mr.format === 'string' &&
+                        validFmts.has(mr.format) &&
+                        Boolean(
+                          rg &&
+                            typeof rg === 'object' &&
+                            typeof rg.minRow === 'number' &&
+                            typeof rg.maxRow === 'number' &&
+                            typeof rg.minCol === 'number' &&
+                            typeof rg.maxCol === 'number',
+                        )
+                      );
+                    };
+                    const kr = rec.kpi as Record<string, unknown>;
+                    if (isValidMetric(kr.metric)) {
+                      const sanitizedKpi = {
+                        ...kr,
+                        title: typeof kr.title === 'string' ? kr.title : 'Key Metric',
+                        subtitle: typeof kr.subtitle === 'string' ? kr.subtitle : '',
+                        accent:
+                          kr.accent === 'emerald' ||
+                          kr.accent === 'ocean' ||
+                          kr.accent === 'amber' ||
+                          kr.accent === 'rose' ||
+                          kr.accent === 'slate'
+                            ? kr.accent
+                            : 'emerald',
+                        align: kr.align === 'center' ? 'center' : 'left',
+                        submetric: isValidMetric(kr.submetric) ? kr.submetric : null,
+                        showSubmetric: Boolean(kr.showSubmetric) && isValidMetric(kr.submetric),
+                      };
+                      return {
+                        kind: 'kpi',
+                        id: rec.id,
+                        kpi: sanitizedKpi,
+                      } as NonNullable<SheetData['dashboard']>['slots'][number];
                     }
                   }
                   return null;

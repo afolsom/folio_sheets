@@ -65,6 +65,7 @@ function parseFormulaRefHighlights(
   sheet: SheetData,
   editingRow: number,
   evaluated: Record<string, EvalValue>,
+  editingCol = -1,
 ): RefHighlight[] {
   if (!formula.startsWith('=')) return [];
   const highlights: RefHighlight[] = [];
@@ -93,6 +94,43 @@ function parseFormulaRefHighlights(
             break;
           }
         } else i++;
+      }
+      continue;
+    }
+
+    // Standalone implicit table reference: [@[Field]], [@Field], [[#This Row],[Field]]
+    if (ch === '[') {
+      i++; // skip outer [
+      const specStart = i;
+      let depth = 1;
+      while (i < formula.length && depth > 0) {
+        const c = formula[i];
+        if (c === "'" && i + 1 < formula.length && "[]#'@".includes(formula[i + 1])) {
+          i += 2;
+          continue;
+        }
+        if (c === '[') depth++;
+        else if (c === ']') depth--;
+        if (depth > 0) i++;
+      }
+      if (depth !== 0) continue;
+      const spec = formula.slice(specStart, i);
+      i++; // skip matching ]
+      const resolved = resolveStructuredReference(
+        '',
+        spec,
+        sheet,
+        undefined,
+        editingRow,
+        sheet.id,
+        () => evaluated,
+        editingCol,
+      );
+      if (!('error' in resolved) && resolved.sheet.id === sheet.id) {
+        highlights.push({
+          ...resolved.range,
+          color: getColor(`[${spec}]`),
+        });
       }
       continue;
     }
@@ -421,9 +459,16 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   const refHighlights = useMemo(
     () =>
       isFormulaMode
-        ? parseFormulaRefHighlights(editValue, spillRanges, sheet, editingCell?.row ?? -1, evaluated)
+        ? parseFormulaRefHighlights(
+            editValue,
+            spillRanges,
+            sheet,
+            editingCell?.row ?? -1,
+            evaluated,
+            editingCell?.col ?? -1,
+          )
         : [],
-    [isFormulaMode, editValue, spillRanges, sheet, editingCell?.row, evaluated],
+    [isFormulaMode, editValue, spillRanges, sheet, editingCell?.row, editingCell?.col, evaluated],
   );
 
   // Detect coarse pointer (touch devices) reactively

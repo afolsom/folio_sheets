@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   FilePlus2,
+  Gauge,
   Grid3x3,
   GripVertical,
   LayoutDashboard,
@@ -31,6 +32,7 @@ import {
 import type {
   DashCellRangeDraftSnapshot,
   DashChartDraftSnapshot,
+  DashKpiDraftSnapshot,
   PivotModalDraftSnapshot,
   RangePickDraftSnapshot,
   RangePickKind,
@@ -39,6 +41,7 @@ import type {
   DashboardCellRange,
   DashboardConfig,
   DashboardInsight,
+  DashboardKpi,
   DashboardLayoutMode,
   DashboardTextBox,
   DashboardWidgetRef,
@@ -56,6 +59,8 @@ import { DashboardCellRangeModal } from './DashboardCellRangeModal';
 import { DashboardChartModal } from './DashboardChartModal';
 import { DashboardExportModal } from './DashboardExportModal';
 import { DashboardInsightPager } from './DashboardInsightPager';
+import { DashboardKpiCard } from './DashboardKpiCard';
+import { DashboardKpiModal } from './DashboardKpiModal';
 import {
   DashboardTextBoxCard,
   createDefaultDashboardTextBox,
@@ -70,7 +75,7 @@ interface DashboardViewProps {
   pendingRestore?: RangePickDraftSnapshot | null;
   onClearPendingRestore?: () => void;
   onStartRangePick?: (
-    target: 'pivot-source' | 'dash-chart' | 'dash-cell-range',
+    target: 'pivot-source' | 'dash-chart' | 'dash-cell-range' | 'dash-kpi',
     kind: RangePickKind,
     label: string,
     initialSheetId: string,
@@ -112,6 +117,8 @@ function widgetRefKey(ref: DashboardWidgetRef): string {
       return `text-box:${ref.id}`;
     case 'cell-range':
       return `cell-range:${ref.id}`;
+    case 'kpi':
+      return `kpi:${ref.id}`;
   }
 }
 
@@ -165,6 +172,12 @@ function cloneWidgetRef(ref: DashboardWidgetRef): DashboardWidgetRef {
         kind: 'cell-range',
         id: createInlineWidgetId('drange'),
         cellRange: deepClone(ref.cellRange),
+      };
+    case 'kpi':
+      return {
+        kind: 'kpi',
+        id: createInlineWidgetId('dkpi'),
+        kpi: deepClone(ref.kpi),
       };
     case 'chart':
     case 'pivot':
@@ -505,6 +518,14 @@ type ResolvedWidget =
       sheet: SheetData;
       cellRange: DashboardCellRange;
     }
+  | {
+      ok: true;
+      kind: 'kpi';
+      isInline: true;
+      inlineId: string;
+      sheet: SheetData | null;
+      kpi: DashboardKpi;
+    }
   | { ok: false; label: string };
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -554,6 +575,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     cellRange?: DashboardCellRange;
   } | null>(null);
 
+  // Dashboard-owned KPI create/edit modal
+  const [kpiModal, setKpiModal] = useState<{
+    open: boolean;
+    mode: 'create' | 'edit';
+    targetSlotIdx: number | null;
+    inlineId?: string;
+    kpi?: DashboardKpi;
+  } | null>(null);
+
   // Currently open right-side PivotEditorDrawer (tracked by inline widget ID so dragging/swapping slots stays attached!)
   const [editingInlinePivotId, setEditingInlinePivotId] = useState<string | null>(null);
   const [editingTextBoxId, setEditingTextBoxId] = useState<string | null>(null);
@@ -571,15 +601,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [restoredChartDraft, setRestoredChartDraft] = useState<DashChartDraftSnapshot | null>(null);
   const [restoredPivotDraft, setRestoredPivotDraft] = useState<PivotModalDraftSnapshot | null>(null);
   const [restoredCellRangeDraft, setRestoredCellRangeDraft] = useState<DashCellRangeDraftSnapshot | null>(null);
+  const [restoredKpiDraft, setRestoredKpiDraft] = useState<DashKpiDraftSnapshot | null>(null);
 
   // Reset dashboard-local UI state when switching to a different dashboard tab or Insight page
   useEffect(() => {
     setChartModal(null);
     setPivotModal(null);
     setCellRangeModal(null);
+    setKpiModal(null);
     setRestoredChartDraft(null);
     setRestoredPivotDraft(null);
     setRestoredCellRangeDraft(null);
+    setRestoredKpiDraft(null);
     setEditingInlinePivotId(null);
     setEditingTextBoxId(null);
     setPickerSlotIndex(null);
@@ -611,6 +644,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         targetSlotIdx: data.slotIndex,
         inlineId: data.widgetId ?? undefined,
         cellRange: data.initialCellRange ?? undefined,
+      });
+    } else if (pendingRestore.target === 'dash-kpi') {
+      const data = pendingRestore.data;
+      setRestoredKpiDraft(data);
+      setKpiModal({
+        open: true,
+        mode: data.mode,
+        targetSlotIdx: data.slotIndex,
+        inlineId: data.widgetId ?? undefined,
+        kpi: data.initialKpi ?? data.kpi,
       });
     } else if (pendingRestore.target === 'pivot-source') {
       const data = pendingRestore.data;
@@ -664,7 +707,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const evalCache = useMemo(() => {
     const needed = new Set<string>();
     const includeAll =
-      Boolean(chartModal?.open) || Boolean(cellRangeModal?.open) || exportModalOpen;
+      Boolean(chartModal?.open) ||
+      Boolean(cellRangeModal?.open) ||
+      Boolean(kpiModal?.open) ||
+      exportModalOpen;
     if (includeAll) {
       for (const s of dataSheets) needed.add(s.id);
     } else {
@@ -701,6 +747,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           needed.add(slot.pivot.source.sheetId);
         } else if (slot.kind === 'cell-range') {
           needed.add(slot.cellRange.sourceSheetId);
+        } else if (slot.kind === 'kpi') {
+          needed.add(slot.kpi.metric.sourceSheetId);
+          if (slot.kpi.metric.sourceTableId) {
+            const owner = dataSheets.find((s) =>
+              s.tables?.some((t) => t.id === slot.kpi.metric.sourceTableId),
+            );
+            if (owner) needed.add(owner.id);
+          }
+          if (slot.kpi.showSubmetric && slot.kpi.submetric) {
+            needed.add(slot.kpi.submetric.sourceSheetId);
+            if (slot.kpi.submetric.sourceTableId) {
+              const subOwner = dataSheets.find((s) =>
+                s.tables?.some((t) => t.id === slot.kpi.submetric?.sourceTableId),
+              );
+              if (subOwner) needed.add(subOwner.id);
+            }
+          }
         }
       }
     }
@@ -754,6 +817,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     activeInsight.slots,
     chartModal?.open,
     cellRangeModal?.open,
+    kpiModal?.open,
     exportModalOpen,
   ]);
 
@@ -1170,6 +1234,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
+  const openCreateKpi = (slotIdx: number | null) => {
+    setPickerSlotIndex(null);
+    setKpiModal({
+      open: true,
+      mode: 'create',
+      targetSlotIdx: slotIdx,
+    });
+  };
+
+  const openEditKpi = (
+    ref: Extract<DashboardWidgetRef, { kind: 'kpi' }>,
+    slotIdx: number,
+  ) => {
+    setKpiModal({
+      open: true,
+      mode: 'edit',
+      targetSlotIdx: slotIdx,
+      inlineId: ref.id,
+      kpi: ref.kpi,
+    });
+  };
+
+  const handleSaveKpi = (kpi: DashboardKpi) => {
+    if (!kpiModal) return;
+    if (kpiModal.mode === 'edit' && kpiModal.inlineId) {
+      const targetId = kpiModal.inlineId;
+      updateActiveInsight((cur) => ({
+        ...cur,
+        slots: normalizeSlots(cur.slots, 4).map((s) =>
+          s && s.kind === 'kpi' && s.id === targetId ? { ...s, kpi } : s,
+        ),
+      }));
+    } else {
+      const targetIdx = pickTargetSlotIndex(kpiModal.targetSlotIdx);
+      assignWidgetToSlot(targetIdx, {
+        kind: 'kpi',
+        id: createInlineWidgetId('dkpi'),
+        kpi,
+      });
+    }
+  };
+
   const resolveWidget = (ref: DashboardWidgetRef): ResolvedWidget => {
     if (ref.kind === 'text-box') {
       return {
@@ -1178,6 +1284,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         isInline: true,
         inlineId: ref.id,
         textBox: ref.textBox,
+      };
+    }
+
+    if (ref.kind === 'kpi') {
+      const sourceSheet =
+        workbook.sheets.find((s) => s.id === ref.kpi.metric.sourceSheetId) ??
+        (ref.kpi.metric.sourceTableId
+          ? dataSheets.find((s) =>
+              s.tables?.some((t) => t.id === ref.kpi.metric.sourceTableId),
+            )
+          : undefined) ??
+        null;
+      return {
+        ok: true,
+        kind: 'kpi',
+        isInline: true,
+        inlineId: ref.id,
+        sheet: sourceSheet,
+        kpi: ref.kpi,
       };
     }
 
@@ -1316,7 +1441,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ref.kind === 'inline-chart' ||
             ref.kind === 'inline-pivot' ||
             ref.kind === 'text-box' ||
-            ref.kind === 'cell-range')
+            ref.kind === 'cell-range' ||
+            ref.kind === 'kpi')
         ) {
           assignWidgetToSlot(slotIdx, ref);
         }
@@ -1387,6 +1513,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Plus className="h-3.5 w-3.5" />
               <TableProperties className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Pivot</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateKpi(null)}
+              disabled={dataSheets.length === 0}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#0D6E52] bg-white px-2.5 text-xs font-semibold text-[#065F46] hover:bg-[#ECFDF5] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              title="Create a KPI metric card from a cell range or structured table"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <Gauge className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">KPI</span>
             </button>
             <button
               type="button"
@@ -1696,6 +1833,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={() => openCreateKpi(idx)}
+                      disabled={dataSheets.length === 0}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#0D6E52] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#065F46] hover:bg-[#ECFDF5] disabled:opacity-45 cursor-pointer"
+                    >
+                      <Gauge className="h-3 w-3" />
+                      KPI card
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openCreateCellRange(idx)}
                       disabled={dataSheets.length === 0}
                       className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-45 cursor-pointer"
@@ -1812,6 +1958,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <Type className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     ) : slotRef.kind === 'cell-range' ? (
                       <Grid3x3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                    ) : slotRef.kind === 'kpi' ? (
+                      <Gauge className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     ) : (
                       <TableProperties className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     )}
@@ -1823,10 +1971,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             ? resolved.textBox.title.trim() || 'Text box'
                             : resolved.kind === 'cell-range'
                               ? resolved.cellRange.title.trim() || 'Cell range'
-                              : resolved.pivot.name
+                              : resolved.kind === 'kpi'
+                                ? resolved.kpi.title.trim() || 'Key Metric'
+                                : resolved.pivot.name
                         : 'Missing object'}
                     </span>
-                    {resolved.ok && resolved.kind !== 'text-box' && (
+                    {resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
                       <span
                         className={`hidden sm:inline-block rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
                           resolved.isInline
@@ -1914,7 +2064,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                       )}
-                    {resolved.ok && resolved.kind !== 'text-box' && (
+                    {resolved.ok &&
+                      resolved.kind === 'kpi' &&
+                      slotRef.kind === 'kpi' && (
+                        <button
+                          type="button"
+                          onClick={() => openEditKpi(slotRef, idx)}
+                          className="rounded p-1 text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                          title="Edit KPI card"
+                          aria-label="Edit KPI card"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    {resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
                       <button
                         type="button"
                         onClick={() => onJumpToWidget(slotRef)}
@@ -1940,7 +2103,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {/* Live Widget Card Body */}
                 <div
                   className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
-                    resolved.ok && (resolved.kind === 'text-box' || resolved.kind === 'cell-range')
+                    resolved.ok &&
+                    (resolved.kind === 'text-box' ||
+                      resolved.kind === 'cell-range' ||
+                      resolved.kind === 'kpi')
                       ? ''
                       : 'p-2'
                   }`}
@@ -1972,6 +2138,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       sheet={resolved.sheet}
                       cellRange={resolved.cellRange}
                       evalValues={evalCache.get(resolved.sheet.id) ?? EMPTY_EVAL}
+                    />
+                  ) : resolved.kind === 'kpi' ? (
+                    <DashboardKpiCard
+                      kpi={resolved.kpi}
+                      workbook={workbook}
+                      evalCache={evalCache}
                     />
                   ) : resolved.kind === 'chart' ? (
                     <DashboardChartCardBody
@@ -2156,6 +2328,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         }}
       />
 
+      {/* Dashboard-owned KPI Modal */}
+      <DashboardKpiModal
+        open={Boolean(kpiModal?.open)}
+        mode={kpiModal?.mode ?? 'create'}
+        workbook={workbook}
+        evalCache={evalCache}
+        initialKpi={kpiModal?.kpi ?? null}
+        restoredDraft={restoredKpiDraft}
+        onStartRangePick={
+          onStartRangePick && kpiModal
+            ? (initialSheetId, initialRange, field, partial) => {
+                const fullSnapshot: DashKpiDraftSnapshot = {
+                  ...partial,
+                  mode: kpiModal.mode,
+                  slotIndex: kpiModal.targetSlotIdx,
+                  widgetId: kpiModal.inlineId ?? null,
+                };
+                setKpiModal(null);
+                setRestoredKpiDraft(null);
+                onStartRangePick(
+                  'dash-kpi',
+                  'range',
+                  field === 'submetric'
+                    ? 'Pick submetric cells'
+                    : 'Pick primary KPI metric cells',
+                  initialSheetId,
+                  initialRange,
+                  { target: 'dash-kpi', data: fullSnapshot },
+                  activeInsightId ?? null,
+                );
+              }
+            : undefined
+        }
+        onSave={handleSaveKpi}
+        onClose={() => {
+          setKpiModal(null);
+          setRestoredKpiDraft(null);
+          onClearPendingRestore?.();
+        }}
+      />
+
       {/* Dashboard Export Modal (Landscape PDF or individual PNG/JPG images) */}
       <DashboardExportModal
         open={exportModalOpen}
@@ -2184,6 +2397,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             cellRange={cellRange}
             evalValues={evalCache.get(srcSheet.id) ?? EMPTY_EVAL}
           />
+        )}
+        renderKpiBody={(kpi) => (
+          <DashboardKpiCard kpi={kpi} workbook={workbook} evalCache={evalCache} />
         )}
         onClose={() => setExportModalOpen(false)}
         onComplete={(message) => onNotify?.(message, 'ok')}

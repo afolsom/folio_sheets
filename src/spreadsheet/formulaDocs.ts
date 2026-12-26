@@ -1107,8 +1107,9 @@ function detectTableFieldContext(
   formula: string,
   pos: number,
   tables: TableHintInfo[],
+  activeTable?: TableHintInfo | null,
 ): FormulaAutocompleteState | null {
-  if (tables.length === 0) return null;
+  if (tables.length === 0 && !activeTable) return null;
 
   // Walk left from caret tracking bracket depth to find outermost unclosed '['
   let depth = 0;
@@ -1167,7 +1168,69 @@ function detectTableFieldContext(
     nameStart--;
   }
   const tableIdent = formula.slice(nameStart, nameEnd);
-  if (!tableIdent) return null;
+  if (!tableIdent) {
+    // Standalone implicit row reference inside a table formula: [, [@, or [@[field...
+    if (!activeTable) return null;
+    const beforeOuter = outermostOpen > 0 ? formula[outermostOpen - 1] : '';
+    const validOuterBoundary =
+      beforeOuter === '=' ||
+      beforeOuter === '(' ||
+      beforeOuter === ',' ||
+      beforeOuter === ';' ||
+      beforeOuter === '{' ||
+      /[\s+\-*/^&<>]/.test(beforeOuter);
+    if (!validOuterBoundary) return null;
+
+    const typedInner = formula.slice(outermostOpen + 1, pos);
+    const cleanedPrefix = typedInner
+      .replace(/^@/, '')
+      .replace(/^\[/, '')
+      .trim()
+      .toLowerCase();
+
+    // Avoid corrupting multi-column ranges like [@[Qty]:[Price]]
+    if (typedInner.includes(':')) return null;
+
+    // Find end of any partial bracket/token so replacing from outermostOpen leaves balanced brackets
+    let segEnd = pos;
+    while (segEnd < formula.length && !'[],:)'.includes(formula[segEnd])) {
+      segEnd++;
+    }
+    if (formula[segEnd] === ':') return null;
+    while (segEnd < formula.length && formula[segEnd] === ']') {
+      segEnd++;
+    }
+    if (formula[segEnd] === ':') return null;
+
+    const rowItems: FormulaAutocompleteFieldItem[] = activeTable.fields
+      .filter((f) => !cleanedPrefix || f.toLowerCase().includes(cleanedPrefix))
+      .sort((a, b) => {
+        const aStarts = a.toLowerCase().startsWith(cleanedPrefix) ? 0 : 1;
+        const bStarts = b.toLowerCase().startsWith(cleanedPrefix) ? 0 : 1;
+        return aStarts - bStarts || a.localeCompare(b);
+      })
+      .map((fieldName) => {
+        const formatted = `[@[${escapeFieldForInsert(fieldName)}]]`;
+        return {
+          kind: 'field',
+          tableName: activeTable.name,
+          label: formatted,
+          desc: `Current row · ${activeTable.name}`,
+          insertText: formatted,
+        };
+      });
+
+    if (rowItems.length === 0) return null;
+    return {
+      prefix: typedInner,
+      replaceStart: outermostOpen,
+      replaceEnd: segEnd,
+      matches: [],
+      items: rowItems,
+      mode: 'table-field',
+      tableContextName: activeTable.name,
+    };
+  }
 
   const table = tables.find((t) => t.name.toLowerCase() === tableIdent.toLowerCase());
   if (!table) return null;
@@ -1281,6 +1344,7 @@ export function analyzeFormulaAtCaret(
   formula: string,
   caret: number,
   tables: TableHintInfo[] = [],
+  activeTable?: TableHintInfo | null,
 ): FormulaHelperAnalysis {
   if (!formula.startsWith('=')) {
     return { autocomplete: null, signature: null };
@@ -1373,8 +1437,8 @@ export function analyzeFormulaAtCaret(
     }
   }
 
-  // 2) Prioritize Table Field autocomplete when inside `TableName[...`
-  const fieldAutocomplete = detectTableFieldContext(formula, pos, tables);
+  // 2) Prioritize Table Field autocomplete when inside `TableName[...` or standalone `[@[...`
+  const fieldAutocomplete = detectTableFieldContext(formula, pos, tables, activeTable);
   if (fieldAutocomplete) {
     return { autocomplete: fieldAutocomplete, signature };
   }
