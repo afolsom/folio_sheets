@@ -1,5 +1,11 @@
 import { cellKey } from './formulaEngine';
 import {
+  PIVOT_AGG_OPTIONS,
+  computePivotTable,
+  createPivotValueId,
+  resolvePivotValueField,
+} from './pivotTableUtils';
+import {
   formatRangeA1,
   getTableColumnFields,
   getTableDataBounds,
@@ -13,7 +19,11 @@ import type {
   DashboardKpiNumberFormat,
   EvalValue,
   NormalizedRange,
+  NumberFormatType,
+  PivotAggFn,
+  PivotValueField,
   SheetData,
+  SheetPivotTable,
   SheetTable,
   WorkbookData,
 } from './types';
@@ -146,10 +156,61 @@ export interface KpiMetricResult {
   sourceLabel: string;
   fnLabel: string;
   hasData: boolean;
+  isTableCalc?: boolean;
   resolvedSheet: SheetData | null;
   resolvedRange: NormalizedRange | null;
   resolvedTable: SheetTable | null;
   error?: string;
+}
+
+export function mapKpiFormatToNumberFormat(fmt: DashboardKpiNumberFormat): NumberFormatType {
+  if (fmt === 'integer') return 'integer';
+  if (fmt === 'number') return 'number';
+  if (fmt === 'currency') return 'currency';
+  if (fmt === 'percent') return 'percent';
+  return 'auto';
+}
+
+export function mapNumberFormatToKpiFormat(fmt?: NumberFormatType): DashboardKpiNumberFormat {
+  if (fmt === 'integer') return 'integer';
+  if (fmt === 'number') return 'number';
+  if (fmt === 'currency') return 'currency';
+  if (fmt === 'percent') return 'percent';
+  return 'auto';
+}
+
+export function kpiFnToPivotAgg(fn: DashboardKpiFunction): PivotAggFn {
+  if (
+    fn === 'sum' ||
+    fn === 'average' ||
+    fn === 'count' ||
+    fn === 'counta' ||
+    fn === 'min' ||
+    fn === 'max' ||
+    fn === 'median'
+  ) {
+    return fn;
+  }
+  return 'sum';
+}
+
+export function createPivotValueFromLegacyKpi(
+  config: DashboardKpiMetricConfig,
+  table: SheetTable | null,
+  sheet: SheetData | null,
+  evaluated?: Record<string, EvalValue>,
+): PivotValueField {
+  const fields = table && sheet ? getTableColumnFields(table, sheet, evaluated) : [];
+  const colIdx = config.tableColumnIndex ?? 0;
+  const fieldName = fields[colIdx]?.name ?? fields[0]?.name ?? '';
+  return {
+    id: createPivotValueId(),
+    kind: 'field',
+    field: fieldName,
+    agg: kpiFnToPivotAgg(config.fn),
+    showAs: 'value',
+    numFormat: mapKpiFormatToNumberFormat(config.format),
+  };
 }
 
 export function getKpiFunctionMeta(fn: DashboardKpiFunction): KpiFunctionMeta {
@@ -427,7 +488,7 @@ export function formatKpiValue(
     case 'currency': {
       const frac = decimals ?? 2;
       const absFormatted = getFormatter(frac, frac).format(Math.abs(safeVal));
-      const isNegative = safeVal < 0 && Number(absFormatted.replace(/[^0-9.]/g, '')) > 0;
+      const isNegative = safeVal < 0 && Math.abs(safeVal) >= 0.5 / Math.pow(10, frac);
       formatted = isNegative ? `-${symbol}${absFormatted}` : `${symbol}${absFormatted}`;
       break;
     }
@@ -482,6 +543,191 @@ export function computeKpiMetric(
   evalCache?: Map<string, Record<string, EvalValue>>,
 ): KpiMetricResult {
   const fnMeta = getKpiFunctionMeta(config.fn);
+
+  // Structured table calculated value path (shared with pivot tables & table-aggregate charts)
+  if (config.sourceKind === 'table' && config.sourceTableId && config.tableValue) {
+    let sheet = workbook.sheets.find((s) => s.id === config.sourceSheetId) ?? null;
+    let table = sheet?.tables?.find((t) => t.id === config.sourceTableId) ?? null;
+    if (!table) {
+      for (const s of workbook.sheets) {
+        const hit = s.tables?.find((t) => t.id === config.sourceTableId);
+        if (hit) {
+          sheet = s;
+          table = hit;
+          break;
+        }
+      }
+    }
+
+    if (!sheet || !table) {
+      return {
+        rawValue: null,
+        formatted: '—',
+        sampleCount: 0,
+        sourceLabel: 'Deleted table',
+        fnLabel: fnMeta.shortLabel,
+        hasData: false,
+        isTableCalc: true,
+        resolvedSheet: sheet,
+        resolvedRange: null,
+        resolvedTable: null,
+        error: 'Source table was deleted.',
+      };
+    }
+
+    const effectiveVf = resolvePivotValueField(config.tableValue, table);
+    const isCalc = effectiveVf.kind === 'calculated';
+    const isLinkedMetric = Boolean(
+      effectiveVf.metricId && table.metrics?.some((m) => m.id === effectiveVf.metricId),
+    );
+    const aggMeta =
+      PIVOT_AGG_OPTIONS.find((o) => o.value === effectiveVf.agg) ?? PIVOT_AGG_OPTIONS[0];
+    const fnLabel = isLinkedMetric
+      ? effectiveVf.label || effectiveVf.field || 'METRIC'
+      : isCalc
+        ? 'CALC'
+        : aggMeta.shortLabel;
+    const sourceLabel = isCalc
+      ? table.name
+      : `${table.name}[${effectiveVf.field || '—'}]`;
+
+    if (isCalc && !effectiveVf.formula?.trim()) {
+      return {
+        rawValue: null,
+        formatted: '—',
+        sampleCount: 0,
+        sourceLabel,
+        fnLabel,
+        hasData: false,
+        isTableCalc: true,
+        resolvedSheet: sheet,
+        resolvedRange: table.range,
+        resolvedTable: table,
+        error: 'Enter a calculated formula.',
+      };
+    }
+    if (!isCalc && !effectiveVf.field) {
+      return {
+        rawValue: null,
+        formatted: '—',
+        sampleCount: 0,
+        sourceLabel,
+        fnLabel,
+        hasData: false,
+        isTableCalc: true,
+        resolvedSheet: sheet,
+        resolvedRange: table.range,
+        resolvedTable: table,
+        error: 'Select a table field.',
+      };
+    }
+
+    const syntheticPivot: SheetPivotTable = {
+      id: `__kpi_calc_${config.tableValue.id}`,
+      name: 'KPI',
+      source: {
+        kind: 'table',
+        sheetId: sheet.id,
+        tableId: table.id,
+        tableName: table.name,
+      },
+      anchor: { row: 0, col: 0 },
+      rows: [],
+      columns: [],
+      values: [effectiveVf],
+      filters: [],
+      showRowTotals: false,
+      showColTotals: false,
+    };
+
+    const pivotRes = computePivotTable(syntheticPivot, workbook, evalCache);
+    if (pivotRes.source.isMissing) {
+      return {
+        rawValue: null,
+        formatted: '—',
+        sampleCount: 0,
+        sourceLabel,
+        fnLabel,
+        hasData: false,
+        isTableCalc: true,
+        resolvedSheet: sheet,
+        resolvedRange: table.range,
+        resolvedTable: table,
+        error: pivotRes.source.missingReason ?? 'Source table is unavailable.',
+      };
+    }
+
+    if (pivotRes.missingFields.length > 0) {
+      return {
+        rawValue: null,
+        formatted: '—',
+        sampleCount: pivotRes.filteredRowCount,
+        sourceLabel,
+        fnLabel,
+        hasData: false,
+        isTableCalc: true,
+        resolvedSheet: sheet,
+        resolvedRange: table.range,
+        resolvedTable: table,
+        error: `Missing field: ${pivotRes.missingFields[0]}`,
+      };
+    }
+
+    const row = pivotRes.dataRows[0];
+    const numVal = row?.values[0] ?? null;
+    const dispVal = row?.displayValues[0] ?? '';
+
+    const effectiveFormat: DashboardKpiNumberFormat =
+      config.format && config.format !== 'auto'
+        ? config.format
+        : mapNumberFormatToKpiFormat(effectiveVf.numFormat);
+
+    if (numVal !== null && Number.isFinite(numVal)) {
+      return {
+        rawValue: numVal,
+        formatted: formatKpiValue(numVal, { ...config, format: effectiveFormat }),
+        sampleCount: pivotRes.filteredRowCount,
+        sourceLabel,
+        fnLabel,
+        hasData: true,
+        isTableCalc: true,
+        resolvedSheet: sheet,
+        resolvedRange: table.range,
+        resolvedTable: table,
+      };
+    }
+
+    if (dispVal) {
+      const isErrText = dispVal.startsWith('#');
+      return {
+        rawValue: dispVal,
+        formatted: isErrText ? '—' : dispVal,
+        sampleCount: pivotRes.filteredRowCount,
+        sourceLabel,
+        fnLabel,
+        hasData: !isErrText,
+        isTableCalc: true,
+        resolvedSheet: sheet,
+        resolvedRange: table.range,
+        resolvedTable: table,
+        ...(isErrText ? { error: `Formula error (${dispVal})` } : {}),
+      };
+    }
+
+    return {
+      rawValue: null,
+      formatted: '—',
+      sampleCount: pivotRes.filteredRowCount,
+      sourceLabel,
+      fnLabel,
+      hasData: false,
+      isTableCalc: true,
+      resolvedSheet: sheet,
+      resolvedRange: table.range,
+      resolvedTable: table,
+    };
+  }
+
   const resolved = resolveKpiMetricSource(config, workbook, evalCache);
   if (resolved.error || !resolved.sheet || !resolved.range) {
     return {

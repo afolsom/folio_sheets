@@ -33,6 +33,7 @@ import type {
   NormalizedRange,
   SheetChart,
   SheetData,
+  TableMetric,
   WorkbookData,
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
@@ -58,6 +59,7 @@ interface ChartsModalProps {
   ) => void;
   onSaveChart: (chart: SheetChart) => void;
   onDeleteChart: (chartId: string) => void;
+  onSaveTableMetric?: (sheetId: string, tableId: string, metric: TableMetric) => void;
   onClose: () => void;
 }
 
@@ -84,6 +86,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
   onStartRangePick,
   onSaveChart,
   onDeleteChart,
+  onSaveTableMetric,
   onClose,
 }) => {
   const dataSheets = useMemo(
@@ -539,6 +542,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
                 onChange={(updater) => setDraft(updater)}
                 onSwitchToCustom={handleSwitchToCustom}
                 onSwitchToTableAggregate={handleSwitchToTableAggregate}
+                onSaveTableMetric={onSaveTableMetric}
                 onPickField={
                   onStartRangePick
                     ? (field, targetSheetId, initialRange) =>

@@ -249,6 +249,7 @@ import type {
   SheetTable,
   StorageBackend,
   TableCalculatedField,
+  TableMetric,
   TableStyleId,
   WorkbookData,
   WorkspaceEntry,
@@ -256,11 +257,13 @@ import type {
 import {
   NEW_SHEET_DEST_ID,
   clearPivotFromSheet,
+  clonePivotTable,
   createPivotId,
   findPivotAt,
   getPivotBounds,
   pivotResultToMatrix,
   syncAllPivotsInWorkbook,
+  syncTableMetricReferences,
   type PivotComputationResult,
 } from './spreadsheet/pivotTableUtils';
 import {
@@ -454,7 +457,7 @@ export default function App() {
   }>({ open: false, mode: 'create', tableId: null });
   const [pivotModalState, setPivotModalState] = useState<{
     open: boolean;
-    mode: 'create' | 'change-source' | 'move';
+    mode: 'create' | 'change-source' | 'move' | 'copy';
     defaultTableId?: string | null;
     editingPivot?: SheetPivotTable | null;
     editingPivotSheetId?: string | null;
@@ -2378,6 +2381,7 @@ export default function App() {
         showTotalsRow?: boolean;
         style?: TableStyleId;
         calculatedFields?: Record<number, TableCalculatedField>;
+        metrics?: TableMetric[];
       },
     ) => {
       if (!doc) return;
@@ -2563,8 +2567,12 @@ export default function App() {
             calculatedFields: _oldCalc,
             columnFormats: _oldFmt,
             columnDropdowns: _oldDd,
+            metrics: _oldMetrics,
             ...existingBase
           } = existing;
+
+          const nextMetrics =
+            updates.metrics !== undefined ? updates.metrics : existing.metrics;
 
           const updatedTable: SheetTable = {
             ...existingBase,
@@ -2580,6 +2588,7 @@ export default function App() {
             ...(nextCalculatedFields ? { calculatedFields: nextCalculatedFields } : {}),
             ...(nextColumnFormats ? { columnFormats: nextColumnFormats } : {}),
             ...(nextColumnDropdowns ? { columnDropdowns: nextColumnDropdowns } : {}),
+            ...(nextMetrics && nextMetrics.length > 0 ? { metrics: nextMetrics } : {}),
           };
 
           const nextSheetSqlSource =
@@ -2626,7 +2635,10 @@ export default function App() {
             tables: (s.tables ?? []).map((t) => (t.id === tableId ? updatedTable : t)),
           };
         });
-        return { ...wb, sheets };
+        const nextWb: WorkbookData = { ...wb, sheets };
+        return updates.metrics !== undefined
+          ? syncTableMetricReferences(nextWb, tableId, updates.metrics)
+          : nextWb;
       });
 
       if (isRename) {
@@ -2636,6 +2648,41 @@ export default function App() {
       }
     },
     [activeSheet?.id, doc, evaluated, showToast, updateWorkbook],
+  );
+
+  const handleSaveTableMetric = useCallback(
+    (sheetId: string, tableId: string, metric: TableMetric) => {
+      if (!doc) return;
+      const targetSheet = doc.workbook.sheets.find((s) => s.id === sheetId);
+      const existingTable = targetSheet?.tables?.find((t) => t.id === tableId);
+      if (!targetSheet || !existingTable) return;
+
+      const prevMetrics = existingTable.metrics ?? [];
+      const isUpdate = prevMetrics.some((m) => m.id === metric.id);
+      const nextMetrics = isUpdate
+        ? prevMetrics.map((m) => (m.id === metric.id ? metric : m))
+        : [...prevMetrics, metric];
+
+      updateWorkbook((wb) => {
+        const sheets = wb.sheets.map((s) => {
+          if (s.id !== sheetId) return s;
+          return {
+            ...s,
+            tables: (s.tables ?? []).map((t) =>
+              t.id === tableId ? { ...t, metrics: nextMetrics } : t,
+            ),
+          };
+        });
+        return syncTableMetricReferences({ ...wb, sheets }, tableId, nextMetrics);
+      });
+
+      showToast(
+        isUpdate
+          ? `Updated saved metric "${metric.name}" on "${existingTable.name}"`
+          : `Saved metric "${metric.name}" on "${existingTable.name}"`,
+      );
+    },
+    [doc, showToast, updateWorkbook],
   );
 
   const handleApplyCalculatedFieldFormula = useCallback(
@@ -5348,11 +5395,29 @@ export default function App() {
         sortCols: 'asc',
       };
 
-      let targetSheetId = destSheetId;
+      let createdTabName: string | null = null;
+      if (destSheetId === NEW_SHEET_DEST_ID && doc) {
+        const existingNames = new Set(doc.workbook.sheets.map((s) => s.name.toLowerCase()));
+        let tabName = name.trim().slice(0, 31) || 'Pivot';
+        if (existingNames.has(tabName.toLowerCase())) {
+          let i = 2;
+          while (existingNames.has(`${tabName.slice(0, 27)} ${i}`.toLowerCase())) i++;
+          tabName = `${tabName.slice(0, 27)} ${i}`;
+        }
+        createdTabName = tabName;
+      } else if (
+        destSheetId !== NEW_SHEET_DEST_ID &&
+        doc &&
+        !doc.workbook.sheets.some((s) => s.id === destSheetId && !s.dashboard)
+      ) {
+        showToast('Destination worksheet was not found.');
+        return;
+      }
+
       updateWorkbook((wb) => {
         if (destSheetId === NEW_SHEET_DEST_ID) {
           const existingNames = new Set(wb.sheets.map((s) => s.name.toLowerCase()));
-          let tabName = (name.trim().slice(0, 31) || 'Pivot');
+          let tabName = createdTabName ?? (name.trim().slice(0, 31) || 'Pivot');
           if (existingNames.has(tabName.toLowerCase())) {
             let i = 2;
             while (existingNames.has(`${tabName.slice(0, 27)} ${i}`.toLowerCase())) i++;
@@ -5360,13 +5425,13 @@ export default function App() {
           }
           const newSheet = createEmptySheet(tabName);
           newSheet.pivots = [{ ...pivot, anchor: { row: 0, col: 0 } }];
-          targetSheetId = newSheet.id;
           return {
             ...wb,
             sheets: [...wb.sheets, newSheet],
             activeSheetId: newSheet.id,
           };
         }
+        if (!wb.sheets.some((s) => s.id === destSheetId && !s.dashboard)) return wb;
         return {
           ...wb,
           activeSheetId: destSheetId,
@@ -5378,10 +5443,13 @@ export default function App() {
       const destAddr = destSheetId === NEW_SHEET_DEST_ID ? { row: 0, col: 0 } : anchor;
       setSelection({ start: destAddr, end: destAddr });
       setPivotEditorId(pivot.id);
-      void targetSheetId;
-      showToast(`Placed pivot table "${pivot.name}" at ${colIndexToLetter(destAddr.col)}${destAddr.row + 1}`);
+      showToast(
+        createdTabName
+          ? `Placed pivot table "${pivot.name}" on "${createdTabName}" at A1`
+          : `Placed pivot table "${pivot.name}" at ${colIndexToLetter(destAddr.col)}${destAddr.row + 1}`,
+      );
     },
-    [updateWorkbook, showToast],
+    [doc, updateWorkbook, showToast],
   );
   const handleUpdatePivot = useCallback(
     (pivotId: string, updater: (prev: SheetPivotTable) => SheetPivotTable) => {
@@ -5418,6 +5486,32 @@ export default function App() {
   );
   const handleMovePivot = useCallback(
     (pivotId: string, destSheetId: string, anchor: CellAddress) => {
+      if (!doc) return;
+      let movingPivot: SheetPivotTable | null = null;
+      for (const s of doc.workbook.sheets) {
+        const found = s.pivots?.find((p) => p.id === pivotId);
+        if (found) {
+          movingPivot = found;
+          break;
+        }
+      }
+      if (!movingPivot) return;
+
+      let createdTabName: string | null = null;
+      if (destSheetId === NEW_SHEET_DEST_ID) {
+        const existingNames = new Set(doc.workbook.sheets.map((s) => s.name.toLowerCase()));
+        let tabName = movingPivot.name.trim().slice(0, 31) || 'Pivot';
+        if (existingNames.has(tabName.toLowerCase())) {
+          let i = 2;
+          while (existingNames.has(`${tabName.slice(0, 27)} ${i}`.toLowerCase())) i++;
+          tabName = `${tabName.slice(0, 27)} ${i}`;
+        }
+        createdTabName = tabName;
+      } else if (!doc.workbook.sheets.some((s) => s.id === destSheetId && !s.dashboard)) {
+        showToast('Destination worksheet was not found.');
+        return;
+      }
+
       updateWorkbook((wb) => {
         let moving: SheetPivotTable | null = null;
         let sourceSheetId: string | null = null;
@@ -5430,6 +5524,12 @@ export default function App() {
           }
         }
         if (!moving || !sourceSheetId) return wb;
+        if (
+          destSheetId !== NEW_SHEET_DEST_ID &&
+          !wb.sheets.some((s) => s.id === destSheetId && !s.dashboard)
+        ) {
+          return wb;
+        }
 
         // Clear cells on original sheet first
         let nextSheets = wb.sheets.map((s) =>
@@ -5440,7 +5540,7 @@ export default function App() {
         let actualAnchor = anchor;
         if (destSheetId === NEW_SHEET_DEST_ID) {
           const existingNames = new Set(nextSheets.map((s) => s.name.toLowerCase()));
-          let tabName = moving.name.trim().slice(0, 31) || 'Pivot';
+          let tabName = createdTabName ?? (moving.name.trim().slice(0, 31) || 'Pivot');
           if (existingNames.has(tabName.toLowerCase())) {
             let i = 2;
             while (existingNames.has(`${tabName.slice(0, 27)} ${i}`.toLowerCase())) i++;
@@ -5473,9 +5573,13 @@ export default function App() {
       });
       const destAddr = destSheetId === NEW_SHEET_DEST_ID ? { row: 0, col: 0 } : anchor;
       setSelection({ start: destAddr, end: destAddr });
-      showToast(`Moved pivot table to ${colIndexToLetter(destAddr.col)}${destAddr.row + 1}`);
+      showToast(
+        createdTabName
+          ? `Moved pivot table to "${createdTabName}" at A1`
+          : `Moved pivot table to ${colIndexToLetter(destAddr.col)}${destAddr.row + 1}`,
+      );
     },
-    [updateWorkbook, showToast],
+    [doc, updateWorkbook, showToast],
   );
   const handleOpenChangePivotSource = useCallback((pivot: SheetPivotTable) => {
     setPivotModalState({
@@ -5486,10 +5590,97 @@ export default function App() {
       editingPivotSheetId: null,
     });
   }, []);
+  const handleCopyPivot = useCallback(
+    (pivotId: string, copyName: string, destSheetId: string, anchor: CellAddress) => {
+      if (!doc) return;
+      let sourcePivot: SheetPivotTable | null = null;
+      for (const s of doc.workbook.sheets) {
+        const found = s.pivots?.find((p) => p.id === pivotId);
+        if (found) {
+          sourcePivot = found;
+          break;
+        }
+      }
+      if (!sourcePivot) return;
+
+      const destAddr = destSheetId === NEW_SHEET_DEST_ID ? { row: 0, col: 0 } : anchor;
+      const cloned = clonePivotTable(sourcePivot, {
+        name: copyName,
+        anchor: destAddr,
+      });
+
+      let createdTabName: string | null = null;
+      if (destSheetId === NEW_SHEET_DEST_ID) {
+        const existingNames = new Set(doc.workbook.sheets.map((s) => s.name.toLowerCase()));
+        let tabName = cloned.name.trim().slice(0, 31) || 'Pivot Copy';
+        if (existingNames.has(tabName.toLowerCase())) {
+          let i = 2;
+          while (existingNames.has(`${tabName.slice(0, 27)} ${i}`.toLowerCase())) i++;
+          tabName = `${tabName.slice(0, 27)} ${i}`;
+        }
+        createdTabName = tabName;
+      } else if (!doc.workbook.sheets.some((s) => s.id === destSheetId && !s.dashboard)) {
+        showToast('Destination worksheet was not found.');
+        return;
+      }
+
+      updateWorkbook((wb) => {
+        let nextSheets = wb.sheets;
+        let actualDestSheetId = destSheetId;
+
+        if (destSheetId === NEW_SHEET_DEST_ID) {
+          const existingNames = new Set(nextSheets.map((s) => s.name.toLowerCase()));
+          let tabName = createdTabName ?? (cloned.name.trim().slice(0, 31) || 'Pivot Copy');
+          if (existingNames.has(tabName.toLowerCase())) {
+            let i = 2;
+            while (existingNames.has(`${tabName.slice(0, 27)} ${i}`.toLowerCase())) i++;
+            tabName = `${tabName.slice(0, 27)} ${i}`;
+          }
+          const newSheet = createEmptySheet(tabName);
+          actualDestSheetId = newSheet.id;
+          newSheet.pivots = [cloned];
+          nextSheets = [...nextSheets, newSheet];
+        } else {
+          if (!nextSheets.some((s) => s.id === actualDestSheetId && !s.dashboard)) return wb;
+          nextSheets = nextSheets.map((s) =>
+            s.id === actualDestSheetId
+              ? {
+                  ...s,
+                  pivots: [...(s.pivots ?? []), cloned],
+                }
+              : s,
+          );
+        }
+
+        return {
+          ...wb,
+          sheets: nextSheets,
+          activeSheetId: actualDestSheetId,
+        };
+      });
+      setSelection({ start: destAddr, end: destAddr });
+      setPivotEditorId(cloned.id);
+      showToast(
+        createdTabName
+          ? `Pasted pivot table copy on "${createdTabName}" at A1`
+          : `Pasted pivot table copy at ${colIndexToLetter(destAddr.col)}${destAddr.row + 1}`,
+      );
+    },
+    [doc, updateWorkbook, showToast],
+  );
   const handleOpenMovePivot = useCallback((pivot: SheetPivotTable, ownerSheetId: string) => {
     setPivotModalState({
       open: true,
       mode: 'move',
+      defaultTableId: null,
+      editingPivot: pivot,
+      editingPivotSheetId: ownerSheetId,
+    });
+  }, []);
+  const handleOpenCopyPivot = useCallback((pivot: SheetPivotTable, ownerSheetId: string) => {
+    setPivotModalState({
+      open: true,
+      mode: 'copy',
       defaultTableId: null,
       editingPivot: pivot,
       editingPivotSheetId: ownerSheetId,
@@ -9322,6 +9513,7 @@ export default function App() {
                     }
                     onUpdateDashboard={handleUpdateDashboard}
                     onJumpToWidget={handleJumpToDashboardWidget}
+                    onSaveTableMetric={handleSaveTableMetric}
                     onNotify={showToast}
                   />
                 </Suspense>
@@ -9826,11 +10018,13 @@ export default function App() {
                     onUpdatePivot={handleUpdatePivot}
                     onOpenChangeSource={handleOpenChangePivotSource}
                     onOpenMove={handleOpenMovePivot}
+                    onOpenCopy={handleOpenCopyPivot}
                     onGoToSource={handleGoToPivotSource}
                     onSelectBounds={handleSelectPivotBounds}
                     onChartPivot={handleChartPivot}
                     onExportCsv={handleExportPivotCsv}
                     onDeletePivot={handleDeletePivot}
+                    onSaveTableMetric={handleSaveTableMetric}
                     onClose={() => setPivotEditorId(null)}
                   />
                 </Suspense>
@@ -10697,6 +10891,7 @@ export default function App() {
             }}
             onSaveChart={handleSaveChart}
             onDeleteChart={handleDeleteChart}
+            onSaveTableMetric={handleSaveTableMetric}
             onClose={() => {
               setChartsOpen(false);
               setEditingChartId(null);
@@ -10784,14 +10979,18 @@ export default function App() {
             mode={pivotModalState.mode}
             workbook={doc.workbook}
             activeSheet={activeSheet}
-            defaultRange={(() => {
-              const selNorm = normalizeRange(selection);
-              if (selNorm.maxRow > selNorm.minRow || selNorm.maxCol > selNorm.minCol) {
-                return selNorm;
-              }
-              return findCurrentRegion(activeSheet, evaluated, selNorm.minRow, selNorm.minCol);
-            })()}
-            defaultSelection={normalizeRange(selection)}
+            defaultRange={
+              pivotModalState.mode === 'create'
+                ? (() => {
+                    const selNorm = normalizeRange(selection);
+                    if (selNorm.maxRow > selNorm.minRow || selNorm.maxCol > selNorm.minCol) {
+                      return selNorm;
+                    }
+                    return findCurrentRegion(activeSheet, evaluated, selNorm.minRow, selNorm.minCol);
+                  })()
+                : null
+            }
+            defaultSelection={pivotModalState.mode === 'create' ? normalizeRange(selection) : null}
             defaultTableId={pivotModalState.defaultTableId}
             editingPivot={pivotModalState.editingPivot}
             editingPivotSheetId={pivotModalState.editingPivotSheetId}
@@ -10815,6 +11014,7 @@ export default function App() {
             onCreatePivot={handleCreatePivot}
             onChangeSource={handleChangePivotSource}
             onMovePivot={handleMovePivot}
+            onCopyPivot={handleCopyPivot}
           />
         )}
       </Suspense>
@@ -11198,6 +11398,12 @@ export default function App() {
                 label: 'Move pivot table…',
                 icon: <ArrowDownToLine className="h-3.5 w-3.5" />,
                 onSelect: () => handleOpenMovePivot(clickedPivot, activeSheet.id),
+              },
+              {
+                id: 'piv-copy',
+                label: 'Copy & paste pivot table…',
+                icon: <Copy className="h-3.5 w-3.5" />,
+                onSelect: () => handleOpenCopyPivot(clickedPivot, activeSheet.id),
               },
               {
                 id: 'piv-delete',

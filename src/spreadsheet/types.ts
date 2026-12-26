@@ -187,6 +187,17 @@ export interface TableCalculatedField {
   baseRow?: number;
 }
 
+export interface TableMetric {
+  id: string;
+  name: string;
+  /** Pivot/chart formula expression referencing bracketed source fields, e.g. ([Revenue] - [Cost]) / [Revenue] */
+  formula: string;
+  /** Optional display number format preset */
+  numFormat?: NumberFormatType;
+  /** Display text shown when the metric hits divide-by-zero or an error (defaults to blank) */
+  errorFallback?: string;
+}
+
 export interface SheetTable {
   id: string;
   /** Unique workbook-wide identifier used in structured formula references (e.g. Sales[Amount]) */
@@ -205,6 +216,8 @@ export interface SheetTable {
   sqlSource?: SheetSqlSource;
   /** Map of table-relative column offset (col - range.minCol) to calculated field metadata */
   calculatedFields?: Record<number, TableCalculatedField>;
+  /** Reusable saved metrics usable as calculated values in pivot tables and table-aggregate charts */
+  metrics?: TableMetric[];
   /** Map of table-relative column offset (col - range.minCol) to enforced column format type */
   columnFormats?: Record<number, NumberFormatType>;
   /** Map of table-relative column offset (col - range.minCol) to an explicit workbook CellDropdown ID */
@@ -256,6 +269,8 @@ export interface PivotValueField {
   formula?: string;
   /** Display text shown when a calculated field hits divide-by-zero or an error (defaults to blank) */
   errorFallback?: string;
+  /** Optional link to a saved TableMetric.id on the source structured table */
+  metricId?: string;
 }
 
 export interface PivotFilterField {
@@ -362,6 +377,8 @@ export interface DashboardKpiMetricConfig {
   sourceTableId?: string;
   /** 0-based column index within the structured table (undefined = entire data range) */
   tableColumnIndex?: number;
+  /** Pivot/chart-style calculated value for structured table sources (supports field agg, formula, or saved metricId) */
+  tableValue?: PivotValueField;
   range: NormalizedRange;
   fn: DashboardKpiFunction;
   format: DashboardKpiNumberFormat;

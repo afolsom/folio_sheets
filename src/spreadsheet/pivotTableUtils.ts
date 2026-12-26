@@ -32,6 +32,7 @@ import type {
   SheetData,
   SheetPivotTable,
   SheetTable,
+  TableMetric,
   WorkbookData,
 } from './types';
 
@@ -64,12 +65,301 @@ export const PIVOT_FORMAT_OPTIONS: { value: NumberFormatType; label: string }[] 
   { value: 'percent', label: 'Percent (%)' },
 ];
 
+let _pivotIdSeq = 0;
+
 export function createPivotId(): string {
-  return `piv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  _pivotIdSeq += 1;
+  return `piv_${Date.now().toString(36)}_${_pivotIdSeq.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 export function createPivotValueId(): string {
-  return `pval_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  _pivotIdSeq += 1;
+  return `pval_${Date.now().toString(36)}_${_pivotIdSeq.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function createTableMetricId(): string {
+  _pivotIdSeq += 1;
+  return `tmet_${Date.now().toString(36)}_${_pivotIdSeq.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function clonePivotTable(
+  pivot: SheetPivotTable,
+  overrides: { name: string; anchor: CellAddress },
+): SheetPivotTable {
+  const source: PivotSource =
+    pivot.source.kind === 'table'
+      ? { ...pivot.source }
+      : { ...pivot.source, range: { ...pivot.source.range } };
+
+  return {
+    ...pivot,
+    id: createPivotId(),
+    name: overrides.name.trim() || `${pivot.name} (Copy)`,
+    anchor: { row: overrides.anchor.row, col: overrides.anchor.col },
+    lastBounds: undefined,
+    source,
+    rows: [...pivot.rows],
+    columns: [...pivot.columns],
+    filters: pivot.filters.map((f) => ({
+      ...f,
+      allowedValues: f.allowedValues ? [...f.allowedValues] : null,
+    })),
+    values: pivot.values.map((v) => ({
+      ...v,
+      id: createPivotValueId(),
+    })),
+  };
+}
+
+export function resolvePivotValueField(
+  vf: PivotValueField,
+  table?: SheetTable | null,
+): PivotValueField {
+  if (!vf.metricId || !table?.metrics?.length) return vf;
+  const metric = table.metrics.find((m) => m.id === vf.metricId);
+  if (!metric) return vf;
+  return {
+    ...vf,
+    kind: 'calculated',
+    field: metric.name,
+    label: metric.name,
+    formula: metric.formula,
+    numFormat: vf.numFormat && vf.numFormat !== 'auto' ? vf.numFormat : (metric.numFormat ?? 'auto'),
+    errorFallback:
+      vf.errorFallback !== undefined && vf.errorFallback !== ''
+        ? vf.errorFallback
+        : (metric.errorFallback ?? ''),
+  };
+}
+
+export function createValueFieldFromMetric(metric: TableMetric): PivotValueField {
+  return {
+    id: createPivotValueId(),
+    metricId: metric.id,
+    kind: 'calculated',
+    field: metric.name,
+    label: metric.name,
+    agg: 'sum',
+    showAs: 'value',
+    numFormat: metric.numFormat ?? 'auto',
+    formula: metric.formula,
+    errorFallback: metric.errorFallback ?? '',
+  };
+}
+
+export function countTableMetricUsages(
+  workbook: WorkbookData,
+  metricId: string,
+): { pivots: number; charts: number; kpis: number } {
+  let pivots = 0;
+  let charts = 0;
+  let kpis = 0;
+  const checkSlots = (slots?: (import('./types').DashboardWidgetRef | null)[]) => {
+    if (!slots) return;
+    for (const slot of slots) {
+      if (!slot) continue;
+      if (slot.kind === 'inline-pivot') {
+        if (slot.pivot.values.some((v) => v.metricId === metricId)) pivots++;
+      } else if (slot.kind === 'inline-chart') {
+        if (slot.chart.tableAggregate?.values.some((v) => v.metricId === metricId)) charts++;
+      } else if (slot.kind === 'kpi') {
+        const m = slot.kpi.metric;
+        const sub = slot.kpi.showSubmetric ? slot.kpi.submetric : null;
+        if (
+          (m.sourceKind === 'table' && m.tableValue?.metricId === metricId) ||
+          (sub && sub.sourceKind === 'table' && sub.tableValue?.metricId === metricId)
+        ) {
+          kpis++;
+        }
+      }
+    }
+  };
+  for (const s of workbook.sheets) {
+    for (const p of s.pivots ?? []) {
+      if (p.values.some((v) => v.metricId === metricId)) pivots++;
+    }
+    for (const c of s.charts ?? []) {
+      if (c.tableAggregate?.values.some((v) => v.metricId === metricId)) charts++;
+    }
+    if (s.dashboard) {
+      if (s.dashboard.insights?.length) {
+        for (const ins of s.dashboard.insights) checkSlots(ins.slots);
+      } else {
+        checkSlots(s.dashboard.slots);
+      }
+    }
+  }
+  return { pivots, charts, kpis };
+}
+
+/** Keeps snapshot formula/label/format synced on all pivot & chart values linked via metricId. */
+export function syncTableMetricReferences(
+  workbook: WorkbookData,
+  tableId: string,
+  metrics: TableMetric[],
+): WorkbookData {
+  const byId = new Map(metrics.map((m) => [m.id, m]));
+  const syncValueList = <T extends PivotValueField>(values: T[]): { next: T[]; changed: boolean } => {
+    let changed = false;
+    const next = values.map((v) => {
+      if (!v.metricId) return v;
+      const m = byId.get(v.metricId);
+      if (!m) return v;
+      if (
+        v.kind === 'calculated' &&
+        v.field === m.name &&
+        v.label === m.name &&
+        v.formula === m.formula &&
+        v.numFormat === (m.numFormat ?? v.numFormat) &&
+        (v.errorFallback ?? '') === (m.errorFallback ?? '')
+      ) {
+        return v;
+      }
+      changed = true;
+      return {
+        ...v,
+        kind: 'calculated' as const,
+        field: m.name,
+        label: m.name,
+        formula: m.formula,
+        ...(m.numFormat !== undefined ? { numFormat: m.numFormat } : {}),
+        errorFallback: m.errorFallback ?? '',
+      };
+    });
+    return { next, changed };
+  };
+
+  let wbChanged = false;
+  const nextSheets = workbook.sheets.map((s) => {
+    let sheetChanged = false;
+    let nextPivots = s.pivots;
+    if (s.pivots?.length) {
+      let pivChanged = false;
+      const mapped = s.pivots.map((p) => {
+        if (p.source.kind === 'table' && p.source.tableId === tableId) {
+          const synced = syncValueList(p.values);
+          if (synced.changed) {
+            pivChanged = true;
+            return { ...p, values: synced.next };
+          }
+        }
+        return p;
+      });
+      if (pivChanged) {
+        nextPivots = mapped;
+        sheetChanged = true;
+      }
+    }
+
+    let nextCharts = s.charts;
+    if (s.charts?.length) {
+      let chartChanged = false;
+      const mapped = s.charts.map((c) => {
+        if (c.tableAggregate && c.tableAggregate.tableId === tableId) {
+          const synced = syncValueList(c.tableAggregate.values);
+          if (synced.changed) {
+            chartChanged = true;
+            return { ...c, tableAggregate: { ...c.tableAggregate, values: synced.next } };
+          }
+        }
+        return c;
+      });
+      if (chartChanged) {
+        nextCharts = mapped;
+        sheetChanged = true;
+      }
+    }
+
+    let nextDashboard = s.dashboard;
+    if (s.dashboard) {
+      const syncSlots = (slots: NonNullable<SheetData['dashboard']>['slots']) => {
+        let changed = false;
+        const next = slots.map((slot) => {
+          if (!slot) return slot;
+          if (
+            slot.kind === 'inline-pivot' &&
+            slot.pivot.source.kind === 'table' &&
+            slot.pivot.source.tableId === tableId
+          ) {
+            const synced = syncValueList(slot.pivot.values);
+            if (synced.changed) {
+              changed = true;
+              return { ...slot, pivot: { ...slot.pivot, values: synced.next } };
+            }
+          } else if (
+            slot.kind === 'inline-chart' &&
+            slot.chart.tableAggregate &&
+            slot.chart.tableAggregate.tableId === tableId
+          ) {
+            const synced = syncValueList(slot.chart.tableAggregate.values);
+            if (synced.changed) {
+              changed = true;
+              return {
+                ...slot,
+                chart: {
+                  ...slot.chart,
+                  tableAggregate: { ...slot.chart.tableAggregate, values: synced.next },
+                },
+              };
+            }
+          } else if (slot.kind === 'kpi') {
+            const syncKpiCfg = (cfg: import('./types').DashboardKpiMetricConfig) => {
+              if (cfg.sourceKind !== 'table' || cfg.sourceTableId !== tableId || !cfg.tableValue) {
+                return { next: cfg, changed: false };
+              }
+              const synced = syncValueList([cfg.tableValue]);
+              if (!synced.changed) return { next: cfg, changed: false };
+              return { next: { ...cfg, tableValue: synced.next[0] }, changed: true };
+            };
+            const nextMetric = syncKpiCfg(slot.kpi.metric);
+            const nextSub = slot.kpi.submetric ? syncKpiCfg(slot.kpi.submetric) : null;
+            if (nextMetric.changed || nextSub?.changed) {
+              changed = true;
+              return {
+                ...slot,
+                kpi: {
+                  ...slot.kpi,
+                  metric: nextMetric.next,
+                  ...(nextSub ? { submetric: nextSub.next } : {}),
+                },
+              };
+            }
+          }
+          return slot;
+        });
+        return changed ? next : slots;
+      };
+      const syncedTop = syncSlots(s.dashboard.slots);
+      let insightsChanged = false;
+      const syncedInsights = s.dashboard.insights?.map((ins) => {
+        const res = syncSlots(ins.slots);
+        if (res !== ins.slots) {
+          insightsChanged = true;
+          return { ...ins, slots: res };
+        }
+        return ins;
+      });
+      if (syncedTop !== s.dashboard.slots || insightsChanged) {
+        nextDashboard = {
+          ...s.dashboard,
+          slots: syncedTop,
+          ...(insightsChanged && syncedInsights ? { insights: syncedInsights } : {}),
+        };
+        sheetChanged = true;
+      }
+    }
+
+    if (!sheetChanged) return s;
+    wbChanged = true;
+    return {
+      ...s,
+      ...(nextPivots !== s.pivots ? { pivots: nextPivots } : {}),
+      ...(nextCharts !== s.charts ? { charts: nextCharts } : {}),
+      ...(nextDashboard !== s.dashboard ? { dashboard: nextDashboard } : {}),
+    };
+  });
+
+  return wbChanged ? { ...workbook, sheets: nextSheets } : workbook;
 }
 
 export function getAggLabel(agg: PivotAggFn): string {
@@ -562,7 +852,8 @@ export function computePivotTable(
 
   const activeValues: PivotValueField[] = [];
   const compiledValues: CompiledValueEntry[] = [];
-  for (const vf of pivot.values) {
+  for (const rawVf of pivot.values) {
+    const vf = source.isTable ? resolvePivotValueField(rawVf, source.table) : rawVf;
     if (vf.kind === 'calculated') {
       const parsed = parsePivotFormula(vf.formula ?? '');
       if (!parsed.ok) {
@@ -1245,6 +1536,55 @@ export function suggestPivotAnchor(
 
   if (maxUsedCol < 0) return { row: 0, col: 0 };
   return { row: 0, col: maxUsedCol + 2 };
+}
+
+/**
+ * Picks a safe default anchor for pasting a copy of `pivot` onto `sheet`.
+ * Never clamps onto the original pivot (syncAllPivotsInWorkbook expands sheet
+ * dimensions automatically) and checks the full projected footprint for overlap.
+ */
+export function suggestPivotCopyAnchor(
+  sheet: SheetData,
+  pivot: SheetPivotTable,
+): CellAddress {
+  if (!pivot.lastBounds) {
+    return suggestPivotAnchor(sheet, null, null);
+  }
+  const rowSpan = Math.max(0, pivot.lastBounds.maxRow - pivot.lastBounds.minRow);
+  const colSpan = Math.max(0, pivot.lastBounds.maxCol - pivot.lastBounds.minCol);
+  const check = (candidate: CellAddress) =>
+    checkPivotDestinationOverlap(sheet, candidate, undefined, {
+      minRow: candidate.row,
+      maxRow: candidate.row + rowSpan,
+      minCol: candidate.col,
+      maxCol: candidate.col + colSpan,
+    });
+
+  const rightCandidate: CellAddress = {
+    row: pivot.lastBounds.minRow,
+    col: pivot.lastBounds.maxCol + 2,
+  };
+  const rightCheck = check(rightCandidate);
+  if (!rightCheck.overlapsPivot && !rightCheck.hasExistingData) {
+    return rightCandidate;
+  }
+
+  const belowCandidate: CellAddress = {
+    row: pivot.lastBounds.maxRow + 2,
+    col: pivot.lastBounds.minCol,
+  };
+  const belowCheck = check(belowCandidate);
+  if (!belowCheck.overlapsPivot && !belowCheck.hasExistingData) {
+    return belowCandidate;
+  }
+
+  const sheetEdgeCandidate = suggestPivotAnchor(sheet, null, null);
+  if (!check(sheetEdgeCandidate).overlapsPivot) {
+    return sheetEdgeCandidate;
+  }
+  if (!rightCheck.overlapsPivot) return rightCandidate;
+  if (!belowCheck.overlapsPivot) return belowCandidate;
+  return sheetEdgeCandidate;
 }
 
 export function checkPivotDestinationOverlap(

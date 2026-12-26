@@ -28,10 +28,13 @@ import {
   PIVOT_SHOW_AS_OPTIONS,
   computePivotTable,
   createPivotValueId,
+  createTableMetricId,
+  createValueFieldFromMetric,
   formatPivotLabel,
   getDefaultValueLabel,
   getPivotBounds,
   previewCalculatedPivotFormula,
+  resolvePivotValueField,
   type PivotComputationResult,
 } from '../spreadsheet/pivotTableUtils';
 import { formatRangeA1 } from '../spreadsheet/tableUtils';
@@ -44,6 +47,7 @@ import type {
   PivotValueField,
   SheetData,
   SheetPivotTable,
+  TableMetric,
   WorkbookData,
 } from '../spreadsheet/types';
 
@@ -56,11 +60,13 @@ interface PivotEditorDrawerProps {
   onUpdatePivot: (pivotId: string, updater: (prev: SheetPivotTable) => SheetPivotTable) => void;
   onOpenChangeSource: (pivot: SheetPivotTable) => void;
   onOpenMove?: (pivot: SheetPivotTable, ownerSheetId: string) => void;
+  onOpenCopy?: (pivot: SheetPivotTable, ownerSheetId: string) => void;
   onGoToSource: (pivot: SheetPivotTable) => void;
   onSelectBounds?: (pivot: SheetPivotTable) => void;
   onChartPivot?: (pivot: SheetPivotTable) => void;
   onExportCsv: (result: PivotComputationResult, name: string) => void;
   onDeletePivot: (pivotId: string) => void;
+  onSaveTableMetric?: (sheetId: string, tableId: string, metric: TableMetric) => void;
   onClose: () => void;
 }
 
@@ -205,11 +211,13 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
   onUpdatePivot,
   onOpenChangeSource,
   onOpenMove,
+  onOpenCopy,
   onGoToSource,
   onSelectBounds,
   onChartPivot,
   onExportCsv,
   onDeletePivot,
+  onSaveTableMetric,
   onClose,
 }) => {
   const [editingTitle, setEditingTitle] = useState(false);
@@ -225,6 +233,8 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
   const [calcFormula, setCalcFormula] = useState('');
   const [calcFormat, setCalcFormat] = useState<NumberFormatType>('auto');
   const [calcFallback, setCalcFallback] = useState('');
+  const [calcSaveAsMetric, setCalcSaveAsMetric] = useState(false);
+  const [editingMetricId, setEditingMetricId] = useState<string | null>(null);
   const formulaInputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -348,23 +358,38 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
 
   const openNewCalcField = () => {
     setEditingCalcId(null);
+    setEditingMetricId(null);
     setCalcName('');
     setCalcFormula('');
     setCalcFormat('auto');
     setCalcFallback('');
+    setCalcSaveAsMetric(false);
     setCalcEditorOpen(true);
     setTimeout(() => formulaInputRef.current?.focus(), 0);
   };
 
   const openEditCalcField = (vf: PivotValueField) => {
+    const resolved = result.source.isTable
+      ? resolvePivotValueField(vf, result.source.table)
+      : vf;
     setEditingCalcId(vf.id);
-    setCalcName(vf.label?.trim() || vf.field);
-    setCalcFormula(vf.formula ?? '');
-    setCalcFormat(vf.numFormat ?? 'auto');
-    setCalcFallback(vf.errorFallback ?? '');
+    setEditingMetricId(vf.metricId ?? null);
+    setCalcName(resolved.label?.trim() || resolved.field);
+    setCalcFormula(resolved.formula ?? '');
+    setCalcFormat(resolved.numFormat ?? 'auto');
+    setCalcFallback(resolved.errorFallback ?? '');
+    setCalcSaveAsMetric(Boolean(vf.metricId));
     setCalcEditorOpen(true);
     setExpandedValueId(null);
     setTimeout(() => formulaInputRef.current?.focus(), 0);
+  };
+
+  const addSavedMetricValue = (metric: TableMetric) => {
+    const nextVf = createValueFieldFromMetric(metric);
+    onUpdatePivot(pivot.id, (prev) => ({
+      ...prev,
+      values: [...prev.values, nextVf],
+    }));
   };
 
   const insertIntoFormula = (text: string, cursorOffset = 0) => {
@@ -388,6 +413,24 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
     if (!trimmedName || !trimmedFormula) return;
     if (calcPreview && !calcPreview.valid) return;
 
+    let linkedMetricId: string | undefined = editingMetricId ?? undefined;
+    const sourceTable = result.source.isTable ? result.source.table : null;
+    const sourceSheetId = result.source.sourceSheet?.id;
+    if (calcSaveAsMetric && sourceTable && sourceSheetId && onSaveTableMetric) {
+      const nextMetricId = editingMetricId ?? createTableMetricId();
+      const metric: TableMetric = {
+        id: nextMetricId,
+        name: trimmedName,
+        formula: trimmedFormula,
+        numFormat: calcFormat,
+        ...(calcFallback.trim() ? { errorFallback: calcFallback.trim() } : {}),
+      };
+      onSaveTableMetric(sourceSheetId, sourceTable.id, metric);
+      linkedMetricId = nextMetricId;
+    } else if (!calcSaveAsMetric) {
+      linkedMetricId = undefined;
+    }
+
     if (editingCalcId) {
       onUpdatePivot(pivot.id, (prev) => ({
         ...prev,
@@ -401,6 +444,7 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
                 formula: trimmedFormula,
                 numFormat: calcFormat,
                 errorFallback: calcFallback,
+                ...(linkedMetricId ? { metricId: linkedMetricId } : { metricId: undefined }),
               }
             : v,
         ),
@@ -416,6 +460,7 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
         numFormat: calcFormat,
         formula: trimmedFormula,
         errorFallback: calcFallback,
+        ...(linkedMetricId ? { metricId: linkedMetricId } : {}),
       };
       onUpdatePivot(pivot.id, (prev) => ({
         ...prev,
@@ -424,6 +469,8 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
     }
     setCalcEditorOpen(false);
     setEditingCalcId(null);
+    setEditingMetricId(null);
+    setCalcSaveAsMetric(false);
   };
 
   const removeMissingField = (field: string) => {
@@ -605,7 +652,7 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
             )}
           </div>
 
-          {!isDashboardInline && onSelectBounds && onOpenMove && (
+          {!isDashboardInline && onSelectBounds && (onOpenMove || onOpenCopy) && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -618,13 +665,30 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
                   {boundsLabel}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={() => onOpenMove(pivot, ownerSheet.id)}
-                className="text-[11px] font-semibold text-[#0D6E52] hover:underline shrink-0 cursor-pointer"
-              >
-                Move
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {onOpenMove && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenMove(pivot, ownerSheet.id)}
+                    className="text-[11px] font-semibold text-[#0D6E52] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Move
+                  </button>
+                )}
+                {onOpenMove && onOpenCopy && (
+                  <span className="h-3 w-px bg-slate-300" aria-hidden="true" />
+                )}
+                {onOpenCopy && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCopy(pivot, ownerSheet.id)}
+                    className="text-[11px] font-semibold text-[#0D6E52] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Copy and paste this pivot table with all rows, filters, values, and calculated fields"
+                  >
+                    Copy
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -946,6 +1010,28 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
             )}
           </div>
 
+          {result.source.isTable && (result.source.table?.metrics?.length ?? 0) > 0 && (
+            <div className="rounded-md border border-[#0D6E52]/20 bg-[#ECFDF5]/60 p-2 space-y-1">
+              <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#065F46]">
+                Saved metrics · {result.source.table!.name}
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {result.source.table!.metrics!.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => addSavedMetricValue(m)}
+                    className="inline-flex items-center gap-1 rounded border border-[#0D6E52]/30 bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#065F46] hover:bg-[#D1FAE5] cursor-pointer"
+                    title={`Add metric: ${m.formula}`}
+                  >
+                    <Plus className="h-2.5 w-2.5" />
+                    {m.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {calcEditorOpen && (
             <div
               className="rounded-lg border border-[#0D6E52]/35 bg-white p-2.5 space-y-2.5"
@@ -1103,6 +1189,22 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
                 </div>
               </div>
 
+              {result.source.isTable && result.source.table && onSaveTableMetric && (
+                <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={calcSaveAsMetric}
+                    onChange={(e) => setCalcSaveAsMetric(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
+                  />
+                  <span>
+                    {editingMetricId
+                      ? `Update saved metric on ${result.source.table.name}`
+                      : `Save as reusable metric on ${result.source.table.name}`}
+                  </span>
+                </label>
+              )}
+
               {/* Save / Cancel */}
               <div className="flex items-center justify-end gap-1.5 pt-0.5">
                 <button
@@ -1134,9 +1236,15 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
             </div>
           ) : (
             <div className="space-y-1.5">
-              {pivot.values.map((vf, idx) => {
+              {pivot.values.map((rawVf, idx) => {
+                const vf = result.source.isTable
+                  ? resolvePivotValueField(rawVf, result.source.table)
+                  : rawVf;
                 const isExpanded = expandedValueId === vf.id;
                 const isCalc = vf.kind === 'calculated';
+                const isLinkedMetric = Boolean(
+                  vf.metricId && result.source.table?.metrics?.some((m) => m.id === vf.metricId),
+                );
                 const calcHasMissing =
                   isCalc &&
                   extractPivotFormulaFields(vf.formula ?? '').some((rf) =>
@@ -1156,7 +1264,7 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
                       {isCalc ? (
                         <button
                           type="button"
-                          onClick={() => openEditCalcField(vf)}
+                          onClick={() => openEditCalcField(rawVf)}
                           className="flex min-w-0 items-center gap-1.5 text-left cursor-pointer group"
                           title={`Edit formula: ${vf.formula ?? ''}`}
                         >
@@ -1166,6 +1274,11 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
                           <span className="truncate text-xs font-semibold text-slate-800 group-hover:text-[#0D6E52]">
                             {vf.label?.trim() || vf.field}
                           </span>
+                          {isLinkedMetric && (
+                            <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide text-[#065F46]">
+                              metric
+                            </span>
+                          )}
                         </button>
                       ) : (
                         <span
@@ -1314,6 +1427,23 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
                               className="w-28 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-800 focus:border-[#0D6E52] focus:outline-none"
                             />
                           </div>
+                        )}
+                        {isLinkedMetric && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateValueField(vf.id, {
+                                metricId: undefined,
+                                label: vf.label,
+                                formula: vf.formula,
+                                numFormat: vf.numFormat,
+                                errorFallback: vf.errorFallback,
+                              })
+                            }
+                            className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 cursor-pointer"
+                          >
+                            Detach from saved metric (keep copy)
+                          </button>
                         )}
                         <input
                           type="text"

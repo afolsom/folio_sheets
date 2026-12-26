@@ -19,7 +19,7 @@ export type RangePickTarget =
   | 'named-range';
 
 export interface PivotModalDraftSnapshot {
-  mode: 'create' | 'change-source' | 'move';
+  mode: 'create' | 'change-source' | 'move' | 'copy';
   editingPivot: SheetPivotTable | null;
   editingPivotSheetId?: string | null;
   defaultTableId?: string | null;

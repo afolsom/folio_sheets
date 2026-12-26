@@ -1,4 +1,4 @@
-import { Calculator, Plus, Table2, Trash2 } from 'lucide-react';
+import { BookmarkPlus, Calculator, Plus, Table2, Trash2, Unlink } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import {
   ACCENT_SWATCHES,
@@ -10,7 +10,9 @@ import {
   PIVOT_AGG_OPTIONS,
   PIVOT_SHOW_AS_OPTIONS,
   createPivotValueId,
+  createTableMetricId,
   getDefaultValueLabel,
+  resolvePivotValueField,
 } from '../spreadsheet/pivotTableUtils';
 import { getAllWorkbookTables, getTableColumnFields } from '../spreadsheet/tableUtils';
 import type {
@@ -24,6 +26,7 @@ import type {
   PivotShowAs,
   SheetChart,
   SheetData,
+  TableMetric,
   WorkbookData,
 } from '../spreadsheet/types';
 
@@ -34,6 +37,7 @@ interface ChartTableAggregateBuilderProps {
   evalCache?: Map<string, Record<string, EvalValue>>;
   evaluated?: Record<string, EvalValue>;
   onChange: (updater: (prev: SheetChart) => SheetChart) => void;
+  onSaveTableMetric?: (sheetId: string, tableId: string, metric: TableMetric) => void;
 }
 
 const RENDER_TYPES: Array<{ id: ChartSeriesRenderType; label: string }> = [
@@ -64,6 +68,7 @@ export const ChartTableAggregateBuilder: React.FC<ChartTableAggregateBuilderProp
   evalCache,
   evaluated,
   onChange,
+  onSaveTableMetric,
 }) => {
   const [openSwatchId, setOpenSwatchId] = useState<string | null>(null);
   const isCombo = draft.type === 'combo';
@@ -199,6 +204,56 @@ export const ChartTableAggregateBuilder: React.FC<ChartTableAggregateBuilderProp
     });
   };
 
+  const handleAddSavedMetric = (metric: TableMetric) => {
+    updateAgg((prev) => {
+      const idx = prev.values.length;
+      const colors = getPaletteColors(draft.palette, undefined, idx + 1);
+      return {
+        ...prev,
+        values: [
+          ...prev.values,
+          {
+            id: createPivotValueId(),
+            metricId: metric.id,
+            kind: 'calculated',
+            field: metric.name,
+            agg: 'sum',
+            label: metric.name,
+            formula: metric.formula,
+            numFormat: metric.numFormat ?? 'auto',
+            ...(metric.errorFallback ? { errorFallback: metric.errorFallback } : {}),
+            renderType: isCombo ? 'line' : defaultSeriesRenderType(draft.type, idx),
+            yAxis: 'left',
+            color: colors[idx % colors.length],
+          },
+        ],
+      };
+    });
+  };
+
+  const handleSaveInlineAsMetric = (val: ChartTableValueConfig) => {
+    if (!activeTableEntry || !onSaveTableMetric) return;
+    const trimmedName = (val.label ?? '').trim() || `Metric ${valuesList.length}`;
+    const trimmedFormula = (val.formula ?? '').trim();
+    if (!trimmedFormula) return;
+    const validation = formulaValidations.get(val.id);
+    if (validation && !validation.ok) return;
+    const metricId = createTableMetricId();
+    onSaveTableMetric(activeTableEntry.sheet.id, activeTableEntry.table.id, {
+      id: metricId,
+      name: trimmedName,
+      formula: trimmedFormula,
+      numFormat: val.numFormat ?? 'auto',
+      ...(val.errorFallback ? { errorFallback: val.errorFallback } : {}),
+    });
+    updateValue(val.id, {
+      metricId,
+      field: trimmedName,
+      label: trimmedName,
+      formula: trimmedFormula,
+    });
+  };
+
   const updateValue = (id: string, patch: Partial<ChartTableValueConfig>) => {
     updateAgg((prev) => ({
       ...prev,
@@ -237,6 +292,7 @@ export const ChartTableAggregateBuilder: React.FC<ChartTableAggregateBuilderProp
   const valuesList = cfg?.values ?? [];
   const hasSplit = Boolean(cfg?.seriesField);
   const tableMissing = Boolean(cfg && !allTables.some((t) => t.table.id === cfg.tableId));
+  const savedMetrics = tableMissing ? [] : (activeTableEntry?.table.metrics ?? []);
 
   const paletteColors = useMemo(
     () => getPaletteColors(draft.palette, undefined, Math.max(1, valuesList.length)),
@@ -245,13 +301,14 @@ export const ChartTableAggregateBuilder: React.FC<ChartTableAggregateBuilderProp
 
   const formulaValidations = useMemo(() => {
     const map = new Map<string, ReturnType<typeof validatePivotFormula>>();
-    for (const val of valuesList) {
+    for (const rawVal of valuesList) {
+      const val = resolvePivotValueField(rawVal, tableMissing ? null : activeTableEntry?.table);
       if (val.kind === 'calculated') {
-        map.set(val.id, validatePivotFormula(val.formula ?? '', tableFields));
+        map.set(rawVal.id, validatePivotFormula(val.formula ?? '', tableFields));
       }
     }
     return map;
-  }, [valuesList, tableFields]);
+  }, [valuesList, tableFields, tableMissing, activeTableEntry?.table]);
 
   return (
     <div className="space-y-3">
@@ -428,14 +485,52 @@ export const ChartTableAggregateBuilder: React.FC<ChartTableAggregateBuilderProp
           </div>
         </div>
 
+        {savedMetrics.length > 0 && (
+          <div className="rounded-md border border-[#0D6E52]/20 bg-[#ECFDF5]/60 p-2 space-y-1">
+            <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#065F46]">
+              Saved metrics · {activeTableEntry?.table.name}
+            </span>
+            <div className="flex flex-wrap gap-1">
+              {savedMetrics.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => handleAddSavedMetric(m)}
+                  className="inline-flex items-center gap-1 rounded border border-[#0D6E52]/30 bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#065F46] hover:bg-[#D1FAE5] cursor-pointer"
+                  title={`Add metric: ${m.formula}`}
+                >
+                  <Plus className="h-2.5 w-2.5" />
+                  {m.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {valuesList.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 px-3 py-4 text-center text-[11px] text-slate-500">
             Add a field or calculated formula to plot chart values.
           </div>
         ) : (
           <div className="space-y-2">
-            {valuesList.map((val, idx) => {
+            {valuesList.map((rawVal, idx) => {
+              const resolvedVal = resolvePivotValueField(
+                rawVal,
+                tableMissing ? null : activeTableEntry?.table,
+              );
+              const val: ChartTableValueConfig = {
+                ...rawVal,
+                kind: resolvedVal.kind,
+                field: resolvedVal.field,
+                label: resolvedVal.label,
+                formula: resolvedVal.formula,
+                numFormat: resolvedVal.numFormat,
+                errorFallback: resolvedVal.errorFallback,
+              };
               const isCalc = val.kind === 'calculated';
+              const isLinkedMetric = Boolean(
+                val.metricId && savedMetrics.some((m) => m.id === val.metricId),
+              );
               const color = val.color || paletteColors[idx % paletteColors.length];
               const swatchOpen = openSwatchId === val.id;
               const formulaValidation = isCalc ? (formulaValidations.get(val.id) ?? null) : null;
@@ -459,13 +554,43 @@ export const ChartTableAggregateBuilder: React.FC<ChartTableAggregateBuilderProp
                     {isCalc && (
                       <Calculator className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
                     )}
-                    <input
-                      type="text"
-                      value={val.label ?? ''}
-                      onChange={(e) => updateValue(val.id, { label: e.target.value })}
-                      placeholder={getDefaultValueLabel(val)}
-                      className="min-w-0 flex-1 rounded border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-[#0D6E52] bg-transparent px-1 py-0.5 text-xs font-medium text-slate-900 dark:text-slate-100 outline-none"
-                    />
+                    {isLinkedMetric ? (
+                      <div className="min-w-0 flex-1 flex items-center gap-1.5 px-1 py-0.5">
+                        <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {val.label || val.field}
+                        </span>
+                        <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide text-[#065F46]">
+                          metric
+                        </span>
+                      </div>
+                    ) : (
+                      <input
+                        type="text"
+                        value={val.label ?? ''}
+                        onChange={(e) => updateValue(val.id, { label: e.target.value })}
+                        placeholder={getDefaultValueLabel(val)}
+                        className="min-w-0 flex-1 rounded border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-[#0D6E52] bg-transparent px-1 py-0.5 text-xs font-medium text-slate-900 dark:text-slate-100 outline-none"
+                      />
+                    )}
+                    {isLinkedMetric && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateValue(val.id, {
+                            metricId: undefined,
+                            label: val.label,
+                            formula: val.formula,
+                            numFormat: val.numFormat,
+                            errorFallback: val.errorFallback,
+                          })
+                        }
+                        className="rounded p-1 text-slate-400 hover:bg-amber-50 hover:text-amber-700 cursor-pointer shrink-0"
+                        title="Detach from saved metric to edit inline"
+                        aria-label={`Detach metric ${val.label || val.field}`}
+                      >
+                        <Unlink className="h-3 w-3" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => removeValue(val.id)}
@@ -504,37 +629,65 @@ export const ChartTableAggregateBuilder: React.FC<ChartTableAggregateBuilderProp
                   )}
 
                   {isCalc ? (
-                    <div className="space-y-1.5">
-                      <input
-                        type="text"
-                        value={val.formula ?? ''}
-                        onChange={(e) => updateValue(val.id, { formula: e.target.value })}
-                        placeholder="e.g. ([Revenue] - [Cost]) / [Revenue]"
-                        className={`w-full rounded-md border bg-slate-50/70 dark:bg-slate-800 px-2 py-1.5 font-mono text-[11px] text-slate-900 dark:text-slate-100 outline-none focus:bg-white dark:focus:bg-slate-900 ${
-                          formulaValidation && !formulaValidation.ok
-                            ? 'border-rose-400 focus:border-rose-500'
-                            : 'border-slate-200 dark:border-slate-700 focus:border-[#0D6E52]'
-                        }`}
-                      />
-                      {formulaValidation && !formulaValidation.ok && (
-                        <p className="text-[10px] text-rose-600">{formulaValidation.error}</p>
-                      )}
-                      {tableFields.length > 0 && (
-                        <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-y-auto pr-0.5">
-                          {tableFields.map((f) => (
-                            <button
-                              key={f}
-                              type="button"
-                              onClick={() => appendFieldToFormula(val, f)}
-                              className="rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-300 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
-                              title={`Insert ${formatPivotFieldToken(f)}`}
-                            >
-                              {f}
-                            </button>
-                          ))}
+                    isLinkedMetric ? (
+                      <div className="space-y-1">
+                        <div
+                          className="rounded-md border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 px-2 py-1 font-mono text-[10px] text-slate-600 dark:text-slate-300 truncate"
+                          title={val.formula ?? ''}
+                        >
+                          {val.formula}
                         </div>
-                      )}
-                    </div>
+                        {formulaValidation && !formulaValidation.ok && (
+                          <p className="text-[10px] text-rose-600">{formulaValidation.error}</p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <input
+                          type="text"
+                          value={val.formula ?? ''}
+                          onChange={(e) => updateValue(val.id, { formula: e.target.value })}
+                          placeholder="e.g. ([Revenue] - [Cost]) / [Revenue]"
+                          className={`w-full rounded-md border bg-slate-50/70 dark:bg-slate-800 px-2 py-1.5 font-mono text-[11px] text-slate-900 dark:text-slate-100 outline-none focus:bg-white dark:focus:bg-slate-900 ${
+                            formulaValidation && !formulaValidation.ok
+                              ? 'border-rose-400 focus:border-rose-500'
+                              : 'border-slate-200 dark:border-slate-700 focus:border-[#0D6E52]'
+                          }`}
+                        />
+                        {formulaValidation && !formulaValidation.ok && (
+                          <p className="text-[10px] text-rose-600">{formulaValidation.error}</p>
+                        )}
+                        {tableFields.length > 0 && (
+                          <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-y-auto pr-0.5">
+                            {tableFields.map((f) => (
+                              <button
+                                key={f}
+                                type="button"
+                                onClick={() => appendFieldToFormula(val, f)}
+                                className="rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-300 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                                title={`Insert ${formatPivotFieldToken(f)}`}
+                              >
+                                {f}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {onSaveTableMetric && !tableMissing && activeTableEntry && (
+                          <button
+                            type="button"
+                            disabled={
+                              !(val.formula ?? '').trim() ||
+                              Boolean(formulaValidation && !formulaValidation.ok)
+                            }
+                            onClick={() => handleSaveInlineAsMetric(val)}
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-[#0D6E52] hover:underline disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            <BookmarkPlus className="h-3 w-3" />
+                            Save as table metric on {activeTableEntry.table.name}
+                          </button>
+                        )}
+                      </div>
+                    )
                   ) : (
                     <div className="grid grid-cols-2 gap-1.5">
                       <select

@@ -1,4 +1,5 @@
 import {
+  Calculator,
   Check,
   ChevronDownSquare,
   Columns3,
@@ -39,11 +40,13 @@ import type {
   SheetData,
   SheetTable,
   TableCalculatedField,
+  TableMetric,
   TableStyleId,
   WorkbookData,
 } from '../spreadsheet/types';
+import { TableMetricsPanel } from './TableMetricsPanel';
 
-export type TableModalMode = 'create' | 'add-row' | 'add-field' | 'manage';
+export type TableModalMode = 'create' | 'add-row' | 'add-field' | 'metrics' | 'manage';
 
 export interface TableModalProps {
   open: boolean;
@@ -89,6 +92,7 @@ export interface TableModalProps {
       showTotalsRow?: boolean;
       style?: TableStyleId;
       calculatedFields?: Record<number, TableCalculatedField>;
+      metrics?: TableMetric[];
     },
   ) => void;
   onApplyCalculatedFormula?: (
@@ -226,7 +230,10 @@ export const TableModal: React.FC<TableModalProps> = ({
     if (!open) return;
     const hasTables = allTables.length > 0;
     const resolvedTab: TableModalMode =
-      (initialMode === 'manage' || initialMode === 'add-row' || initialMode === 'add-field') &&
+      (initialMode === 'manage' ||
+        initialMode === 'add-row' ||
+        initialMode === 'add-field' ||
+        initialMode === 'metrics') &&
       hasTables
         ? initialMode
         : initialMode === 'create'
@@ -823,6 +830,21 @@ export const TableModal: React.FC<TableModalProps> = ({
           >
             <Plus className="h-3.5 w-3.5" />
             Create Table
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('metrics')}
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md border-b-2 px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+              tab === 'metrics'
+                ? 'border-[#0D6E52] bg-white text-[#065F46]'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Calculator className="h-3.5 w-3.5" />
+            Metrics
+            {selectedEntry && (selectedEntry.table.metrics?.length ?? 0) > 0
+              ? ` (${selectedEntry.table.metrics!.length})`
+              : ''}
           </button>
           <button
             type="button"
@@ -1751,6 +1773,25 @@ export const TableModal: React.FC<TableModalProps> = ({
               </div>
             </form>
           )}
+
+          {/* ---------------- TAB: METRICS ---------------- */}
+          {tab === 'metrics' &&
+            (allTables.length === 0 || !selectedEntry ? (
+              renderEmptyTablesState()
+            ) : (
+              <div className="space-y-4">
+                {renderTableSelector()}
+                <TableMetricsPanel
+                  table={selectedEntry.table}
+                  sheet={selectedEntry.sheet}
+                  workbook={workbook}
+                  evaluated={selectedEvaluated}
+                  onUpdateMetrics={(sheetId, tableId, nextMetrics) =>
+                    onUpdateTable(sheetId, tableId, { metrics: nextMetrics })
+                  }
+                />
+              </div>
+            ))}
 
           {/* ---------------- TAB: MANAGE ---------------- */}
           {tab === 'manage' &&

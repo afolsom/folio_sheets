@@ -24,6 +24,7 @@ import type {
   NormalizedRange,
   SheetChart,
   SheetData,
+  TableMetric,
   WorkbookData,
 } from '../spreadsheet/types';
 import { ChartTableAggregateBuilder } from './ChartTableAggregateBuilder';
@@ -46,6 +47,7 @@ interface ChartSeriesBuilderProps {
     targetSheetId: string,
     initialRange: NormalizedRange,
   ) => void;
+  onSaveTableMetric?: (sheetId: string, tableId: string, metric: TableMetric) => void;
 }
 
 const RENDER_TYPES: Array<{ id: ChartSeriesRenderType; label: string }> = [
@@ -67,6 +69,7 @@ export const ChartSeriesBuilder: React.FC<ChartSeriesBuilderProps> = ({
   onSwitchToCustom,
   onSwitchToTableAggregate,
   onPickField,
+  onSaveTableMetric,
 }) => {
   const mode: 'range' | 'series' | 'table-aggregate' =
     draft.dataMode === 'series'
@@ -753,6 +756,7 @@ export const ChartSeriesBuilder: React.FC<ChartSeriesBuilderProps> = ({
           evalCache={evalCache}
           evaluated={evaluated}
           onChange={onChange}
+          onSaveTableMetric={onSaveTableMetric}
         />
       )}
     </div>

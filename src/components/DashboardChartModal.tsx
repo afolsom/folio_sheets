@@ -33,6 +33,7 @@ import type {
   EvalValue,
   NormalizedRange,
   SheetChart,
+  TableMetric,
   WorkbookData,
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
@@ -53,6 +54,7 @@ interface DashboardChartModalProps {
     snapshot: Omit<DashChartDraftSnapshot, 'mode' | 'slotIndex' | 'widgetId'>,
   ) => void;
   onSave: (sourceSheetId: string, chart: SheetChart, sourceTableId?: string) => void;
+  onSaveTableMetric?: (sheetId: string, tableId: string, metric: TableMetric) => void;
   onClose: () => void;
 }
 
@@ -76,6 +78,7 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
   restoredDraft = null,
   onStartRangePick,
   onSave,
+  onSaveTableMetric,
   onClose,
 }) => {
   const dataSheets = useMemo(
@@ -554,6 +557,7 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
                 }
                 onSwitchToCustom={handleSwitchToCustom}
                 onSwitchToTableAggregate={handleSwitchToTableAggregate}
+                onSaveTableMetric={onSaveTableMetric}
                 onPickField={
                   onStartRangePick && dataSheets.length > 0
                     ? (field, targetSheetId, initialRange) =>

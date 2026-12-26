@@ -1,10 +1,13 @@
 import {
   AlignCenter,
   AlignLeft,
+  BookmarkPlus,
+  Calculator,
   Check,
   Crosshair,
   Gauge,
   Table2,
+  Unlink,
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -15,7 +18,20 @@ import {
   computeKpiMetric,
   createDefaultKpi,
   createDefaultKpiMetric,
+  createPivotValueFromLegacyKpi,
+  mapKpiFormatToNumberFormat,
+  mapNumberFormatToKpiFormat,
 } from '../spreadsheet/kpiUtils';
+import { formatPivotFieldToken } from '../spreadsheet/pivotFormula';
+import {
+  PIVOT_AGG_OPTIONS,
+  createPivotValueId,
+  createTableMetricId,
+  createValueFieldFromMetric,
+  previewCalculatedPivotFormula,
+  resolvePivotSource,
+  resolvePivotValueField,
+} from '../spreadsheet/pivotTableUtils';
 import type { DashKpiDraftSnapshot } from '../spreadsheet/rangePicker';
 import {
   formatRangeA1,
@@ -32,7 +48,10 @@ import type {
   DashboardKpiNumberFormat,
   EvalValue,
   NormalizedRange,
+  PivotAggFn,
+  PivotValueField,
   SheetData,
+  TableMetric,
   WorkbookData,
 } from '../spreadsheet/types';
 import { DashboardKpiCard } from './DashboardKpiCard';
@@ -51,6 +70,7 @@ interface DashboardKpiModalProps {
     snapshot: Omit<DashKpiDraftSnapshot, 'mode' | 'slotIndex' | 'widgetId'>,
   ) => void;
   onSave: (kpi: DashboardKpi) => void;
+  onSaveTableMetric?: (sheetId: string, tableId: string, metric: TableMetric) => void;
   onClose: () => void;
 }
 
@@ -59,12 +79,14 @@ interface MetricEditorSectionProps {
   config: DashboardKpiMetricConfig;
   rangeText: string;
   rangeError: string | null;
+  workbook: WorkbookData;
   dataSheets: SheetData[];
   allTables: ResolvedTableLocation[];
   evalCache: Map<string, Record<string, EvalValue>>;
   onChangeConfig: (next: DashboardKpiMetricConfig) => void;
   onChangeRangeText: (nextText: string) => void;
   onPickRange?: () => void;
+  onSaveTableMetric?: (sheetId: string, tableId: string, metric: TableMetric) => void;
 }
 
 const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
@@ -72,19 +94,26 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
   config,
   rangeText,
   rangeError,
+  workbook,
   dataSheets,
   allTables,
   evalCache,
   onChangeConfig,
   onChangeRangeText,
   onPickRange,
+  onSaveTableMetric,
 }) => {
+  const formulaRef = useRef<HTMLTextAreaElement>(null);
+
   const activeTableEntry = useMemo(
     () =>
       config.sourceKind === 'table'
         ? allTables.find((t) => t.table.id === config.sourceTableId) ?? null
         : null,
     [config.sourceKind, config.sourceTableId, allTables],
+  );
+  const tableMissing = Boolean(
+    config.sourceKind === 'table' && config.sourceTableId && !activeTableEntry,
   );
 
   const tableColumns = useMemo(() => {
@@ -96,16 +125,92 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
     );
   }, [activeTableEntry, evalCache]);
 
+  const savedMetrics = activeTableEntry?.table.metrics ?? [];
+
+  const effectiveTableValue = useMemo<PivotValueField>(() => {
+    if (config.tableValue) {
+      return resolvePivotValueField(
+        config.tableValue,
+        tableMissing ? null : activeTableEntry?.table,
+      );
+    }
+    return createPivotValueFromLegacyKpi(
+      config,
+      activeTableEntry?.table ?? null,
+      activeTableEntry?.sheet ?? null,
+      activeTableEntry ? evalCache.get(activeTableEntry.sheet.id) : undefined,
+    );
+  }, [config, activeTableEntry, tableMissing, evalCache]);
+
+  const isCalcMode = effectiveTableValue.kind === 'calculated';
+  const isLinkedMetric = Boolean(
+    isCalcMode &&
+      effectiveTableValue.metricId &&
+      savedMetrics.some((m) => m.id === effectiveTableValue.metricId),
+  );
+
+  const resolvedSource = useMemo(() => {
+    if (!activeTableEntry || config.sourceKind !== 'table' || !isCalcMode) return null;
+    return resolvePivotSource(
+      {
+        kind: 'table',
+        sheetId: activeTableEntry.sheet.id,
+        tableId: activeTableEntry.table.id,
+        tableName: activeTableEntry.table.name,
+      },
+      workbook,
+      evalCache,
+    );
+  }, [activeTableEntry, config.sourceKind, isCalcMode, workbook, evalCache]);
+
+  const formulaPreview = useMemo(() => {
+    if (config.sourceKind !== 'table' || !isCalcMode || !resolvedSource) return null;
+    const rawFormula = effectiveTableValue.formula?.trim() ?? '';
+    if (!rawFormula) return null;
+    return previewCalculatedPivotFormula(
+      rawFormula,
+      resolvedSource,
+      [],
+      effectiveTableValue.numFormat ?? mapKpiFormatToNumberFormat(config.format),
+      effectiveTableValue.errorFallback ?? '',
+    );
+  }, [
+    config.sourceKind,
+    config.format,
+    isCalcMode,
+    resolvedSource,
+    effectiveTableValue.formula,
+    effectiveTableValue.numFormat,
+    effectiveTableValue.errorFallback,
+  ]);
+
+  const updateTableValue = (patch: Partial<PivotValueField>) => {
+    onChangeConfig({
+      ...config,
+      tableValue: {
+        ...effectiveTableValue,
+        ...patch,
+      },
+    });
+  };
+
   const switchSourceKind = (nextKind: 'table' | 'range') => {
     if (nextKind === 'table' && allTables.length > 0) {
       const target = activeTableEntry ?? allTables[0];
+      const nextTv =
+        config.tableValue ??
+        createPivotValueFromLegacyKpi(
+          config,
+          target.table,
+          target.sheet,
+          evalCache.get(target.sheet.id),
+        );
       onChangeConfig({
         ...config,
         sourceKind: 'table',
         sourceSheetId: target.sheet.id,
         sourceTableId: target.table.id,
-        tableColumnIndex:
-          config.tableColumnIndex !== undefined ? config.tableColumnIndex : 0,
+        tableValue: nextTv,
         range: { ...target.table.range },
       });
       onChangeRangeText(formatRangeA1(target.table.range));
@@ -115,9 +220,146 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
         sourceKind: 'range',
         sourceTableId: undefined,
         tableColumnIndex: undefined,
+        tableValue: undefined,
       });
     }
   };
+
+  const handleSelectTable = (nextTableId: string) => {
+    const hit = allTables.find((t) => t.table.id === nextTableId);
+    if (!hit) return;
+    const hitFields = getTableColumnFields(
+      hit.table,
+      hit.sheet,
+      evalCache.get(hit.sheet.id),
+    );
+    const nextTv: PivotValueField =
+      config.tableValue?.kind === 'calculated' && !config.tableValue.metricId
+        ? config.tableValue
+        : {
+            id: config.tableValue?.id ?? createPivotValueId(),
+            kind: 'field',
+            field: hitFields[0]?.name ?? '',
+            agg: config.tableValue?.agg ?? 'sum',
+            showAs: 'value',
+            numFormat: mapKpiFormatToNumberFormat(config.format),
+          };
+    onChangeConfig({
+      ...config,
+      sourceKind: 'table',
+      sourceSheetId: hit.sheet.id,
+      sourceTableId: hit.table.id,
+      tableColumnIndex: undefined,
+      tableValue: nextTv,
+      range: { ...hit.table.range },
+    });
+    onChangeRangeText(formatRangeA1(hit.table.range));
+  };
+
+  const handleSwitchTableValueMode = (mode: 'field' | 'calculated') => {
+    if (mode === 'field') {
+      const defaultField =
+        tableColumns.find((c) => c.name === effectiveTableValue.field)?.name ??
+        tableColumns[0]?.name ??
+        '';
+      onChangeConfig({
+        ...config,
+        tableValue: {
+          id: effectiveTableValue.id,
+          kind: 'field',
+          field: defaultField,
+          agg: effectiveTableValue.agg ?? 'sum',
+          showAs: 'value',
+          numFormat: mapKpiFormatToNumberFormat(config.format),
+        },
+      });
+    } else {
+      onChangeConfig({
+        ...config,
+        tableValue: {
+          id: effectiveTableValue.id,
+          kind: 'calculated',
+          field: effectiveTableValue.label || '',
+          label: effectiveTableValue.label || '',
+          agg: 'sum',
+          showAs: 'value',
+          formula: effectiveTableValue.formula ?? '',
+          numFormat: mapKpiFormatToNumberFormat(config.format),
+          errorFallback: effectiveTableValue.errorFallback ?? '',
+        },
+      });
+    }
+  };
+
+  const handleApplySavedMetric = (metric: TableMetric) => {
+    const vf = createValueFieldFromMetric(metric);
+    onChangeConfig({
+      ...config,
+      format:
+        metric.numFormat && metric.numFormat !== 'auto'
+          ? mapNumberFormatToKpiFormat(metric.numFormat)
+          : config.format,
+      tableValue: vf,
+    });
+  };
+
+  const handleInsertFormulaToken = (token: string) => {
+    const current = effectiveTableValue.formula ?? '';
+    const el = formulaRef.current;
+    const start = el ? (el.selectionStart ?? current.length) : current.length;
+    const end = el ? (el.selectionEnd ?? current.length) : current.length;
+    const next = current.slice(0, start) + token + current.slice(end);
+    updateTableValue({ formula: next });
+    const caret = start + token.length;
+    window.requestAnimationFrame(() => {
+      if (formulaRef.current) {
+        formulaRef.current.focus();
+        formulaRef.current.setSelectionRange(caret, caret);
+      }
+    });
+  };
+
+  const handleSaveInlineAsMetric = () => {
+    if (!onSaveTableMetric || !activeTableEntry) return;
+    const metricName = (effectiveTableValue.label || effectiveTableValue.field || '').trim();
+    const metricFormula = (effectiveTableValue.formula ?? '').trim();
+    if (!metricName || !metricFormula) return;
+    if (formulaPreview && !formulaPreview.valid) return;
+    const newId = createTableMetricId();
+    const numFormat = mapKpiFormatToNumberFormat(config.format);
+    const errorFallback = effectiveTableValue.errorFallback?.trim() || undefined;
+    const metric: TableMetric = {
+      id: newId,
+      name: metricName,
+      formula: metricFormula,
+      numFormat,
+      ...(errorFallback ? { errorFallback } : {}),
+    };
+    onSaveTableMetric(activeTableEntry.sheet.id, activeTableEntry.table.id, metric);
+    onChangeConfig({
+      ...config,
+      tableValue: {
+        ...effectiveTableValue,
+        metricId: newId,
+        kind: 'calculated',
+        field: metricName,
+        label: metricName,
+        formula: metricFormula,
+        numFormat,
+        errorFallback: errorFallback ?? '',
+      },
+    });
+  };
+
+  const canSaveAsMetric = Boolean(
+    onSaveTableMetric &&
+      activeTableEntry &&
+      isCalcMode &&
+      !isLinkedMetric &&
+      (effectiveTableValue.label || effectiveTableValue.field || '').trim() &&
+      (effectiveTableValue.formula ?? '').trim() &&
+      (!formulaPreview || formulaPreview.valid),
+  );
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
@@ -169,29 +411,20 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
         </button>
       </div>
 
-      {config.sourceKind === 'table' && allTables.length > 0 ? (
+      {config.sourceKind === 'table' && (allTables.length > 0 || tableMissing) ? (
         <div className="space-y-2">
           <div className="space-y-1">
             <label className="block text-[10px] font-semibold text-slate-500">
               Structured table
             </label>
             <select
-              value={config.sourceTableId ?? allTables[0].table.id}
-              onChange={(e) => {
-                const hit = allTables.find((t) => t.table.id === e.target.value);
-                if (!hit) return;
-                onChangeConfig({
-                  ...config,
-                  sourceKind: 'table',
-                  sourceSheetId: hit.sheet.id,
-                  sourceTableId: hit.table.id,
-                  tableColumnIndex: 0,
-                  range: { ...hit.table.range },
-                });
-                onChangeRangeText(formatRangeA1(hit.table.range));
-              }}
+              value={config.sourceTableId ?? allTables[0]?.table.id ?? ''}
+              onChange={(e) => handleSelectTable(e.target.value)}
               className="w-full h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
             >
+              {tableMissing && (
+                <option value={config.sourceTableId}>Deleted table (missing)</option>
+              )}
               {allTables.map((t) => (
                 <option key={t.table.id} value={t.table.id}>
                   {t.table.name} ({t.sheet.name})
@@ -199,31 +432,241 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
               ))}
             </select>
           </div>
-          <div className="space-y-1">
-            <label className="block text-[10px] font-semibold text-slate-500">
-              Column
-            </label>
-            <select
-              value={
-                config.tableColumnIndex !== undefined ? String(config.tableColumnIndex) : '__all__'
-              }
-              onChange={(e) => {
-                const val = e.target.value;
-                onChangeConfig({
-                  ...config,
-                  tableColumnIndex: val === '__all__' ? undefined : Number(val),
-                });
-              }}
-              className="w-full h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+
+          {tableMissing && allTables.length > 0 && (
+            <button
+              type="button"
+              onClick={() => handleSelectTable(allTables[0].table.id)}
+              className="w-full rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
             >
-              <option value="__all__">Entire table data</option>
-              {tableColumns.map((col) => (
-                <option key={col.index} value={String(col.index)}>
-                  {col.name}
-                </option>
-              ))}
-            </select>
+              Switch to {allTables[0].table.name}
+            </button>
+          )}
+
+          {savedMetrics.length > 0 && (
+            <div className="rounded-md border border-[#0D6E52]/20 bg-[#ECFDF5]/60 p-2 space-y-1">
+              <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#065F46]">
+                Saved metrics
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {savedMetrics.map((m) => {
+                  const active = isLinkedMetric && effectiveTableValue.metricId === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleApplySavedMetric(m)}
+                      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium cursor-pointer ${
+                        active
+                          ? 'border-[#0D6E52] bg-[#0D6E52] text-white'
+                          : 'border-[#0D6E52]/30 bg-white text-[#065F46] hover:bg-[#D1FAE5]'
+                      }`}
+                      title={m.formula}
+                    >
+                      <Calculator className="h-2.5 w-2.5 shrink-0" />
+                      {m.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Field vs Calculated Formula toggle */}
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
+            <button
+              type="button"
+              onClick={() => handleSwitchTableValueMode('field')}
+              className={`rounded-md py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                !isCalcMode
+                  ? 'bg-white text-[#065F46] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Field aggregate
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchTableValueMode('calculated')}
+              className={`inline-flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                isCalcMode
+                  ? 'bg-white text-[#065F46] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Calculator className="h-3 w-3 shrink-0" />
+              Formula
+            </button>
           </div>
+
+          {!isCalcMode ? (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="block text-[10px] font-semibold text-slate-500">
+                  Field
+                </label>
+                <select
+                  value={effectiveTableValue.field}
+                  onChange={(e) => updateTableValue({ field: e.target.value })}
+                  className="w-full h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                >
+                  {effectiveTableValue.field &&
+                    !tableColumns.some((c) => c.name === effectiveTableValue.field) && (
+                      <option value={effectiveTableValue.field}>
+                        {effectiveTableValue.field} (missing)
+                      </option>
+                    )}
+                  {tableColumns.map((col) => (
+                    <option key={col.index} value={col.name}>
+                      {col.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[10px] font-semibold text-slate-500">
+                  Aggregate
+                </label>
+                <select
+                  value={effectiveTableValue.agg}
+                  onChange={(e) => updateTableValue({ agg: e.target.value as PivotAggFn })}
+                  className="w-full h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                >
+                  {PIVOT_AGG_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          ) : isLinkedMetric ? (
+            <div className="rounded-lg border border-[#0D6E52]/25 bg-[#ECFDF5]/40 p-2 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex items-center gap-1.5">
+                  <Calculator className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                  <span className="truncate text-xs font-semibold text-slate-900">
+                    {effectiveTableValue.label || effectiveTableValue.field}
+                  </span>
+                  <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide text-[#065F46]">
+                    metric
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeConfig({
+                      ...config,
+                      tableValue: {
+                        ...effectiveTableValue,
+                        metricId: undefined,
+                      },
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-amber-50 hover:text-amber-700 cursor-pointer shrink-0"
+                  title="Detach from saved metric to edit inline"
+                >
+                  <Unlink className="h-3 w-3" />
+                  Unlink
+                </button>
+              </div>
+              <p
+                className="truncate font-mono text-[11px] text-slate-600"
+                title={effectiveTableValue.formula}
+              >
+                {effectiveTableValue.formula}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+              <div className="space-y-1">
+                <label className="block text-[10px] font-semibold text-slate-500">
+                  Metric name
+                </label>
+                <input
+                  type="text"
+                  value={effectiveTableValue.label ?? ''}
+                  onChange={(e) =>
+                    updateTableValue({ label: e.target.value, field: e.target.value })
+                  }
+                  placeholder="e.g. Gross Margin"
+                  className="w-full h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                />
+              </div>
+
+              {tableColumns.length > 0 && (
+                <div className="space-y-1">
+                  <span className="block text-[10px] font-semibold text-slate-500">
+                    Insert field
+                  </span>
+                  <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                    {tableColumns.map((col) => (
+                      <button
+                        key={col.index}
+                        type="button"
+                        onClick={() => handleInsertFormulaToken(formatPivotFieldToken(col.name))}
+                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                      >
+                        {col.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="block text-[10px] font-semibold text-slate-500">
+                  Formula
+                </label>
+                <textarea
+                  ref={formulaRef}
+                  rows={2}
+                  value={effectiveTableValue.formula ?? ''}
+                  onChange={(e) => updateTableValue({ formula: e.target.value })}
+                  placeholder="(SUM([Revenue]) - SUM([Cost])) / SUM([Revenue])"
+                  className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-[11px] text-slate-900 focus:border-[#0D6E52] focus:outline-none resize-y"
+                />
+                {formulaPreview && (
+                  <p
+                    className={`text-[10px] ${
+                      formulaPreview.valid ? 'text-[#065F46]' : 'text-red-600'
+                    }`}
+                  >
+                    {formulaPreview.valid
+                      ? `Result preview: ${formulaPreview.previewText || '—'}${
+                          formulaPreview.isFallback ? ' (fallback)' : ''
+                        }`
+                      : formulaPreview.error}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label className="text-[10px] font-semibold text-slate-500 shrink-0">
+                  Error fallback
+                </label>
+                <input
+                  type="text"
+                  value={effectiveTableValue.errorFallback ?? ''}
+                  onChange={(e) => updateTableValue({ errorFallback: e.target.value })}
+                  placeholder="e.g. 0 or N/A"
+                  className="flex-1 min-w-0 h-6 rounded border border-slate-300 bg-white px-2 text-[11px] text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+                />
+              </div>
+
+              {onSaveTableMetric && activeTableEntry && (
+                <button
+                  type="button"
+                  onClick={handleSaveInlineAsMetric}
+                  disabled={!canSaveAsMetric}
+                  className="inline-flex w-full items-center justify-center gap-1 rounded-md border border-[#0D6E52]/35 bg-[#ECFDF5] px-2 py-1 text-[10px] font-semibold text-[#065F46] hover:bg-[#D1FAE5] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <BookmarkPlus className="h-3 w-3 shrink-0" />
+                  Save as table metric on {activeTableEntry.table.name}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-2">
@@ -283,29 +726,31 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
         </div>
       )}
 
-      {/* Function + Format */}
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1">
-          <label className="block text-[10px] font-semibold text-slate-500">
-            Function
-          </label>
-          <select
-            value={config.fn}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                fn: e.target.value as DashboardKpiFunction,
-              })
-            }
-            className="w-full h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
-          >
-            {KPI_FUNCTIONS.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.label}
-              </option>
-            ))}
-          </select>
-        </div>
+      {/* Function (range mode) + Format */}
+      <div className={config.sourceKind === 'table' ? 'space-y-1' : 'grid grid-cols-2 gap-2'}>
+        {config.sourceKind !== 'table' && (
+          <div className="space-y-1">
+            <label className="block text-[10px] font-semibold text-slate-500">
+              Function
+            </label>
+            <select
+              value={config.fn}
+              onChange={(e) =>
+                onChangeConfig({
+                  ...config,
+                  fn: e.target.value as DashboardKpiFunction,
+                })
+              }
+              className="w-full h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
+            >
+              {KPI_FUNCTIONS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="space-y-1">
           <label className="block text-[10px] font-semibold text-slate-500">
@@ -313,12 +758,21 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
           </label>
           <select
             value={config.format}
-            onChange={(e) =>
+            onChange={(e) => {
+              const nextFmt = e.target.value as DashboardKpiNumberFormat;
               onChangeConfig({
                 ...config,
-                format: e.target.value as DashboardKpiNumberFormat,
-              })
-            }
+                format: nextFmt,
+                ...(config.sourceKind === 'table' && config.tableValue && !isLinkedMetric
+                  ? {
+                      tableValue: {
+                        ...config.tableValue,
+                        numFormat: mapKpiFormatToNumberFormat(nextFmt),
+                      },
+                    }
+                  : {}),
+              });
+            }}
             className="w-full h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
           >
             {KPI_FORMATS.map((f) => (
@@ -413,6 +867,7 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
   restoredDraft = null,
   onStartRangePick,
   onSave,
+  onSaveTableMetric,
   onClose,
 }) => {
   const dataSheets = useMemo(
@@ -445,8 +900,10 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
     }
 
     const nextKey = `${mode}:${initialKpi?.title ?? ''}:${initialKpi?.metric.sourceSheetId ?? ''}:${
+      initialKpi?.metric.sourceTableId ?? ''
+    }:${initialKpi?.metric.tableValue?.id ?? ''}:${
       initialKpi ? formatRangeA1(initialKpi.metric.range) : ''
-    }:${
+    }:${initialKpi?.submetric?.sourceTableId ?? ''}:${initialKpi?.submetric?.tableValue?.id ?? ''}:${
       restoredDraft
         ? `r_${restoredDraft.field}_${restoredDraft.kpi.metric.sourceSheetId}_${restoredDraft.metricRangeText}_${restoredDraft.kpi.submetric?.sourceSheetId ?? ''}_${restoredDraft.submetricRangeText}`
         : ''
@@ -466,6 +923,22 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
     }
 
     if (mode === 'edit' && initialKpi) {
+      const seedLegacyTableValue = (cfg: DashboardKpiMetricConfig): DashboardKpiMetricConfig => {
+        if (cfg.sourceKind !== 'table' || !cfg.sourceTableId || cfg.tableValue) {
+          return { ...cfg, range: { ...cfg.range } };
+        }
+        const entry = allTables.find((t) => t.table.id === cfg.sourceTableId);
+        return {
+          ...cfg,
+          range: { ...cfg.range },
+          tableValue: createPivotValueFromLegacyKpi(
+            cfg,
+            entry?.table ?? null,
+            entry?.sheet ?? null,
+            entry ? evalCache.get(entry.sheet.id) : undefined,
+          ),
+        };
+      };
       const safeSub =
         initialKpi.submetric ??
         createDefaultKpiMetric(initialKpi.metric.sourceSheetId, initialKpi.metric.range, null, {
@@ -475,8 +948,8 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
         });
       setKpi({
         ...initialKpi,
-        metric: { ...initialKpi.metric, range: { ...initialKpi.metric.range } },
-        submetric: { ...safeSub, range: { ...safeSub.range } },
+        metric: seedLegacyTableValue(initialKpi.metric),
+        submetric: seedLegacyTableValue(safeSub),
       });
       setMetricRangeText(formatRangeA1(initialKpi.metric.range));
       setSubmetricRangeText(formatRangeA1(safeSub.range));
@@ -485,10 +958,23 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
 
     const firstTable = allTables[0] ?? null;
     const fresh = createDefaultKpi(fallbackSheetId, null, firstTable);
+    if (firstTable) {
+      const firstEval = evalCache.get(firstTable.sheet.id);
+      fresh.metric = {
+        ...fresh.metric,
+        tableValue: createPivotValueFromLegacyKpi(fresh.metric, firstTable.table, firstTable.sheet, firstEval),
+      };
+      if (fresh.submetric) {
+        fresh.submetric = {
+          ...fresh.submetric,
+          tableValue: createPivotValueFromLegacyKpi(fresh.submetric, firstTable.table, firstTable.sheet, firstEval),
+        };
+      }
+    }
     setKpi(fresh);
     setMetricRangeText(formatRangeA1(fresh.metric.range));
     setSubmetricRangeText(formatRangeA1(fresh.submetric?.range ?? fresh.metric.range));
-  }, [open, mode, initialKpi, restoredDraft, fallbackSheetId, allTables]);
+  }, [open, mode, initialKpi, restoredDraft, fallbackSheetId, allTables, evalCache]);
 
   useEffect(() => {
     if (!open) return;
@@ -504,18 +990,18 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
   }, [open, onClose]);
 
   const metricPreview = useMemo(
-    () => computeKpiMetric(kpi.metric, workbook, evalCache),
-    [kpi.metric, workbook, evalCache],
+    () => (open ? computeKpiMetric(kpi.metric, workbook, evalCache) : null),
+    [open, kpi.metric, workbook, evalCache],
   );
   const submetricPreview = useMemo(
     () =>
-      kpi.showSubmetric && kpi.submetric
+      open && kpi.showSubmetric && kpi.submetric
         ? computeKpiMetric(kpi.submetric, workbook, evalCache)
         : null,
-    [kpi.showSubmetric, kpi.submetric, workbook, evalCache],
+    [open, kpi.showSubmetric, kpi.submetric, workbook, evalCache],
   );
 
-  if (!open) return null;
+  if (!open || !metricPreview) return null;
 
   const ensureSubmetric = (): DashboardKpiMetricConfig =>
     kpi.submetric ??
@@ -692,12 +1178,14 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
               config={kpi.metric}
               rangeText={metricRangeText}
               rangeError={metricRangeError}
+              workbook={workbook}
               dataSheets={dataSheets}
               allTables={allTables}
               evalCache={evalCache}
               onChangeConfig={(metric) => setKpi((cur) => ({ ...cur, metric }))}
               onChangeRangeText={handleMetricRangeText}
               onPickRange={onStartRangePick ? () => triggerRangePick('metric') : undefined}
+              onSaveTableMetric={onSaveTableMetric}
             />
 
             {/* Submetric Toggle & Editor */}
@@ -727,6 +1215,7 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
                   config={kpi.submetric ?? ensureSubmetric()}
                   rangeText={submetricRangeText}
                   rangeError={submetricRangeError}
+                  workbook={workbook}
                   dataSheets={dataSheets}
                   allTables={allTables}
                   evalCache={evalCache}
@@ -735,6 +1224,7 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
                   }
                   onChangeRangeText={handleSubmetricRangeText}
                   onPickRange={onStartRangePick ? () => triggerRangePick('submetric') : undefined}
+                  onSaveTableMetric={onSaveTableMetric}
                 />
               ) : null}
             </div>
@@ -826,7 +1316,7 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
                 <div className="mt-0.5 text-slate-500 truncate">
                   {metricPreview.error
                     ? metricPreview.error
-                    : `${metricPreview.fnLabel}(${metricPreview.sourceLabel}) · ${metricPreview.sampleCount.toLocaleString()} cells`}
+                    : `${metricPreview.fnLabel}(${metricPreview.sourceLabel}) · ${metricPreview.sampleCount.toLocaleString()} ${metricPreview.isTableCalc ? 'rows' : 'cells'}`}
                 </div>
               </div>
               {submetricPreview ? (
@@ -835,7 +1325,7 @@ export const DashboardKpiModal: React.FC<DashboardKpiModalProps> = ({
                   <div className="mt-0.5 text-slate-500 truncate">
                     {submetricPreview.error
                       ? submetricPreview.error
-                      : `${submetricPreview.fnLabel}(${submetricPreview.sourceLabel}) · ${submetricPreview.sampleCount.toLocaleString()} cells`}
+                      : `${submetricPreview.fnLabel}(${submetricPreview.sourceLabel}) · ${submetricPreview.sampleCount.toLocaleString()} ${submetricPreview.isTableCalc ? 'rows' : 'cells'}`}
                   </div>
                 </div>
               ) : null}

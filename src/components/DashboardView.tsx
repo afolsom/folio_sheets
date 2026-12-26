@@ -54,6 +54,7 @@ import type {
   SheetChart,
   SheetData,
   SheetPivotTable,
+  TableMetric,
   WorkbookData,
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
@@ -88,6 +89,7 @@ interface DashboardViewProps {
   ) => void;
   onUpdateDashboard: (updater: (prev: DashboardConfig) => DashboardConfig) => void;
   onJumpToWidget: (ref: DashboardWidgetRef) => void;
+  onSaveTableMetric?: (sheetId: string, tableId: string, metric: TableMetric) => void;
   onNotify?: (message: string, tone?: 'ok' | 'err') => void;
 }
 
@@ -540,6 +542,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onStartRangePick,
   onUpdateDashboard,
   onJumpToWidget,
+  onSaveTableMetric,
   onNotify,
 }) => {
   const [libraryOpen, setLibraryOpen] = useState(true);
@@ -2192,6 +2195,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             onGoToSource={() => onJumpToWidget(activeInlinePivotEntry.ref)}
             onExportCsv={exportPivotCsv}
             onDeletePivot={handleDeleteInlinePivot}
+            onSaveTableMetric={onSaveTableMetric}
             onClose={() => setEditingInlinePivotId(null)}
           />
         )}
@@ -2237,6 +2241,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             : undefined
         }
         onSave={handleSaveInlineChart}
+        onSaveTableMetric={onSaveTableMetric}
         onClose={() => {
           setChartModal(null);
           setRestoredChartDraft(null);
@@ -2362,6 +2367,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             : undefined
         }
         onSave={handleSaveKpi}
+        onSaveTableMetric={onSaveTableMetric}
         onClose={() => {
           setKpiModal(null);
           setRestoredKpiDraft(null);

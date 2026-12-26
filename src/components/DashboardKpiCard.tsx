@@ -31,9 +31,14 @@ function submetricValueSizeClass(text: string): string {
 
 function formatMetaSummary(result: KpiMetricResult): string {
   if (result.error) return result.error;
-  const countLabel =
-    result.sampleCount === 1 ? '1 cell' : `${result.sampleCount.toLocaleString()} cells`;
-  return `${result.fnLabel} · ${result.sourceLabel} · ${countLabel}`;
+  const unit = result.isTableCalc
+    ? result.sampleCount === 1
+      ? '1 row'
+      : `${result.sampleCount.toLocaleString()} rows`
+    : result.sampleCount === 1
+      ? '1 cell'
+      : `${result.sampleCount.toLocaleString()} cells`;
+  return `${result.fnLabel} · ${result.sourceLabel} · ${unit}`;
 }
 
 export const DashboardKpiCard = React.memo<DashboardKpiCardProps>(
@@ -52,11 +57,14 @@ export const DashboardKpiCard = React.memo<DashboardKpiCardProps>(
       [hasSubmetric, kpi.submetric, workbook, evalCache],
     );
 
-    const metricFnMeta = getKpiFunctionMeta(kpi.metric.fn);
     const metricLabel = kpi.metric.label?.trim() || '';
     const subLabel =
       kpi.submetric?.label?.trim() ||
-      (kpi.submetric ? getKpiFunctionMeta(kpi.submetric.fn).label : '');
+      (submetricResult?.isTableCalc
+        ? submetricResult.fnLabel
+        : kpi.submetric
+          ? getKpiFunctionMeta(kpi.submetric.fn).label
+          : '');
 
     return (
       <div
@@ -101,7 +109,7 @@ export const DashboardKpiCard = React.memo<DashboardKpiCardProps>(
             style={{
               color: metricResult.error ? '#94A3B8' : accent.valueLightHex,
             }}
-            title={metricResult.error ?? `${metricFnMeta.label}: ${metricResult.formatted}`}
+            title={metricResult.error ?? `${metricResult.fnLabel}: ${metricResult.formatted}`}
           >
             {metricResult.formatted}
           </div>

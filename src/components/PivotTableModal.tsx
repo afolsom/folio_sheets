@@ -1,10 +1,11 @@
 import { AlertCircle, Check, Crosshair, Grid3x3, MapPin, Table2, TableProperties, X } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   NEW_SHEET_DEST_ID,
   checkPivotDestinationOverlap,
   resolvePivotSource,
   suggestPivotAnchor,
+  suggestPivotCopyAnchor,
 } from '../spreadsheet/pivotTableUtils';
 import type { PivotModalDraftSnapshot, RangePickKind } from '../spreadsheet/rangePicker';
 import {
@@ -27,7 +28,7 @@ export { NEW_SHEET_DEST_ID };
 
 interface PivotTableModalProps {
   open: boolean;
-  mode: 'create' | 'change-source' | 'move';
+  mode: 'create' | 'change-source' | 'move' | 'copy';
   workbook: WorkbookData;
   activeSheet: SheetData;
   defaultRange: NormalizedRange | null;
@@ -57,6 +58,12 @@ interface PivotTableModalProps {
   ) => void;
   onChangeSource: (pivotId: string, source: PivotSource) => void;
   onMovePivot: (pivotId: string, destSheetId: string, anchor: CellAddress) => void;
+  onCopyPivot?: (
+    pivotId: string,
+    name: string,
+    destSheetId: string,
+    anchor: CellAddress,
+  ) => void;
 }
 
 export const PivotTableModal: React.FC<PivotTableModalProps> = ({
@@ -76,14 +83,16 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
   onCreatePivot,
   onChangeSource,
   onMovePivot,
+  onCopyPivot,
 }) => {
   const allTables = useMemo(
-    () => getAllWorkbookTables(workbook).filter((t) => !t.sheet.dashboard),
-    [workbook],
+    () => (open ? getAllWorkbookTables(workbook).filter((t) => !t.sheet.dashboard) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- workbook.sheets carries table state
+    [open, workbook.sheets],
   );
   const sheets = useMemo(
-    () => workbook.sheets.filter((s) => !s.dashboard),
-    [workbook.sheets],
+    () => (open ? workbook.sheets.filter((s) => !s.dashboard) : []),
+    [open, workbook.sheets],
   );
   const showDestination = mode !== 'change-source' && !hideDestination;
 
@@ -96,12 +105,20 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
   const [destSheetId, setDestSheetId] = useState<string>('');
   const [anchorInput, setAnchorInput] = useState<string>('A1');
   const [error, setError] = useState<string | null>(null);
+  const initKeyRef = useRef<string | null>(null);
+  const lastRestoredDraftRef = useRef<PivotModalDraftSnapshot | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    setError(null);
+    if (!open) {
+      initKeyRef.current = null;
+      lastRestoredDraftRef.current = null;
+      return;
+    }
 
-    if (restoredDraft) {
+    if (restoredDraft && lastRestoredDraftRef.current !== restoredDraft) {
+      lastRestoredDraftRef.current = restoredDraft;
+      initKeyRef.current = `restored:${mode}:${editingPivot?.id ?? ''}`;
+      setError(null);
       setName(restoredDraft.name);
       setSourceKind(restoredDraft.sourceKind);
       setSelectedTableId(restoredDraft.selectedTableId);
@@ -113,6 +130,11 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
       return;
     }
 
+    const nextKey = `${mode}:${editingPivot?.id ?? ''}:${editingPivotSheetId ?? ''}:${defaultTableId ?? ''}:${hideDestination ? '1' : '0'}`;
+    if (initKeyRef.current === nextKey) return;
+    initKeyRef.current = nextKey;
+    setError(null);
+
     if (mode === 'move' && editingPivot) {
       setName(editingPivot.name);
       setDestSheetId(editingPivotSheetId || activeSheet.id);
@@ -122,6 +144,23 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
           maxRow: editingPivot.anchor.row,
           minCol: editingPivot.anchor.col,
           maxCol: editingPivot.anchor.col,
+        }),
+      );
+      return;
+    }
+
+    if (mode === 'copy' && editingPivot) {
+      const targetSheetId = editingPivotSheetId || activeSheet.id;
+      const targetSheet = sheets.find((s) => s.id === targetSheetId) ?? activeSheet;
+      const safeAnchor = suggestPivotCopyAnchor(targetSheet, editingPivot);
+      setName(`${editingPivot.name} (Copy)`);
+      setDestSheetId(targetSheet.id);
+      setAnchorInput(
+        formatRangeA1({
+          minRow: safeAnchor.row,
+          maxRow: safeAnchor.row,
+          minCol: safeAnchor.col,
+          maxCol: safeAnchor.col,
         }),
       );
       return;
@@ -213,6 +252,7 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
     defaultRange,
     defaultSelection,
     defaultTableId,
+    hideDestination,
     restoredDraft,
   ]);
 
@@ -275,7 +315,7 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
   };
 
   const candidateSource = useMemo<PivotSource | null>(() => {
-    if (mode === 'move') return null;
+    if (mode === 'move' || mode === 'copy') return null;
     if (sourceKind === 'table') {
       const entry = allTables.find((t) => t.table.id === selectedTableId);
       if (!entry) return null;
@@ -297,7 +337,7 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
   }, [mode, sourceKind, allTables, selectedTableId, selectedSheetId, rangeInput, hasHeaders]);
 
   const preview = useMemo(() => {
-    if (!open || mode === 'move' || !candidateSource) return null;
+    if (!open || mode === 'move' || mode === 'copy' || !candidateSource) return null;
     return resolvePivotSource(candidateSource, workbook);
   }, [open, mode, candidateSource, workbook]);
 
@@ -317,7 +357,7 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
       destSheet,
       parsedAnchor,
       mode === 'move' ? editingPivot?.id : undefined,
-      mode === 'move' && editingPivot?.lastBounds
+      (mode === 'move' || mode === 'copy') && editingPivot?.lastBounds
         ? {
             minRow: parsedAnchor.row,
             maxRow:
@@ -365,6 +405,21 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
         return;
       }
       onMovePivot(editingPivot.id, destSheetId, parsedAnchor);
+      onClose();
+      return;
+    }
+
+    if (mode === 'copy') {
+      if (!editingPivot || !parsedAnchor || !onCopyPivot) {
+        setError('Enter a valid starting cell (e.g. G1 or B15).');
+        return;
+      }
+      if (destOverlap?.overlapsPivot) {
+        setError(`Destination overlaps pivot table "${destOverlap.overlapsPivot.name}". Pick an empty cell.`);
+        return;
+      }
+      const trimmed = name.trim() || `${editingPivot.name} (Copy)`;
+      onCopyPivot(editingPivot.id, trimmed, destSheetId, parsedAnchor);
       onClose();
       return;
     }
@@ -427,7 +482,9 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
                     : 'Create Pivot Table'
                   : mode === 'move'
                     ? 'Move Pivot Table'
-                    : 'Change Pivot Data Source'}
+                    : mode === 'copy'
+                      ? 'Copy & Paste Pivot Table'
+                      : 'Change Pivot Data Source'}
               </h2>
               <p className="text-[11px] text-slate-500">
                 {mode === 'create'
@@ -436,7 +493,9 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
                     : 'Populates live worksheet cells so you can chart or reference results.'
                   : mode === 'move'
                     ? `Choose a new starting cell for "${editingPivot?.name ?? 'Pivot Table'}".`
-                    : `Updating source for "${editingPivot?.name ?? 'Pivot Table'}".`}
+                    : mode === 'copy'
+                      ? 'Keeps source, rows, columns, filters, values, and calculated fields.'
+                      : `Updating source for "${editingPivot?.name ?? 'Pivot Table'}".`}
               </p>
             </div>
           </div>
@@ -451,10 +510,10 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto">
-          {mode === 'create' && (
+          {(mode === 'create' || mode === 'copy') && (
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Pivot table name
+                {mode === 'copy' ? 'New pivot table name' : 'Pivot table name'}
               </label>
               <input
                 type="text"
@@ -468,7 +527,7 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
           )}
 
           {/* Data source section (create & change-source) */}
-          {mode !== 'move' && (
+          {mode !== 'move' && mode !== 'copy' && (
             <>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-2">
@@ -768,7 +827,7 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
           <button
             type="submit"
             disabled={
-              (mode !== 'move' && (!candidateSource || Boolean(preview?.isMissing))) ||
+              (mode !== 'move' && mode !== 'copy' && (!candidateSource || Boolean(preview?.isMissing))) ||
               (showDestination && (!parsedAnchor || Boolean(destOverlap?.overlapsPivot)))
             }
             className="rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
@@ -779,7 +838,9 @@ export const PivotTableModal: React.FC<PivotTableModalProps> = ({
                 : 'Place Pivot Table'
               : mode === 'move'
                 ? 'Move Pivot Table'
-                : 'Update Source'}
+                : mode === 'copy'
+                  ? 'Paste Pivot Table'
+                  : 'Update Source'}
           </button>
         </div>
       </form>
