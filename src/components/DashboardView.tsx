@@ -692,6 +692,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Cache against data-sheet snapshots so dashboard-only edits (e.g. typing in a text box, renaming/reordering Insights)
   // never trigger expensive formula recalculations across unrelated worksheets.
   const evalCacheRef = useRef<{
+    namedRanges: WorkbookData['namedRanges'];
     deps: Array<{
       id: string;
       name: string;
@@ -771,6 +772,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const prev = evalCacheRef.current;
     const dataUnchanged =
       prev !== null &&
+      prev.namedRanges === workbook.namedRanges &&
       prev.deps.length === dataSheets.length &&
       dataSheets.every((s, idx) => {
         const p = prev.deps[idx];
@@ -799,6 +801,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
 
     evalCacheRef.current = {
+      namedRanges: workbook.namedRanges,
       deps: dataSheets.map((s) => ({
         id: s.id,
         name: s.name,

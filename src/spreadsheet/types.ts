@@ -422,6 +422,14 @@ export interface SheetData {
   dashboard?: DashboardConfig;
 }
 
+export interface NamedRange {
+  id: string;
+  name: string;
+  sheetId: string;
+  range: NormalizedRange;
+  comment?: string;
+}
+
 export interface WorkbookData {
   format: 'ledgergrid';
   version: 1;
@@ -430,6 +438,8 @@ export interface WorkbookData {
   updatedAt: string;
   /** Reusable cell dropdown definitions shared across all sheets in this workbook */
   dropdowns?: CellDropdown[];
+  /** Reusable named ranges shared across all sheets in this workbook */
+  namedRanges?: NamedRange[];
 }
 
 export interface CellAddress {

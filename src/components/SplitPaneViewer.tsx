@@ -284,6 +284,7 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
 
     const evalCacheRef = useRef<{
       activeSheetId: string;
+      namedRanges: WorkbookData['namedRanges'];
       deps: Array<{
         id: string;
         name: string;
@@ -310,6 +311,7 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
       if (
         prev &&
         prev.activeSheetId === activeSheet.id &&
+        prev.namedRanges === doc?.workbook.namedRanges &&
         prev.deps.length === sheets.length &&
         sheets.every(
           (s, i) =>
@@ -326,6 +328,7 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
       const result = evaluateSheetWithSpills(activeSheet, doc?.workbook);
       evalCacheRef.current = {
         activeSheetId: activeSheet.id,
+        namedRanges: doc?.workbook.namedRanges,
         deps: sheets.map((s) => ({
           id: s.id,
           name: s.name,
@@ -354,6 +357,7 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
     }, [activeSheet, evaluated, selection]);
 
     const chartEvalCacheRef = useRef<{
+      namedRanges: WorkbookData['namedRanges'];
       deps: Array<{
         id: string;
         name: string;
@@ -393,6 +397,7 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
       const prev = chartEvalCacheRef.current;
       const dataUnchanged =
         prev !== null &&
+        prev.namedRanges === doc?.workbook.namedRanges &&
         prev.deps.length === sheets.length &&
         sheets.every(
           (s, i) =>
@@ -425,6 +430,7 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
         }
       }
       chartEvalCacheRef.current = {
+        namedRanges: doc?.workbook.namedRanges,
         deps: sheets.map((s) => ({
           id: s.id,
           name: s.name,

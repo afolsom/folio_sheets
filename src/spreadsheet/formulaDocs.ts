@@ -1041,10 +1041,20 @@ export interface FormulaAutocompleteFieldItem {
   isSpecifier?: boolean;
 }
 
+export interface FormulaAutocompleteNamedRangeItem {
+  kind: 'named-range';
+  name: string;
+  sheetName: string;
+  rangeLabel: string;
+  comment?: string;
+  insertText: string;
+}
+
 export type FormulaAutocompleteItem =
   | { kind: 'function'; fn: FormulaDoc }
   | FormulaAutocompleteTableItem
-  | FormulaAutocompleteFieldItem;
+  | FormulaAutocompleteFieldItem
+  | FormulaAutocompleteNamedRangeItem;
 
 export interface FormulaAutocompleteState {
   prefix: string;
@@ -1074,6 +1084,13 @@ export interface TableHintInfo {
   dataRowCount: number;
   fields: string[];
   hasTotalsRow?: boolean;
+}
+
+export interface NamedRangeHintInfo {
+  name: string;
+  sheetName: string;
+  rangeLabel: string;
+  comment?: string;
 }
 
 function isInsideStringLiteral(text: string, limit: number): boolean {
@@ -1345,6 +1362,7 @@ export function analyzeFormulaAtCaret(
   caret: number,
   tables: TableHintInfo[] = [],
   activeTable?: TableHintInfo | null,
+  namedRanges: NamedRangeHintInfo[] = [],
 ): FormulaHelperAnalysis {
   if (!formula.startsWith('=')) {
     return { autocomplete: null, signature: null };
@@ -1468,6 +1486,15 @@ export function analyzeFormulaAtCaret(
 
   let autocomplete: FormulaAutocompleteState | null = null;
   if (validBoundary && charAfter !== '(' && charAfter !== '[') {
+    const toNamedRangeItem = (nr: NamedRangeHintInfo): FormulaAutocompleteNamedRangeItem => ({
+      kind: 'named-range',
+      name: nr.name,
+      sheetName: nr.sheetName,
+      rangeLabel: nr.rangeLabel,
+      ...(nr.comment ? { comment: nr.comment } : {}),
+      insertText: nr.name,
+    });
+
     if (prefix.length > 0) {
       const tableStarts = tables.filter((t) => t.name.toUpperCase().startsWith(prefix));
       const tableContains = tables.filter(
@@ -1485,6 +1512,15 @@ export function analyzeFormulaAtCaret(
           insertText: t.name,
         }));
 
+      const nrStarts = namedRanges.filter((n) => n.name.toUpperCase().startsWith(prefix));
+      const nrContains = namedRanges.filter(
+        (n) =>
+          !n.name.toUpperCase().startsWith(prefix) && n.name.toUpperCase().includes(prefix),
+      );
+      const namedRangeItems: FormulaAutocompleteNamedRangeItem[] = [...nrStarts, ...nrContains]
+        .slice(0, 6)
+        .map(toNamedRangeItem);
+
       const fnStarts = FORMULA_DOCS.filter((d) => d.name.startsWith(prefix));
       const fnContains = FORMULA_DOCS.filter(
         (d) => !d.name.startsWith(prefix) && d.name.includes(prefix),
@@ -1492,13 +1528,17 @@ export function analyzeFormulaAtCaret(
       const matches = [...fnStarts, ...fnContains].slice(0, 12);
 
       const items: FormulaAutocompleteItem[] = [
+        ...namedRangeItems,
         ...tableItems,
         ...matches.map((fn): FormulaAutocompleteItem => ({ kind: 'function', fn })),
       ];
 
-      // Avoid distracting popup when typing a plain cell ref like A1 (no table matched)
+      // Avoid distracting popup when typing a plain cell ref like A1 (no table/name matched)
       const looksLikePureCellRef = /^[A-Z]{1,3}\d+$/.test(prefix);
-      if (items.length > 0 && (!looksLikePureCellRef || tableItems.length > 0)) {
+      if (
+        items.length > 0 &&
+        (!looksLikePureCellRef || tableItems.length > 0 || namedRangeItems.length > 0)
+      ) {
         autocomplete = {
           prefix: prefixRaw,
           replaceStart: start,
@@ -1509,7 +1549,10 @@ export function analyzeFormulaAtCaret(
         };
       }
     } else if (before === '=' && !signature) {
-      // Just typed "=" — show workbook tables (if any) + popular starter formulas
+      // Just typed "=" — show named ranges, workbook tables + popular starter formulas
+      const namedRangeItems: FormulaAutocompleteNamedRangeItem[] = namedRanges
+        .slice(0, 5)
+        .map(toNamedRangeItem);
       const tableItems: FormulaAutocompleteTableItem[] = tables.slice(0, 5).map((t) => ({
         kind: 'table',
         tableName: t.name,
@@ -1536,6 +1579,7 @@ export function analyzeFormulaAtCaret(
         .map((n) => getFormulaDoc(n))
         .filter((d): d is FormulaDoc => Boolean(d));
       const items: FormulaAutocompleteItem[] = [
+        ...namedRangeItems,
         ...tableItems,
         ...popular.map((fn): FormulaAutocompleteItem => ({ kind: 'function', fn })),
       ];
@@ -1547,8 +1591,15 @@ export function analyzeFormulaAtCaret(
         items,
         mode: 'default',
       };
-    } else if (signature && tables.length > 0 && (before === '(' || before === ',')) {
-      // Right inside a function argument slot — surface workbook tables for instant insertion
+    } else if (
+      signature &&
+      (tables.length > 0 || namedRanges.length > 0) &&
+      (before === '(' || before === ',')
+    ) {
+      // Right inside a function argument slot — surface named ranges & workbook tables
+      const namedRangeItems: FormulaAutocompleteNamedRangeItem[] = namedRanges
+        .slice(0, 8)
+        .map(toNamedRangeItem);
       const tableItems: FormulaAutocompleteTableItem[] = tables.slice(0, 8).map((t) => ({
         kind: 'table',
         tableName: t.name,
@@ -1562,7 +1613,7 @@ export function analyzeFormulaAtCaret(
         replaceStart: start,
         replaceEnd: end,
         matches: [],
-        items: tableItems,
+        items: [...namedRangeItems, ...tableItems],
         mode: 'default',
       };
     }

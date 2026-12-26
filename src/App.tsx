@@ -43,6 +43,7 @@ import {
   Sun,
   Table2,
   TableProperties,
+  Tag,
   Trash2,
   Unlink2,
   X,
@@ -61,6 +62,7 @@ import {
   TableColumnFormatPopover,
   getTableFormatMeta,
 } from './components/TableColumnFormatPopover';
+import { NameManagerModal } from './components/NameManagerModal';
 import {
   type DistinctValuesExtraction,
   computeDropdownUsageCounts,
@@ -82,9 +84,19 @@ import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
 import { isTemporalFormat } from './spreadsheet/dateFunctions';
 import {
   type FormulaAutocompleteItem,
+  type NamedRangeHintInfo,
   analyzeFormulaAtCaret,
 } from './spreadsheet/formulaDocs';
 import {
+  createNamedRangeId,
+  renameNamedRangeInFormula,
+  shiftNamedRangesOnDeleteCol,
+  shiftNamedRangesOnDeleteRow,
+  shiftNamedRangesOnInsertCol,
+  shiftNamedRangesOnInsertRow,
+} from './spreadsheet/namedRangeUtils';
+import {
+  type NamedRangeDraftSnapshot,
   type PivotModalDraftSnapshot,
   type RangePickDraftSnapshot,
   type RangePickKind,
@@ -224,6 +236,7 @@ import type {
   DashboardWidgetRef,
   HorizontalAlign,
   EvalValue,
+  NamedRange,
   NormalizedRange,
   NumberFormatType,
   OpenDocument,
@@ -477,6 +490,14 @@ export default function App() {
   } | null>(null);
   const [editSelectAllSeq, setEditSelectAllSeq] = useState(0);
   const [dropdownManagerOpen, setDropdownManagerOpen] = useState(false);
+  const [nameManagerOpen, setNameManagerOpen] = useState(false);
+  const [nameManagerCreateSeed, setNameManagerCreateSeed] = useState<{
+    sheetId: string;
+    range: NormalizedRange;
+    suggestedName?: string;
+  } | null>(null);
+  const [pendingNameManagerDraft, setPendingNameManagerDraft] =
+    useState<NamedRangeDraftSnapshot | null>(null);
   const [dropdownFromRangeState, setDropdownFromRangeState] = useState<{
     open: boolean;
     mode: 'create' | 'add';
@@ -637,6 +658,7 @@ export default function App() {
   // Only re-evaluate formulas when formula-relevant fields change (not on colWidths, rowHeights, charts, filters, or dirty/save state)
   const evalCacheRef = useRef<{
     activeSheetId: string;
+    namedRanges: WorkbookData['namedRanges'];
     deps: Array<{
       id: string;
       name: string;
@@ -663,6 +685,7 @@ export default function App() {
     if (
       prev &&
       prev.activeSheetId === activeSheet.id &&
+      prev.namedRanges === doc?.workbook.namedRanges &&
       prev.deps.length === sheets.length &&
       sheets.every(
         (s, i) =>
@@ -679,6 +702,7 @@ export default function App() {
     const result = evaluateSheetWithSpills(activeSheet, doc?.workbook);
     evalCacheRef.current = {
       activeSheetId: activeSheet.id,
+      namedRanges: doc?.workbook.namedRanges,
       deps: sheets.map((s) => ({
         id: s.id,
         name: s.name,
@@ -695,6 +719,7 @@ export default function App() {
 
   // Eval cache for cross-sheet worksheet charts (only re-evaluates external sheets when formula inputs change)
   const chartEvalCacheRef = useRef<{
+    namedRanges: WorkbookData['namedRanges'];
     deps: Array<{
       id: string;
       name: string;
@@ -717,7 +742,7 @@ export default function App() {
     }
     const sheets = doc?.workbook.sheets ?? [activeSheet];
     const neededIds = new Set<string>();
-    if (chartsOpen) {
+    if (chartsOpen || nameManagerOpen) {
       for (const s of sheets) {
         if (!s.dashboard && s.id !== activeSheet.id) neededIds.add(s.id);
       }
@@ -740,6 +765,7 @@ export default function App() {
     const prev = chartEvalCacheRef.current;
     const dataUnchanged =
       prev !== null &&
+      prev.namedRanges === doc?.workbook.namedRanges &&
       prev.deps.length === sheets.length &&
       sheets.every(
         (s, i) =>
@@ -775,6 +801,7 @@ export default function App() {
     }
 
     chartEvalCacheRef.current = {
+      namedRanges: doc?.workbook.namedRanges,
       deps: sheets.map((s) => ({
         id: s.id,
         name: s.name,
@@ -789,7 +816,7 @@ export default function App() {
       neededKey,
     };
     return nextCache;
-  }, [activeSheet, evaluated, doc?.workbook, chartsOpen]);
+  }, [activeSheet, evaluated, doc?.workbook, chartsOpen, nameManagerOpen]);
 
   const workbookTableCount = useMemo(
     () => (doc?.workbook.sheets ?? []).reduce((sum, s) => sum + (s.tables?.length ?? 0), 0),
@@ -851,6 +878,17 @@ export default function App() {
     };
     return hints;
   }, [doc?.workbook, activeSheet, evaluated]);
+  const workbookNamedRanges = doc?.workbook.namedRanges ?? [];
+  const namedRangeHints = useMemo<NamedRangeHintInfo[]>(() => {
+    if (!doc || workbookNamedRanges.length === 0) return [];
+    const sheetNameById = new Map(doc.workbook.sheets.map((s) => [s.id, s.name]));
+    return workbookNamedRanges.map((nr) => ({
+      name: nr.name,
+      sheetName: sheetNameById.get(nr.sheetId) ?? 'Sheet',
+      rangeLabel: formatRangeA1(nr.range),
+      ...(nr.comment ? { comment: nr.comment } : {}),
+    }));
+  }, [doc?.workbook.sheets, workbookNamedRanges]);
   const activeTable = useMemo(
     () =>
       activeSheet
@@ -4718,8 +4756,9 @@ export default function App() {
       formulaCaretPos,
       workbookTableHints,
       activeTableHint,
+      namedRangeHints,
     );
-  }, [activeSheet, editingCell, editValue, formulaCaretPos, workbookTableHints]);
+  }, [activeSheet, editingCell, editValue, formulaCaretPos, workbookTableHints, namedRangeHints]);
 
   useEffect(() => {
     setHelperActiveIndex(0);
@@ -6484,61 +6523,70 @@ export default function App() {
 
   const insertRowAt = useCallback(
     (insertAt: number) => {
-      updateActiveSheet((sheet) => {
-        const cells: Record<string, CellData> = {};
-        for (const [k, v] of Object.entries(sheet.cells)) {
-          const ref = parseCellRef(k);
-          if (!ref) continue;
-          const nr = ref.row >= insertAt ? ref.row + 1 : ref.row;
-          cells[cellKey(nr, ref.col)] = v;
-        }
-        const rowHeights: Record<number, number> = {};
-        for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
-          const r = Number(rStr);
-          rowHeights[r >= insertAt ? r + 1 : r] = h;
-        }
-        let autoFilter = sheet.autoFilter;
-        if (autoFilter) {
-          const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
-          autoFilter = {
-            ...autoFilter,
-            range: {
-              minRow: insertAt <= minRow ? minRow + 1 : minRow,
-              maxRow: insertAt <= maxRow ? maxRow + 1 : maxRow,
-              minCol,
-              maxCol,
-            },
-          };
-        }
-        const merges = shiftMergesOnInsertRow(sheet.merges, insertAt);
-        const tables = shiftTablesOnInsertRow(sheet.tables, insertAt, shiftFormula);
-        if (tables && tables.length > 0) {
-          const validDropdownIds = new Set((doc?.workbook.dropdowns ?? []).map((d) => d.id));
-          if (validDropdownIds.size > 0) {
-            for (const t of tables) {
-              if (!t.columnDropdowns) continue;
-              const bounds = getTableDataBounds(t);
-              if (bounds.hasDataRows && insertAt >= bounds.minRow && insertAt <= bounds.maxRow) {
-                applyColumnDropdownsForRows(t, insertAt, insertAt, cells, {
-                  force: false,
-                  validDropdownIds,
-                });
+      updateWorkbook((wb) => {
+        const activeId = wb.activeSheetId;
+        const nextNamedRanges = shiftNamedRangesOnInsertRow(wb.namedRanges, activeId, insertAt);
+        return {
+          ...wb,
+          ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
+          sheets: wb.sheets.map((sheet) => {
+            if (sheet.id !== activeId) return sheet;
+            const cells: Record<string, CellData> = {};
+            for (const [k, v] of Object.entries(sheet.cells)) {
+              const ref = parseCellRef(k);
+              if (!ref) continue;
+              const nr = ref.row >= insertAt ? ref.row + 1 : ref.row;
+              cells[cellKey(nr, ref.col)] = v;
+            }
+            const rowHeights: Record<number, number> = {};
+            for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
+              const r = Number(rStr);
+              rowHeights[r >= insertAt ? r + 1 : r] = h;
+            }
+            let autoFilter = sheet.autoFilter;
+            if (autoFilter) {
+              const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
+              autoFilter = {
+                ...autoFilter,
+                range: {
+                  minRow: insertAt <= minRow ? minRow + 1 : minRow,
+                  maxRow: insertAt <= maxRow ? maxRow + 1 : maxRow,
+                  minCol,
+                  maxCol,
+                },
+              };
+            }
+            const merges = shiftMergesOnInsertRow(sheet.merges, insertAt);
+            const tables = shiftTablesOnInsertRow(sheet.tables, insertAt, shiftFormula);
+            if (tables && tables.length > 0) {
+              const validDropdownIds = new Set((wb.dropdowns ?? []).map((d) => d.id));
+              if (validDropdownIds.size > 0) {
+                for (const t of tables) {
+                  if (!t.columnDropdowns) continue;
+                  const bounds = getTableDataBounds(t);
+                  if (bounds.hasDataRows && insertAt >= bounds.minRow && insertAt <= bounds.maxRow) {
+                    applyColumnDropdownsForRows(t, insertAt, insertAt, cells, {
+                      force: false,
+                      validDropdownIds,
+                    });
+                  }
+                }
               }
             }
-          }
-        }
-        return {
-          ...sheet,
-          rowCount: sheet.rowCount + 1,
-          cells,
-          rowHeights,
-          autoFilter,
-          ...(merges ? { merges } : { merges: undefined }),
-          ...(tables ? { tables } : { tables: undefined }),
+            return {
+              ...sheet,
+              rowCount: sheet.rowCount + 1,
+              cells,
+              rowHeights,
+              autoFilter,
+              ...(merges ? { merges } : { merges: undefined }),
+              ...(tables ? { tables } : { tables: undefined }),
+            };
+          }),
         };
       });
     },
-    [doc?.workbook.dropdowns, updateActiveSheet],
+    [updateWorkbook],
   );
 
   const handleInsertRow = useCallback(
@@ -6567,56 +6615,68 @@ export default function App() {
       };
       const nextRowCount = Math.max(10, activeSheet.rowCount - validAsc.length);
 
-      updateActiveSheet((sheet) => {
-        // Single-pass cell & rowHeight remap: O(cellCount) regardless of how many rows are deleted
-        const cells: Record<string, CellData> = {};
-        for (const [k, v] of Object.entries(sheet.cells)) {
-          const ref = parseCellRef(k);
-          if (!ref || delSet.has(ref.row)) continue;
-          const nr = ref.row - countBefore(ref.row);
-          cells[cellKey(nr, ref.col)] = v;
-        }
-        const rowHeights: Record<number, number> = {};
-        for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
-          const r = Number(rStr);
-          if (delSet.has(r)) continue;
-          rowHeights[r - countBefore(r)] = h;
-        }
-        let autoFilter = sheet.autoFilter;
-        let merges = sheet.merges;
-        let tables = sheet.tables;
+      updateWorkbook((wb) => {
+        const activeId = wb.activeSheetId;
+        let nextNamedRanges = wb.namedRanges;
         for (const delAt of validDesc) {
-          if (autoFilter) {
-            const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
-            if (delAt === minRow) {
-              autoFilter = undefined;
-            } else {
-              const nextMin = delAt < minRow ? minRow - 1 : minRow;
-              const nextMax = delAt <= maxRow ? maxRow - 1 : maxRow;
-              autoFilter =
-                nextMax > nextMin
-                  ? { ...autoFilter, range: { minRow: nextMin, maxRow: nextMax, minCol, maxCol } }
-                  : undefined;
-            }
-          }
-          merges = shiftMergesOnDeleteRow(merges, delAt);
-          tables = shiftTablesOnDeleteRow(tables, delAt, shiftFormula);
+          nextNamedRanges = shiftNamedRangesOnDeleteRow(nextNamedRanges, activeId, delAt);
         }
-        const nextSheetRowCount = Math.max(10, sheet.rowCount - validAsc.length);
-        const deletedFrozenRows = validAsc.filter((idx) => idx < sheet.frozenRows).length;
-        const nextFrozenRows = Math.max(
-          0,
-          Math.min(sheet.frozenRows - deletedFrozenRows, nextSheetRowCount - 1),
-        );
         return {
-          ...sheet,
-          rowCount: nextSheetRowCount,
-          frozenRows: nextFrozenRows,
-          cells,
-          rowHeights,
-          autoFilter,
-          ...(merges ? { merges } : { merges: undefined }),
-          ...(tables ? { tables } : { tables: undefined }),
+          ...wb,
+          ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
+          sheets: wb.sheets.map((sheet) => {
+            if (sheet.id !== activeId) return sheet;
+            // Single-pass cell & rowHeight remap: O(cellCount) regardless of how many rows are deleted
+            const cells: Record<string, CellData> = {};
+            for (const [k, v] of Object.entries(sheet.cells)) {
+              const ref = parseCellRef(k);
+              if (!ref || delSet.has(ref.row)) continue;
+              const nr = ref.row - countBefore(ref.row);
+              cells[cellKey(nr, ref.col)] = v;
+            }
+            const rowHeights: Record<number, number> = {};
+            for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
+              const r = Number(rStr);
+              if (delSet.has(r)) continue;
+              rowHeights[r - countBefore(r)] = h;
+            }
+            let autoFilter = sheet.autoFilter;
+            let merges = sheet.merges;
+            let tables = sheet.tables;
+            for (const delAt of validDesc) {
+              if (autoFilter) {
+                const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
+                if (delAt === minRow) {
+                  autoFilter = undefined;
+                } else {
+                  const nextMin = delAt < minRow ? minRow - 1 : minRow;
+                  const nextMax = delAt <= maxRow ? maxRow - 1 : maxRow;
+                  autoFilter =
+                    nextMax > nextMin
+                      ? { ...autoFilter, range: { minRow: nextMin, maxRow: nextMax, minCol, maxCol } }
+                      : undefined;
+                }
+              }
+              merges = shiftMergesOnDeleteRow(merges, delAt);
+              tables = shiftTablesOnDeleteRow(tables, delAt, shiftFormula);
+            }
+            const nextSheetRowCount = Math.max(10, sheet.rowCount - validAsc.length);
+            const deletedFrozenRows = validAsc.filter((idx) => idx < sheet.frozenRows).length;
+            const nextFrozenRows = Math.max(
+              0,
+              Math.min(sheet.frozenRows - deletedFrozenRows, nextSheetRowCount - 1),
+            );
+            return {
+              ...sheet,
+              rowCount: nextSheetRowCount,
+              frozenRows: nextFrozenRows,
+              cells,
+              rowHeights,
+              autoFilter,
+              ...(merges ? { merges } : { merges: undefined }),
+              ...(tables ? { tables } : { tables: undefined }),
+            };
+          }),
         };
       });
       setSelectedRows([]);
@@ -6625,7 +6685,7 @@ export default function App() {
         end: { row: Math.min(prev.end.row, nextRowCount - 1), col: prev.end.col },
       }));
     },
-    [activeSheet, updateActiveSheet],
+    [activeSheet, updateWorkbook],
   );
 
   const handleDeleteRow = useCallback(
@@ -6635,51 +6695,60 @@ export default function App() {
 
   const insertColAt = useCallback(
     (insertAt: number) => {
-      updateActiveSheet((sheet) => {
-        const cells: Record<string, CellData> = {};
-        for (const [k, v] of Object.entries(sheet.cells)) {
-          const ref = parseCellRef(k);
-          if (!ref) continue;
-          const nc = ref.col >= insertAt ? ref.col + 1 : ref.col;
-          cells[cellKey(ref.row, nc)] = v;
-        }
-        const colWidths: Record<number, number> = {};
-        for (const [cStr, w] of Object.entries(sheet.colWidths)) {
-          const c = Number(cStr);
-          colWidths[c >= insertAt ? c + 1 : c] = w;
-        }
-        let autoFilter = sheet.autoFilter;
-        if (autoFilter) {
-          const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
-          const nextColumns: Record<number, string[]> = {};
-          for (const [cStr, vals] of Object.entries(autoFilter.columns)) {
-            const c = Number(cStr);
-            nextColumns[c >= insertAt ? c + 1 : c] = vals;
-          }
-          autoFilter = {
-            range: {
-              minRow,
-              maxRow,
-              minCol: insertAt <= minCol ? minCol + 1 : minCol,
-              maxCol: insertAt <= maxCol ? maxCol + 1 : maxCol,
-            },
-            columns: nextColumns,
-          };
-        }
-        const merges = shiftMergesOnInsertCol(sheet.merges, insertAt);
-        const tables = shiftTablesOnInsertCol(sheet.tables, insertAt);
+      updateWorkbook((wb) => {
+        const activeId = wb.activeSheetId;
+        const nextNamedRanges = shiftNamedRangesOnInsertCol(wb.namedRanges, activeId, insertAt);
         return {
-          ...sheet,
-          colCount: sheet.colCount + 1,
-          cells,
-          colWidths,
-          autoFilter,
-          ...(merges ? { merges } : { merges: undefined }),
-          ...(tables ? { tables } : { tables: undefined }),
+          ...wb,
+          ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
+          sheets: wb.sheets.map((sheet) => {
+            if (sheet.id !== activeId) return sheet;
+            const cells: Record<string, CellData> = {};
+            for (const [k, v] of Object.entries(sheet.cells)) {
+              const ref = parseCellRef(k);
+              if (!ref) continue;
+              const nc = ref.col >= insertAt ? ref.col + 1 : ref.col;
+              cells[cellKey(ref.row, nc)] = v;
+            }
+            const colWidths: Record<number, number> = {};
+            for (const [cStr, w] of Object.entries(sheet.colWidths)) {
+              const c = Number(cStr);
+              colWidths[c >= insertAt ? c + 1 : c] = w;
+            }
+            let autoFilter = sheet.autoFilter;
+            if (autoFilter) {
+              const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
+              const nextColumns: Record<number, string[]> = {};
+              for (const [cStr, vals] of Object.entries(autoFilter.columns)) {
+                const c = Number(cStr);
+                nextColumns[c >= insertAt ? c + 1 : c] = vals;
+              }
+              autoFilter = {
+                range: {
+                  minRow,
+                  maxRow,
+                  minCol: insertAt <= minCol ? minCol + 1 : minCol,
+                  maxCol: insertAt <= maxCol ? maxCol + 1 : maxCol,
+                },
+                columns: nextColumns,
+              };
+            }
+            const merges = shiftMergesOnInsertCol(sheet.merges, insertAt);
+            const tables = shiftTablesOnInsertCol(sheet.tables, insertAt);
+            return {
+              ...sheet,
+              colCount: sheet.colCount + 1,
+              cells,
+              colWidths,
+              autoFilter,
+              ...(merges ? { merges } : { merges: undefined }),
+              ...(tables ? { tables } : { tables: undefined }),
+            };
+          }),
         };
       });
     },
-    [updateActiveSheet],
+    [updateWorkbook],
   );
 
   const handleInsertCol = useCallback(
@@ -6727,63 +6796,75 @@ export default function App() {
         .map((t) => t.name);
       const nextColCountMax = Math.max(5, activeSheet.colCount - validAsc.length);
 
-      updateActiveSheet((sheet) => {
-        // Single-pass cell & colWidth remap: O(cellCount) regardless of how many columns are deleted
-        const cells: Record<string, CellData> = {};
-        for (const [k, v] of Object.entries(sheet.cells)) {
-          const ref = parseCellRef(k);
-          if (!ref || delSet.has(ref.col)) continue;
-          const nc = ref.col - countBefore(ref.col);
-          cells[cellKey(ref.row, nc)] = v;
-        }
-        const colWidths: Record<number, number> = {};
-        for (const [cStr, w] of Object.entries(sheet.colWidths)) {
-          const c = Number(cStr);
-          if (delSet.has(c)) continue;
-          colWidths[c - countBefore(c)] = w;
-        }
-        let autoFilter = sheet.autoFilter;
-        let merges = sheet.merges;
-        let tables = sheet.tables;
+      updateWorkbook((wb) => {
+        const activeId = wb.activeSheetId;
+        let nextNamedRanges = wb.namedRanges;
         for (const delAt of validDesc) {
-          if (autoFilter) {
-            const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
-            const nextMin = delAt < minCol ? minCol - 1 : minCol;
-            const nextMax = delAt <= maxCol ? maxCol - 1 : maxCol;
-            if (nextMax < nextMin) {
-              autoFilter = undefined;
-            } else {
-              const nextColumns: Record<number, string[]> = {};
-              for (const [cStr, vals] of Object.entries(autoFilter.columns)) {
-                const c = Number(cStr);
-                if (c === delAt) continue;
-                nextColumns[c > delAt ? c - 1 : c] = vals;
-              }
-              autoFilter = {
-                range: { minRow, maxRow, minCol: nextMin, maxCol: nextMax },
-                columns: nextColumns,
-              };
-            }
-          }
-          merges = shiftMergesOnDeleteCol(merges, delAt);
-          tables = shiftTablesOnDeleteCol(tables, delAt);
+          nextNamedRanges = shiftNamedRangesOnDeleteCol(nextNamedRanges, activeId, delAt);
         }
-        const nextSheetColCount = Math.max(5, sheet.colCount - validAsc.length);
-        const prevFrozenCols = sheet.frozenCols ?? 0;
-        const deletedFrozenCols = validAsc.filter((idx) => idx < prevFrozenCols).length;
-        const nextFrozenCols = Math.max(
-          0,
-          Math.min(prevFrozenCols - deletedFrozenCols, nextSheetColCount - 1),
-        );
         return {
-          ...sheet,
-          colCount: nextSheetColCount,
-          ...(nextFrozenCols > 0 ? { frozenCols: nextFrozenCols } : { frozenCols: undefined }),
-          cells,
-          colWidths,
-          autoFilter,
-          ...(merges ? { merges } : { merges: undefined }),
-          ...(tables ? { tables } : { tables: undefined }),
+          ...wb,
+          ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
+          sheets: wb.sheets.map((sheet) => {
+            if (sheet.id !== activeId) return sheet;
+            // Single-pass cell & colWidth remap: O(cellCount) regardless of how many columns are deleted
+            const cells: Record<string, CellData> = {};
+            for (const [k, v] of Object.entries(sheet.cells)) {
+              const ref = parseCellRef(k);
+              if (!ref || delSet.has(ref.col)) continue;
+              const nc = ref.col - countBefore(ref.col);
+              cells[cellKey(ref.row, nc)] = v;
+            }
+            const colWidths: Record<number, number> = {};
+            for (const [cStr, w] of Object.entries(sheet.colWidths)) {
+              const c = Number(cStr);
+              if (delSet.has(c)) continue;
+              colWidths[c - countBefore(c)] = w;
+            }
+            let autoFilter = sheet.autoFilter;
+            let merges = sheet.merges;
+            let tables = sheet.tables;
+            for (const delAt of validDesc) {
+              if (autoFilter) {
+                const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
+                const nextMin = delAt < minCol ? minCol - 1 : minCol;
+                const nextMax = delAt <= maxCol ? maxCol - 1 : maxCol;
+                if (nextMax < nextMin) {
+                  autoFilter = undefined;
+                } else {
+                  const nextColumns: Record<number, string[]> = {};
+                  for (const [cStr, vals] of Object.entries(autoFilter.columns)) {
+                    const c = Number(cStr);
+                    if (c === delAt) continue;
+                    nextColumns[c > delAt ? c - 1 : c] = vals;
+                  }
+                  autoFilter = {
+                    range: { minRow, maxRow, minCol: nextMin, maxCol: nextMax },
+                    columns: nextColumns,
+                  };
+                }
+              }
+              merges = shiftMergesOnDeleteCol(merges, delAt);
+              tables = shiftTablesOnDeleteCol(tables, delAt);
+            }
+            const nextSheetColCount = Math.max(5, sheet.colCount - validAsc.length);
+            const prevFrozenCols = sheet.frozenCols ?? 0;
+            const deletedFrozenCols = validAsc.filter((idx) => idx < prevFrozenCols).length;
+            const nextFrozenCols = Math.max(
+              0,
+              Math.min(prevFrozenCols - deletedFrozenCols, nextSheetColCount - 1),
+            );
+            return {
+              ...sheet,
+              colCount: nextSheetColCount,
+              ...(nextFrozenCols > 0 ? { frozenCols: nextFrozenCols } : { frozenCols: undefined }),
+              cells,
+              colWidths,
+              autoFilter,
+              ...(merges ? { merges } : { merges: undefined }),
+              ...(tables ? { tables } : { tables: undefined }),
+            };
+          }),
         };
       });
       setSelectedCols([]);
@@ -7945,6 +8026,10 @@ export default function App() {
         snapshot.target === 'dash-kpi'
       ) {
         setPendingDashRestore({ sheetId: targetOriginId, snapshot });
+      } else if (snapshot.target === 'named-range') {
+        setPendingNameManagerDraft(snapshot.data);
+        setNameManagerCreateSeed(null);
+        setNameManagerOpen(true);
       }
     },
     [doc, updateWorkbook],
@@ -8140,6 +8225,16 @@ export default function App() {
           },
         };
       }
+    } else if (session.snapshot.target === 'named-range') {
+      const data = session.snapshot.data;
+      updatedSnapshot = {
+        target: 'named-range',
+        data: {
+          ...data,
+          sheetId: session.pickedSheetId,
+          rangeText: a1,
+        },
+      };
     }
 
     setRangePickSession(null);
@@ -8152,6 +8247,191 @@ export default function App() {
     setRangePickSession(null);
     restoreOriginAfterPick(session, session.snapshot);
   }, [rangePickSession, restoreOriginAfterPick]);
+
+  // --- Workbook Named Ranges ---
+  const handleOpenNameManager = useCallback(() => {
+    setPendingNameManagerDraft(null);
+    setNameManagerCreateSeed(null);
+    setNameManagerOpen(true);
+  }, []);
+
+  const handleOpenDefineNamedRange = useCallback(
+    (range?: NormalizedRange) => {
+      if (!activeSheet || activeSheet.dashboard) {
+        handleOpenNameManager();
+        return;
+      }
+      setPendingNameManagerDraft(null);
+      setNameManagerCreateSeed({
+        sheetId: activeSheet.id,
+        range: range ?? normalizeRange(selection),
+      });
+      setNameManagerOpen(true);
+    },
+    [activeSheet, selection, handleOpenNameManager],
+  );
+
+  const handleCreateNamedRange = useCallback(
+    (payload: { name: string; sheetId: string; range: NormalizedRange; comment?: string }) => {
+      const created: NamedRange = {
+        id: createNamedRangeId(),
+        name: payload.name,
+        sheetId: payload.sheetId,
+        range: payload.range,
+        ...(payload.comment ? { comment: payload.comment } : {}),
+      };
+      updateWorkbook((wb) => ({
+        ...wb,
+        namedRanges: [...(wb.namedRanges ?? []), created],
+      }));
+      showToast(`Named range "${created.name}" created`);
+    },
+    [updateWorkbook, showToast],
+  );
+
+  const handleUpdateNamedRange = useCallback(
+    (payload: {
+      id: string;
+      name: string;
+      sheetId: string;
+      range: NormalizedRange;
+      comment?: string;
+    }) => {
+      const prevWb = doc?.workbook;
+      const existingBefore = prevWb?.namedRanges?.find((nr) => nr.id === payload.id);
+      const renamedFrom =
+        existingBefore && existingBefore.name !== payload.name ? existingBefore.name : null;
+      let updatedFormulaCount = 0;
+      if (prevWb && renamedFrom) {
+        for (const s of prevWb.sheets) {
+          for (const cell of Object.values(s.cells)) {
+            if (!cell.raw || !cell.raw.startsWith('=')) continue;
+            if (renameNamedRangeInFormula(cell.raw, renamedFrom, payload.name) !== cell.raw) {
+              updatedFormulaCount++;
+            }
+          }
+          for (const t of s.tables ?? []) {
+            if (!t.calculatedFields) continue;
+            for (const cf of Object.values(t.calculatedFields)) {
+              if (cf?.formula && renameNamedRangeInFormula(cf.formula, renamedFrom, payload.name) !== cf.formula) {
+                updatedFormulaCount++;
+              }
+            }
+          }
+        }
+      }
+
+      updateWorkbook((wb) => {
+        const list = wb.namedRanges ?? [];
+        const existing = list.find((nr) => nr.id === payload.id);
+        if (!existing) return wb;
+        const oldName = existing.name;
+        const isRenamed = oldName !== payload.name;
+
+        const nextList = list.map((nr) =>
+          nr.id === payload.id
+            ? {
+                id: nr.id,
+                name: payload.name,
+                sheetId: payload.sheetId,
+                range: payload.range,
+                ...(payload.comment ? { comment: payload.comment } : {}),
+              }
+            : nr,
+        );
+
+        const nextSheets = isRenamed
+          ? wb.sheets.map((s) => {
+              let sheetChanged = false;
+              let nextCells = s.cells;
+              for (const [k, cell] of Object.entries(s.cells)) {
+                if (!cell.raw || !cell.raw.startsWith('=')) continue;
+                const rewritten = renameNamedRangeInFormula(cell.raw, oldName, payload.name);
+                if (rewritten !== cell.raw) {
+                  if (!sheetChanged) {
+                    nextCells = { ...s.cells };
+                    sheetChanged = true;
+                  }
+                  nextCells[k] = { ...cell, raw: rewritten };
+                }
+              }
+              let tablesChanged = false;
+              const nextTables = s.tables?.map((t) => {
+                if (!t.calculatedFields) return t;
+                let cfChanged = false;
+                const nextCF = { ...t.calculatedFields };
+                for (const [colKey, cf] of Object.entries(t.calculatedFields)) {
+                  if (!cf?.formula) continue;
+                  const rewritten = renameNamedRangeInFormula(cf.formula, oldName, payload.name);
+                  if (rewritten !== cf.formula) {
+                    cfChanged = true;
+                    nextCF[Number(colKey)] = { ...cf, formula: rewritten };
+                  }
+                }
+                if (!cfChanged) return t;
+                tablesChanged = true;
+                return { ...t, calculatedFields: nextCF };
+              });
+              if (!sheetChanged && !tablesChanged) return s;
+              return {
+                ...s,
+                ...(sheetChanged ? { cells: nextCells } : {}),
+                ...(tablesChanged && nextTables ? { tables: nextTables } : {}),
+              };
+            })
+          : wb.sheets;
+
+        return {
+          ...wb,
+          sheets: nextSheets,
+          namedRanges: nextList,
+        };
+      });
+      if (renamedFrom && updatedFormulaCount > 0) {
+        showToast(
+          `Renamed "${renamedFrom}" to "${payload.name}" (${updatedFormulaCount} ${updatedFormulaCount === 1 ? 'formula' : 'formulas'} updated)`,
+        );
+      } else {
+        showToast(`Named range "${payload.name}" updated`);
+      }
+    },
+    [doc?.workbook, updateWorkbook, showToast],
+  );
+
+  const handleDeleteNamedRange = useCallback(
+    (id: string) => {
+      const target = workbookNamedRanges.find((nr) => nr.id === id);
+      updateWorkbook((wb) => {
+        const next = (wb.namedRanges ?? []).filter((nr) => nr.id !== id);
+        return {
+          ...wb,
+          namedRanges: next.length > 0 ? next : undefined,
+        };
+      });
+      if (target) {
+        showToast(`Deleted named range "${target.name}"`);
+      }
+    },
+    [workbookNamedRanges, updateWorkbook, showToast],
+  );
+
+  const handleJumpToNamedRange = useCallback(
+    (nr: NamedRange) => {
+      if (!doc) return;
+      const targetSheet = doc.workbook.sheets.find((s) => s.id === nr.sheetId);
+      if (!targetSheet) return;
+      if (doc.workbook.activeSheetId !== nr.sheetId) {
+        updateWorkbook((wb) => ({ ...wb, activeSheetId: nr.sheetId }), false);
+      }
+      setSelection({
+        start: { row: nr.range.minRow, col: nr.range.minCol },
+        end: { row: nr.range.maxRow, col: nr.range.maxCol },
+      });
+      setSelectedCols([]);
+      setSelectedRows([]);
+    },
+    [doc, updateWorkbook],
+  );
 
   // Capture Enter/Escape globally while visually picking a range/cell on the grid
   useEffect(() => {
@@ -9037,6 +9317,8 @@ export default function App() {
                 dropdownCount={workbookDropdowns.length}
                 dropdownManagerOpen={dropdownManagerOpen}
                 onToggleDropdownManager={handleToggleDropdownManager}
+                namedRangeCount={workbookNamedRanges.length}
+                onOpenNameManager={handleOpenNameManager}
                 onOpenFunctionDocs={handleOpenDocsToolbar}
               />
               </div>
@@ -10490,6 +10772,40 @@ export default function App() {
         />
       )}
 
+      {nameManagerOpen && doc && (
+        <NameManagerModal
+          open={nameManagerOpen}
+          workbook={doc.workbook}
+          activeSheetId={doc.workbook.activeSheetId}
+          selectionRange={normalizeRange(selection)}
+          evalCache={chartEvalCache}
+          initialCreateSeed={nameManagerCreateSeed}
+          restoredDraft={pendingNameManagerDraft}
+          onStartRangePick={(snapshot, initialRange) => {
+            setNameManagerOpen(false);
+            setPendingNameManagerDraft(null);
+            setNameManagerCreateSeed(null);
+            startRangePick({
+              target: 'named-range',
+              kind: 'range',
+              label: `Pick cells for named range${snapshot.name.trim() ? ` “${snapshot.name.trim()}”` : ''}`,
+              initialSheetId: snapshot.sheetId || doc.workbook.activeSheetId,
+              initialRange,
+              snapshot: { target: 'named-range', data: snapshot },
+            });
+          }}
+          onCreate={handleCreateNamedRange}
+          onUpdate={handleUpdateNamedRange}
+          onDelete={handleDeleteNamedRange}
+          onJumpToRange={handleJumpToNamedRange}
+          onClose={() => {
+            setNameManagerOpen(false);
+            setPendingNameManagerDraft(null);
+            setNameManagerCreateSeed(null);
+          }}
+        />
+      )}
+
       {/* Range Filter Column Popover */}
       {openFilterMenu && activeSheet && activeAutoFilter && (
         <FilterPopover
@@ -10738,6 +11054,12 @@ export default function App() {
               onSelect: handleRemoveDropdownFromSelection,
             });
           }
+          items.push({
+            id: 'define-named-range',
+            label: 'Define named range…',
+            icon: <Tag className="h-3.5 w-3.5" />,
+            onSelect: () => handleOpenDefineNamedRange(normalizeRange(selection)),
+          });
 
           items.push(
             { type: 'separator', id: 'sep-ins' },

@@ -15,6 +15,7 @@ import {
   findMergeAt,
   rangesOverlap,
 } from '../spreadsheet/mergeUtils';
+import { findNamedRangeByName } from '../spreadsheet/namedRangeUtils';
 import {
   findTableByName,
   getTableColumnDropdown,
@@ -66,6 +67,7 @@ function parseFormulaRefHighlights(
   editingRow: number,
   evaluated: Record<string, EvalValue>,
   editingCol = -1,
+  workbook?: WorkbookData,
 ): RefHighlight[] {
   if (!formula.startsWith('=')) return [];
   const highlights: RefHighlight[] = [];
@@ -89,6 +91,21 @@ function parseFormulaRefHighlights(
       while (i < formula.length) {
         if (formula[i] === '"') {
           if (formula[i + 1] === '"') i += 2;
+          else {
+            i++;
+            break;
+          }
+        } else i++;
+      }
+      continue;
+    }
+
+    // Single-quoted sheet name literal ('My Sheet'!)
+    if (ch === "'") {
+      i++;
+      while (i < formula.length) {
+        if (formula[i] === "'") {
+          if (formula[i + 1] === "'") i += 2;
           else {
             i++;
             break;
@@ -235,6 +252,11 @@ function parseFormulaRefHighlights(
         continue;
       }
 
+      const prevCh = start > 0 ? formula[start - 1] : '';
+      if (prevCh === '!' || prevCh === '.') {
+        continue;
+      }
+
       // Bare table reference on the active sheet
       if (findTableByName(ident, sheet)) {
         const resolved = resolveStructuredReference(
@@ -252,6 +274,16 @@ function parseFormulaRefHighlights(
             color: getColor(ident),
           });
         }
+        continue;
+      }
+
+      // Named range referencing the active sheet
+      const namedRange = findNamedRangeByName(ident, workbook);
+      if (namedRange && namedRange.sheetId === sheet.id) {
+        highlights.push({
+          ...namedRange.range,
+          color: getColor(namedRange.name),
+        });
       }
       continue;
     }
@@ -466,9 +498,19 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
             editingCell?.row ?? -1,
             evaluated,
             editingCell?.col ?? -1,
+            workbook,
           )
         : [],
-    [isFormulaMode, editValue, spillRanges, sheet, editingCell?.row, editingCell?.col, evaluated],
+    [
+      isFormulaMode,
+      editValue,
+      spillRanges,
+      sheet,
+      editingCell?.row,
+      editingCell?.col,
+      evaluated,
+      workbook,
+    ],
   );
 
   // Detect coarse pointer (touch devices) reactively

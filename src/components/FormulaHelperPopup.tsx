@@ -1,4 +1,4 @@
-import { BookOpen, Columns3, Hash, Table2, X } from 'lucide-react';
+import { BookOpen, Columns3, Hash, Table2, Tag, X } from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
 import {
   type FormulaAutocompleteItem,
@@ -166,8 +166,8 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
                 : autocomplete.prefix
                   ? `Matches for “${autocomplete.prefix}”`
                   : signature
-                    ? 'Tables in workbook'
-                    : 'Tables & popular formulas'}
+                    ? 'Names & tables in workbook'
+                    : 'Names, tables & popular formulas'}
             </span>
             {!signature && (
               <button
@@ -185,6 +185,45 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
           <div ref={listRef} className="max-h-60 overflow-y-auto py-1 grid-scroll">
             {autocomplete.items.map((item, idx) => {
               const isHighlighted = idx === activeIndex;
+
+              if (item.kind === 'named-range') {
+                return (
+                  <button
+                    key={`nr:${item.name}`}
+                    type="button"
+                    data-helper-idx={idx}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    onClick={() => onSelectItem(item)}
+                    className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors cursor-pointer ${
+                      isHighlighted ? 'bg-[#ECFDF5]' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <Tag
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        isHighlighted ? 'text-[#0D6E52]' : 'text-teal-600'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span
+                          className={`font-mono text-xs font-semibold truncate ${
+                            isHighlighted ? 'text-[#065F46]' : 'text-slate-900'
+                          }`}
+                        >
+                          {item.name}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-medium text-teal-700">
+                          Name
+                        </span>
+                      </div>
+                      <span className="block text-[11px] text-slate-500 truncate">
+                        {item.sheetName} · {item.rangeLabel}
+                        {item.comment ? ` — ${item.comment}` : ''}
+                      </span>
+                    </div>
+                  </button>
+                );
+              }
 
               if (item.kind === 'table') {
                 return (

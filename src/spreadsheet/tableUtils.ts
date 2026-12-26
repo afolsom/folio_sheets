@@ -319,13 +319,19 @@ export function validateTableName(
       }
     }
   }
+  for (const nr of workbook.namedRanges ?? []) {
+    if (nr.name.toLowerCase() === lower) {
+      return { ok: false, error: `A named range called "${nr.name}" already uses this name.` };
+    }
+  }
   return { ok: true, name };
 }
 
 export function suggestTableName(workbook: WorkbookData): string {
-  const used = new Set(
-    getAllWorkbookTables(workbook).map((entry) => entry.table.name.toLowerCase()),
-  );
+  const used = new Set([
+    ...getAllWorkbookTables(workbook).map((entry) => entry.table.name.toLowerCase()),
+    ...(workbook.namedRanges ?? []).map((nr) => nr.name.toLowerCase()),
+  ]);
   let i = 1;
   while (used.has(`table${i}`)) i++;
   return `Table${i}`;
@@ -362,6 +368,9 @@ export function suggestTableNameFromLabel(
       for (const t of s.tables ?? []) {
         used.add(t.name.toLowerCase());
       }
+    }
+    for (const nr of workbook.namedRanges ?? []) {
+      used.add(nr.name.toLowerCase());
     }
   }
 

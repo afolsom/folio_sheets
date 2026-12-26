@@ -25,6 +25,7 @@ import {
   TableCellsMerge,
   TableCellsSplit,
   TableProperties,
+  Tag,
   Trash2,
   Type,
   Underline,
@@ -80,6 +81,8 @@ interface FormatToolbarProps {
   dropdownCount?: number;
   dropdownManagerOpen?: boolean;
   onToggleDropdownManager?: (anchorRect?: DOMRect) => void;
+  namedRangeCount?: number;
+  onOpenNameManager?: () => void;
   onOpenFunctionDocs: () => void;
 }
 
@@ -436,6 +439,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   dropdownCount = 0,
   dropdownManagerOpen = false,
   onToggleDropdownManager,
+  namedRangeCount = 0,
+  onOpenNameManager,
   onOpenFunctionDocs,
 }) => {
   const [openMenu, setOpenMenu] = useState<
@@ -895,6 +900,24 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
           <ChevronDownSquare className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">
             {dropdownCount > 0 ? `Dropdowns (${dropdownCount})` : 'Dropdowns'}
+          </span>
+        </button>
+      )}
+      {onOpenNameManager && (
+        <button
+          type="button"
+          onClick={onOpenNameManager}
+          className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap cursor-pointer mr-1 ${
+            namedRangeCount > 0
+              ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+              : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+          }`}
+          title="Open Name Manager to create, rename, and edit named ranges"
+          aria-label="Name Manager"
+        >
+          <Tag className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">
+            {namedRangeCount > 0 ? `Names (${namedRangeCount})` : 'Names'}
           </span>
         </button>
       )}

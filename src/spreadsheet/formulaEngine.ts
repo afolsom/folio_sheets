@@ -11,6 +11,7 @@ import type {
   WorkbookData,
 } from './types';
 import { sanitizeWorkbookDropdowns } from './dropdownUtils';
+import { sanitizeNamedRanges } from './namedRangeUtils';
 import { evaluatePivotBy, isPivotByAggregator } from './pivotBy';
 import {
   cleanColumnDropdownsMap,
@@ -1926,6 +1927,10 @@ function runEvaluationPass(
   const visiting = new Set<string>();
   const evaluatedAnchors = new Set<string>();
   const readEmptyCells = new Set<string>();
+  const namedRangeByUpper =
+    workbook?.namedRanges && workbook.namedRanges.length > 0
+      ? new Map(workbook.namedRanges.map((nr) => [nr.name.toUpperCase(), nr]))
+      : null;
 
   const cellHasAuthoredValue = (k: string): boolean => {
     const c = sheet.cells[k];
@@ -2074,6 +2079,44 @@ function runEvaluationPass(
         for (let r = range.minRow; r <= range.maxRow; r++) {
           const row: EvalValue[] = [];
           for (let c = range.minCol; c <= range.maxCol; c++) {
+            row.push(extRes?.values[cellKey(r, c)] ?? null);
+          }
+          mat.push(row);
+        }
+        return mat;
+      };
+
+      const evalNamedRange = (rangeName: string): EvalMatrix => {
+        const nr = namedRangeByUpper?.get(rangeName.toUpperCase());
+        if (!nr) throw new Error('#NAME?');
+        const targetSheet =
+          nr.sheetId === sheet.id
+            ? sheet
+            : workbook?.sheets.find((s) => s.id === nr.sheetId);
+        if (!targetSheet) throw new Error('#REF!');
+        const maxR = Math.max(0, targetSheet.rowCount - 1);
+        const maxC = Math.max(0, targetSheet.colCount - 1);
+        const r1 = Math.max(0, Math.min(nr.range.minRow, nr.range.maxRow, maxR));
+        const r2 = Math.max(0, Math.min(Math.max(nr.range.minRow, nr.range.maxRow), maxR));
+        const c1 = Math.max(0, Math.min(nr.range.minCol, nr.range.maxCol, maxC));
+        const c2 = Math.max(0, Math.min(Math.max(nr.range.minCol, nr.range.maxCol), maxC));
+        const mat: EvalMatrix = [];
+
+        if (targetSheet.id === sheet.id) {
+          for (let r = r1; r <= r2; r++) {
+            const row: EvalValue[] = [];
+            for (let c = c1; c <= c2; c++) {
+              row.push(evalCell(cellKey(r, c)));
+            }
+            mat.push(row);
+          }
+          return mat;
+        }
+
+        const extRes = getExternalSheetEval(targetSheet);
+        for (let r = r1; r <= r2; r++) {
+          const row: EvalValue[] = [];
+          for (let c = c1; c <= c2; c++) {
             row.push(extRes?.values[cellKey(r, c)] ?? null);
           }
           mat.push(row);
@@ -2299,6 +2342,9 @@ function runEvaluationPass(
           if (peek().type !== 'lparen') {
             if (findTableByName(name, sheet, workbook)) {
               return evalStructuredRef(name, '');
+            }
+            if (namedRangeByUpper?.has(name.toUpperCase())) {
+              return evalNamedRange(name);
             }
             throw new Error('#NAME?');
           }
@@ -3564,6 +3610,11 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
         ...(() => {
           const dropdowns = sanitizeWorkbookDropdowns(parsed.dropdowns);
           return dropdowns.length > 0 ? { dropdowns } : {};
+        })(),
+        ...(() => {
+          const validSheetIds = new Set(parsed.sheets.map((s) => s.id));
+          const namedRanges = sanitizeNamedRanges(parsed.namedRanges, validSheetIds);
+          return namedRanges.length > 0 ? { namedRanges } : {};
         })(),
       };
     }

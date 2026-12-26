@@ -15,7 +15,8 @@ export type RangePickTarget =
   | 'sheet-chart'
   | 'dash-chart'
   | 'dash-cell-range'
-  | 'dash-kpi';
+  | 'dash-kpi'
+  | 'named-range';
 
 export interface PivotModalDraftSnapshot {
   mode: 'create' | 'change-source' | 'move';
@@ -88,12 +89,22 @@ export interface DashKpiDraftSnapshot {
   initialKpi?: DashboardKpi | null;
 }
 
+export interface NamedRangeDraftSnapshot {
+  mode: 'create' | 'edit';
+  editingId: string | null;
+  name: string;
+  sheetId: string;
+  rangeText: string;
+  comment: string;
+}
+
 export type RangePickDraftSnapshot =
   | { target: 'pivot-source' | 'pivot-dest'; data: PivotModalDraftSnapshot }
   | { target: 'sheet-chart'; data: SheetChartDraftSnapshot }
   | { target: 'dash-chart'; data: DashChartDraftSnapshot }
   | { target: 'dash-cell-range'; data: DashCellRangeDraftSnapshot }
-  | { target: 'dash-kpi'; data: DashKpiDraftSnapshot };
+  | { target: 'dash-kpi'; data: DashKpiDraftSnapshot }
+  | { target: 'named-range'; data: NamedRangeDraftSnapshot };
 
 export interface RangePickSession {
   target: RangePickTarget;
