@@ -379,6 +379,8 @@ export interface DashboardKpiMetricConfig {
   tableColumnIndex?: number;
   /** Pivot/chart-style calculated value for structured table sources (supports field agg, formula, or saved metricId) */
   tableValue?: PivotValueField;
+  /** Optional pivot-style row filters applied before aggregating structured table sources */
+  filters?: PivotFilterField[];
   range: NormalizedRange;
   fn: DashboardKpiFunction;
   format: DashboardKpiNumberFormat;

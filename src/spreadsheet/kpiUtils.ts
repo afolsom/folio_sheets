@@ -157,6 +157,7 @@ export interface KpiMetricResult {
   fnLabel: string;
   hasData: boolean;
   isTableCalc?: boolean;
+  activeFilterCount?: number;
   resolvedSheet: SheetData | null;
   resolvedRange: NormalizedRange | null;
   resolvedTable: SheetTable | null;
@@ -635,12 +636,17 @@ export function computeKpiMetric(
       rows: [],
       columns: [],
       values: [effectiveVf],
-      filters: [],
+      filters: config.filters ?? [],
       showRowTotals: false,
       showColTotals: false,
     };
 
     const pivotRes = computePivotTable(syntheticPivot, workbook, evalCache);
+    const activeFilterCount = (config.filters ?? []).filter((f) => {
+      if (f.allowedValues === null) return false;
+      const opts = pivotRes.filterOptions[f.field];
+      return !opts || f.allowedValues.length < opts.length;
+    }).length;
     if (pivotRes.source.isMissing) {
       return {
         rawValue: null,
@@ -691,6 +697,7 @@ export function computeKpiMetric(
         fnLabel,
         hasData: true,
         isTableCalc: true,
+        activeFilterCount,
         resolvedSheet: sheet,
         resolvedRange: table.range,
         resolvedTable: table,
@@ -707,6 +714,7 @@ export function computeKpiMetric(
         fnLabel,
         hasData: !isErrText,
         isTableCalc: true,
+        activeFilterCount,
         resolvedSheet: sheet,
         resolvedRange: table.range,
         resolvedTable: table,
@@ -722,6 +730,7 @@ export function computeKpiMetric(
       fnLabel,
       hasData: false,
       isTableCalc: true,
+      activeFilterCount,
       resolvedSheet: sheet,
       resolvedRange: table.range,
       resolvedTable: table,

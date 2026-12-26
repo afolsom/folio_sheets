@@ -38,7 +38,11 @@ function formatMetaSummary(result: KpiMetricResult): string {
     : result.sampleCount === 1
       ? '1 cell'
       : `${result.sampleCount.toLocaleString()} cells`;
-  return `${result.fnLabel} · ${result.sourceLabel} · ${unit}`;
+  const filterPart =
+    result.activeFilterCount && result.activeFilterCount > 0
+      ? ` · ${result.activeFilterCount} ${result.activeFilterCount === 1 ? 'filter' : 'filters'}`
+      : '';
+  return `${result.fnLabel} · ${result.sourceLabel} · ${unit}${filterPart}`;
 }
 
 export const DashboardKpiCard = React.memo<DashboardKpiCardProps>(
@@ -129,6 +133,15 @@ export const DashboardKpiCard = React.memo<DashboardKpiCardProps>(
                 <span className="font-semibold text-slate-600">{metricResult.fnLabel}</span>
                 <span className="mx-1 text-slate-300">·</span>
                 <span className="truncate">{metricResult.sourceLabel}</span>
+                {metricResult.activeFilterCount && metricResult.activeFilterCount > 0 ? (
+                  <>
+                    <span className="mx-1 text-slate-300">·</span>
+                    <span className="text-[#065F46]">
+                      {metricResult.activeFilterCount}{' '}
+                      {metricResult.activeFilterCount === 1 ? 'filter' : 'filters'}
+                    </span>
+                  </>
+                ) : null}
               </span>
             )}
           </div>
@@ -154,7 +167,13 @@ export const DashboardKpiCard = React.memo<DashboardKpiCardProps>(
                 >
                   {submetricResult.error
                     ? submetricResult.error
-                    : `${submetricResult.fnLabel} · ${submetricResult.sourceLabel}`}
+                    : `${submetricResult.fnLabel} · ${submetricResult.sourceLabel}${
+                        submetricResult.activeFilterCount && submetricResult.activeFilterCount > 0
+                          ? ` · ${submetricResult.activeFilterCount} ${
+                              submetricResult.activeFilterCount === 1 ? 'filter' : 'filters'
+                            }`
+                          : ''
+                      }`}
                 </div>
               </div>
               <div

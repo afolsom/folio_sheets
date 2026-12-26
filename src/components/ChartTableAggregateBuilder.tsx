@@ -12,9 +12,12 @@ import {
   createPivotValueId,
   createTableMetricId,
   getDefaultValueLabel,
+  getPivotFilterOptions,
+  resolvePivotSource,
   resolvePivotValueField,
 } from '../spreadsheet/pivotTableUtils';
 import { getAllWorkbookTables, getTableColumnFields } from '../spreadsheet/tableUtils';
+import { PivotFilterSection } from './PivotFilterSection';
 import type {
   ChartAxisSide,
   ChartSeriesRenderType,
@@ -22,6 +25,7 @@ import type {
   ChartTableValueConfig,
   EvalValue,
   PivotAggFn,
+  PivotFilterField,
   PivotRowSort,
   PivotShowAs,
   SheetChart,
@@ -29,6 +33,8 @@ import type {
   TableMetric,
   WorkbookData,
 } from '../spreadsheet/types';
+
+const EMPTY_FILTERS: PivotFilterField[] = [];
 
 interface ChartTableAggregateBuilderProps {
   draft: SheetChart;
@@ -94,6 +100,35 @@ export const ChartTableAggregateBuilder: React.FC<ChartTableAggregateBuilderProp
       .map((f) => f.name)
       .filter(Boolean);
   }, [activeTableEntry, defaultSheet.id, evaluated, evalCache]);
+
+  const activeFilters = cfg?.filters ?? EMPTY_FILTERS;
+  const filterOptions = useMemo(() => {
+    if (!workbook || !activeTableEntry || activeFilters.length === 0) {
+      return {} as Record<string, string[]>;
+    }
+    const cache =
+      evaluated && evalCache?.get(defaultSheet.id) !== evaluated
+        ? (() => {
+            const next = new Map(evalCache ?? []);
+            next.set(defaultSheet.id, evaluated);
+            return next;
+          })()
+        : evalCache;
+    const source = resolvePivotSource(
+      {
+        kind: 'table',
+        sheetId: activeTableEntry.sheet.id,
+        tableId: activeTableEntry.table.id,
+        tableName: activeTableEntry.table.name,
+      },
+      workbook,
+      cache,
+    );
+    return getPivotFilterOptions(
+      source,
+      activeFilters.map((f) => f.field),
+    ).filterOptions;
+  }, [workbook, activeTableEntry, activeFilters, defaultSheet.id, evaluated, evalCache]);
 
   const updateAgg = (updater: (prev: ChartTableAggregateConfig) => ChartTableAggregateConfig) => {
     onChange((prev) => {
@@ -788,6 +823,22 @@ export const ChartTableAggregateBuilder: React.FC<ChartTableAggregateBuilderProp
           </div>
         )}
       </section>
+
+      {/* Filters Section */}
+      {!tableMissing && activeTableEntry && (
+        <PivotFilterSection
+          fields={tableFields}
+          filters={activeFilters}
+          filterOptions={filterOptions}
+          emptyText="Filter table rows before aggregating chart values."
+          onChange={(next) =>
+            updateAgg((prev) => ({
+              ...prev,
+              filters: next.length > 0 ? next : undefined,
+            }))
+          }
+        />
+      )}
     </div>
   );
 };

@@ -801,6 +801,31 @@ export function formatPivotLabel(val: string): string {
   return val === '' ? BLANK_LABEL : val;
 }
 
+/**
+ * Extracts sorted distinct display labels for each requested filter field from a resolved source.
+ */
+export function getPivotFilterOptions(
+  source: ResolvedPivotSource,
+  fields: string[],
+): { filterOptions: Record<string, string[]>; missingFields: string[] } {
+  const filterOptions: Record<string, string[]> = {};
+  const missingFields: string[] = [];
+  for (const field of fields) {
+    const idx = getFieldIdx(source, field);
+    if (idx < 0) {
+      missingFields.push(field);
+      filterOptions[field] = [];
+      continue;
+    }
+    const distinct = new Set<string>();
+    for (const row of source.rows) {
+      distinct.add(row[idx]?.display ?? '');
+    }
+    filterOptions[field] = Array.from(distinct).sort(compareLabelValues);
+  }
+  return { filterOptions, missingFields };
+}
+
 export function computePivotTable(
   pivot: SheetPivotTable,
   workbook: WorkbookData,
@@ -809,20 +834,11 @@ export function computePivotTable(
   const source = resolvePivotSource(pivot.source, workbook, evalCache);
   const missingFieldsSet = new Set<string>();
 
-  const filterOptions: Record<string, string[]> = {};
-  for (const flt of pivot.filters) {
-    const idx = getFieldIdx(source, flt.field);
-    if (idx < 0) {
-      missingFieldsSet.add(flt.field);
-      filterOptions[flt.field] = [];
-      continue;
-    }
-    const distinct = new Set<string>();
-    for (const row of source.rows) {
-      distinct.add(row[idx]?.display ?? '');
-    }
-    filterOptions[flt.field] = Array.from(distinct).sort(compareLabelValues);
-  }
+  const { filterOptions, missingFields: missingFilterFields } = getPivotFilterOptions(
+    source,
+    pivot.filters.map((f) => f.field),
+  );
+  for (const mf of missingFilterFields) missingFieldsSet.add(mf);
 
   const activeRowFields: string[] = [];
   const rowFieldIndices: number[] = [];

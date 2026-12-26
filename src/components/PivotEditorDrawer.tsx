@@ -6,7 +6,6 @@ import {
   Database,
   Download,
   ExternalLink,
-  Filter,
   MapPin,
   Pencil,
   Plus,
@@ -30,7 +29,6 @@ import {
   createPivotValueId,
   createTableMetricId,
   createValueFieldFromMetric,
-  formatPivotLabel,
   getDefaultValueLabel,
   getPivotBounds,
   previewCalculatedPivotFormula,
@@ -38,6 +36,7 @@ import {
   type PivotComputationResult,
 } from '../spreadsheet/pivotTableUtils';
 import { formatRangeA1 } from '../spreadsheet/tableUtils';
+import { FilterCheckboxDropdown } from './PivotFilterSection';
 import type {
   NumberFormatType,
   PivotAggFn,
@@ -69,139 +68,6 @@ interface PivotEditorDrawerProps {
   onSaveTableMetric?: (sheetId: string, tableId: string, metric: TableMetric) => void;
   onClose: () => void;
 }
-
-const FilterCheckboxDropdown: React.FC<{
-  field: string;
-  options: string[];
-  allowedValues: string[] | null;
-  onChange: (next: string[] | null) => void;
-  onRemove: () => void;
-}> = ({ field, options, allowedValues, onChange, onRemove }) => {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [open]);
-
-  const activeSet = useMemo(
-    () => (allowedValues === null ? new Set(options) : new Set(allowedValues)),
-    [allowedValues, options],
-  );
-
-  const filteredOpts = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return options;
-    return options.filter((o) => formatPivotLabel(o).toLowerCase().includes(q));
-  }, [options, query]);
-
-  const isFiltered = allowedValues !== null && allowedValues.length < options.length;
-  const summary = !isFiltered
-    ? `All (${options.length})`
-    : `${allowedValues!.length} / ${options.length}`;
-
-  const toggleVal = (val: string) => {
-    const next = new Set(activeSet);
-    if (next.has(val)) next.delete(val);
-    else next.add(val);
-    if (next.size === options.length && options.every((o) => next.has(o))) onChange(null);
-    else onChange(Array.from(next));
-  };
-
-  return (
-    <div ref={ref} className="relative">
-      <div
-        className={`flex items-center justify-between gap-1 rounded-md border px-2 py-1.5 text-xs ${
-          isFiltered
-            ? 'border-[#0D6E52]/50 bg-[#ECFDF5] text-[#065F46]'
-            : 'border-slate-200 bg-slate-50 text-slate-800'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setOpen((o) => !o)}
-          className="flex flex-1 min-w-0 items-center gap-1.5 text-left cursor-pointer"
-        >
-          <Filter className="h-3 w-3 shrink-0 opacity-75" />
-          <div className="min-w-0">
-            <div className="font-medium truncate">{field}</div>
-            <div className="text-[10px] opacity-75">{summary} shown</div>
-          </div>
-        </button>
-        <button
-          type="button"
-          onClick={onRemove}
-          className="rounded p-0.5 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
-          aria-label={`Remove filter ${field}`}
-        >
-          <X className="h-3 w-3" />
-        </button>
-      </div>
-
-      {open && (
-        <div className="mt-1 rounded-lg border border-slate-200 bg-white shadow-lg overflow-hidden">
-          <div className="flex items-center gap-1.5 border-b border-slate-200 px-2 py-1.5">
-            <Search className="h-3 w-3 text-slate-400 shrink-0" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={`Search ${field}...`}
-              className="w-full bg-transparent text-[11px] text-slate-900 focus:outline-none"
-              autoFocus
-            />
-          </div>
-          <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-2 py-1 text-[10px]">
-            <button
-              type="button"
-              onClick={() => onChange(null)}
-              className="font-semibold text-[#0D6E52] hover:underline cursor-pointer"
-            >
-              Select all
-            </button>
-            <button
-              type="button"
-              onClick={() => onChange([])}
-              className="font-medium text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
-            >
-              Clear
-            </button>
-          </div>
-          <div className="max-h-44 overflow-y-auto p-1 space-y-0.5">
-            {filteredOpts.length === 0 ? (
-              <div className="px-2 py-2 text-center text-[11px] text-slate-400">
-                No matching values
-              </div>
-            ) : (
-              filteredOpts.map((opt) => (
-                <label
-                  key={opt === '' ? '__blank__' : opt}
-                  className="flex items-center gap-2 rounded px-1.5 py-1 text-[11px] text-slate-700 hover:bg-slate-100 cursor-pointer select-none"
-                >
-                  <input
-                    type="checkbox"
-                    checked={activeSet.has(opt)}
-                    onChange={() => toggleVal(opt)}
-                    className="h-3 w-3 rounded border-slate-300 text-[#0D6E52] focus:ring-[#0D6E52]"
-                  />
-                  <span className={`truncate ${opt === '' ? 'italic text-slate-400' : ''}`}>
-                    {formatPivotLabel(opt)}
-                  </span>
-                </label>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
 
 export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
   pivot,

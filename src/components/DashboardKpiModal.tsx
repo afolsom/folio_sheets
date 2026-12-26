@@ -28,6 +28,7 @@ import {
   createPivotValueId,
   createTableMetricId,
   createValueFieldFromMetric,
+  getPivotFilterOptions,
   previewCalculatedPivotFormula,
   resolvePivotSource,
   resolvePivotValueField,
@@ -49,12 +50,16 @@ import type {
   EvalValue,
   NormalizedRange,
   PivotAggFn,
+  PivotFilterField,
   PivotValueField,
   SheetData,
   TableMetric,
   WorkbookData,
 } from '../spreadsheet/types';
 import { DashboardKpiCard } from './DashboardKpiCard';
+import { PivotFilterSection } from './PivotFilterSection';
+
+const EMPTY_FILTERS: PivotFilterField[] = [];
 
 interface DashboardKpiModalProps {
   open: boolean;
@@ -149,8 +154,13 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
       savedMetrics.some((m) => m.id === effectiveTableValue.metricId),
   );
 
+  const activeFilters = config.filters ?? EMPTY_FILTERS;
+  const hasFilters = activeFilters.length > 0;
+
   const resolvedSource = useMemo(() => {
-    if (!activeTableEntry || config.sourceKind !== 'table' || !isCalcMode) return null;
+    if (!activeTableEntry || config.sourceKind !== 'table' || (!isCalcMode && !hasFilters)) {
+      return null;
+    }
     return resolvePivotSource(
       {
         kind: 'table',
@@ -161,7 +171,15 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
       workbook,
       evalCache,
     );
-  }, [activeTableEntry, config.sourceKind, isCalcMode, workbook, evalCache]);
+  }, [activeTableEntry, config.sourceKind, isCalcMode, hasFilters, workbook, evalCache]);
+
+  const filterOptions = useMemo(() => {
+    if (!resolvedSource || !hasFilters) return {} as Record<string, string[]>;
+    return getPivotFilterOptions(
+      resolvedSource,
+      activeFilters.map((f) => f.field),
+    ).filterOptions;
+  }, [resolvedSource, hasFilters, activeFilters]);
 
   const formulaPreview = useMemo(() => {
     if (config.sourceKind !== 'table' || !isCalcMode || !resolvedSource) return null;
@@ -170,7 +188,7 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
     return previewCalculatedPivotFormula(
       rawFormula,
       resolvedSource,
-      [],
+      activeFilters,
       effectiveTableValue.numFormat ?? mapKpiFormatToNumberFormat(config.format),
       effectiveTableValue.errorFallback ?? '',
     );
@@ -179,6 +197,7 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
     config.format,
     isCalcMode,
     resolvedSource,
+    activeFilters,
     effectiveTableValue.formula,
     effectiveTableValue.numFormat,
     effectiveTableValue.errorFallback,
@@ -221,6 +240,7 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
         sourceTableId: undefined,
         tableColumnIndex: undefined,
         tableValue: undefined,
+        filters: undefined,
       });
     }
   };
@@ -251,6 +271,7 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
       sourceTableId: hit.table.id,
       tableColumnIndex: undefined,
       tableValue: nextTv,
+      filters: undefined,
       range: { ...hit.table.range },
     });
     onChangeRangeText(formatRangeA1(hit.table.range));
@@ -665,6 +686,24 @@ const MetricEditorSection: React.FC<MetricEditorSectionProps> = ({
                   Save as table metric on {activeTableEntry.table.name}
                 </button>
               )}
+            </div>
+          )}
+
+          {!tableMissing && activeTableEntry && (
+            <div className="pt-1 border-t border-slate-100">
+              <PivotFilterSection
+                compact
+                fields={tableColumns.map((c) => c.name).filter(Boolean)}
+                filters={activeFilters}
+                filterOptions={filterOptions}
+                emptyText="Filter table rows before calculating this KPI."
+                onChange={(next) =>
+                  onChangeConfig({
+                    ...config,
+                    filters: next.length > 0 ? next : undefined,
+                  })
+                }
+              />
             </div>
           )}
         </div>
