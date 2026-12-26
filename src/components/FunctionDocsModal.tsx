@@ -28,7 +28,7 @@ interface FeatureGuide {
   tips?: string[];
 }
 
-const FEATURE_GUIDES: FeatureGuide[] = [
+export const FEATURE_GUIDES: FeatureGuide[] = [
   {
     id: 'data-entry',
     title: 'Data Entry & SQLite Quick Launch',
@@ -366,8 +366,11 @@ const CATEGORIES: Array<'All' | FormulaCategory> = [
 
 const SORTED_DOCS: FormulaDoc[] = [...FORMULA_DOCS].sort((a, b) => a.name.localeCompare(b.name));
 
-interface FunctionDocsModalProps {
-  open: boolean;
+export interface DocsBrowserProps {
+  /** 'modal' inside FunctionDocsModal, 'embedded' when rendered inline on Home page */
+  variant?: 'modal' | 'embedded';
+  /** Active signal used to reset tab/selection/focus when modal reopens */
+  open?: boolean;
   /** Optional tab to open initially (defaults to 'functions') */
   initialTab?: DocsTab;
   /** Optional function name to jump straight to when opening */
@@ -375,18 +378,22 @@ interface FunctionDocsModalProps {
   /** True when the user is currently editing a formula/cell (hides overwrite Insert button) */
   isEditing?: boolean;
   onInsertExample?: (example: string) => void;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
-export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
-  open,
+export const DocsBrowser: React.FC<DocsBrowserProps> = ({
+  variant = 'modal',
+  open = true,
   initialTab,
   initialFunctionName,
   isEditing = false,
   onInsertExample,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<DocsTab>(initialTab ?? 'functions');
+  const isEmbedded = variant === 'embedded';
+  const [activeTab, setActiveTab] = useState<DocsTab>(
+    initialTab ?? (isEmbedded ? 'features' : 'functions'),
+  );
 
   // Features tab state
   const [featureSearch, setFeatureSearch] = useState('');
@@ -408,7 +415,7 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
 
   // Sync tab & selection whenever modal opens (or caller switches tab/function)
   useEffect(() => {
-    if (!open) return;
+    if (!open || isEmbedded) return;
     setCopied(false);
 
     const targetTab: DocsTab = initialTab ?? 'functions';
@@ -435,11 +442,11 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
       else if (targetTab === 'features') featureSearchRef.current?.focus();
     }, 30);
     return () => window.clearTimeout(t);
-  }, [open, initialTab, initialFunctionName]);
+  }, [open, isEmbedded, initialTab, initialFunctionName]);
 
-  // Capture Escape so closing docs never cancels an active formula edit behind it
+  // Capture Escape only in modal mode so closing docs never cancels an active formula edit behind it
   useEffect(() => {
-    if (!open) return;
+    if (!open || isEmbedded || !onClose) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -449,7 +456,7 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose]);
+  }, [open, isEmbedded, onClose]);
 
   const filteredFeatures = useMemo(() => {
     const q = featureSearch.trim().toLowerCase();
@@ -525,32 +532,38 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
         ? `${filteredDocs.length} of ${FORMULA_DOCS.length} functions`
         : 'Keyboard navigation, editing, and formatting shortcuts';
 
-  return (
+  const content = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-2 sm:p-4"
-      onClick={onClose}
+      className={
+        isEmbedded
+          ? 'flex h-[680px] w-full flex-col overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+          : 'flex h-[88vh] sm:h-[82vh] max-h-[760px] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl'
+      }
+      role={isEmbedded ? undefined : 'dialog'}
+      aria-modal={isEmbedded ? undefined : 'true'}
+      aria-labelledby={isEmbedded ? undefined : 'documentation-modal-title'}
+      onClick={isEmbedded ? undefined : (e) => e.stopPropagation()}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="documentation-modal-title"
-        className="flex h-[88vh] sm:h-[82vh] max-h-[760px] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#ECFDF5] text-[#0D6E52]">
-              <BookOpen className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <h2 id="documentation-modal-title" className="text-sm font-semibold text-slate-900">
-                Documentation
-              </h2>
-              <p className="text-[11px] text-slate-500 tabular-nums truncate">{subtitle}</p>
-            </div>
+      {/* Header */}
+      <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 px-4 py-3 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#0D6E52] dark:text-emerald-400">
+            <BookOpen className="h-4 w-4" />
           </div>
+          <div className="min-w-0">
+            <h2
+              id={isEmbedded ? undefined : 'documentation-modal-title'}
+              className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+            >
+              Documentation
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+              {subtitle}
+            </p>
+          </div>
+        </div>
 
+        {!isEmbedded && onClose && (
           <button
             type="button"
             onClick={onClose}
@@ -559,7 +572,8 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
           >
             <X className="h-4 w-4" />
           </button>
-        </div>
+        )}
+      </div>
 
         {/* Navigation Tabs */}
         <div
@@ -1032,12 +1046,12 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
                               </>
                             )}
                           </button>
-                          {!isEditing && onInsertExample && (
+                          {!isEditing && onInsertExample && !isEmbedded && (
                             <button
                               type="button"
                               onClick={() => {
                                 onInsertExample(activeDoc.example);
-                                onClose();
+                                onClose?.();
                               }}
                               className="inline-flex items-center gap-1 rounded-md bg-[#0D6E52] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#09533E] transition-colors cursor-pointer"
                             >
@@ -1060,7 +1074,35 @@ export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = ({
             <KeyboardShortcutsContent />
           </div>
         )}
-      </div>
+    </div>
+  );
+
+  if (isEmbedded) {
+    return content;
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-2 sm:p-4"
+      onClick={onClose}
+    >
+      {content}
     </div>
   );
 };
+
+interface FunctionDocsModalProps {
+  open: boolean;
+  /** Optional tab to open initially (defaults to 'functions') */
+  initialTab?: DocsTab;
+  /** Optional function name to jump straight to when opening */
+  initialFunctionName?: string | null;
+  /** True when the user is currently editing a formula/cell (hides overwrite Insert button) */
+  isEditing?: boolean;
+  onInsertExample?: (example: string) => void;
+  onClose: () => void;
+}
+
+export const FunctionDocsModal: React.FC<FunctionDocsModalProps> = (props) => (
+  <DocsBrowser variant="modal" {...props} />
+);

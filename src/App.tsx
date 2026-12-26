@@ -77,6 +77,7 @@ import {
 import { FloatingRangePickerBar } from './components/FloatingRangePickerBar';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
+import { HomePage } from './components/HomePage';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
 import { type SplitPaneHandle, SplitPaneViewer } from './components/SplitPaneViewer';
@@ -388,6 +389,7 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   );
   const [isInitializing, setIsInitializing] = useState(true);
+  const [showHome, setShowHome] = useState(true);
 
   // Document & Editor state
   const [doc, setDoc] = useState<OpenDocument | null>(null);
@@ -1782,7 +1784,10 @@ export default function App() {
                     list,
                     false,
                   );
-                  if (handled) return;
+                  if (handled) {
+                    setShowHome(false);
+                    return;
+                  }
                 }
                 if (lastOpened && lastOpened.backend === 'local') {
                   try {
@@ -1818,7 +1823,10 @@ export default function App() {
             list,
             Boolean(activePendingHandle),
           );
-          if (handled) return;
+          if (handled) {
+            setShowHome(false);
+            return;
+          }
         }
         if (lastOpened && lastOpened.backend === 'browser') {
           try {
@@ -1869,21 +1877,21 @@ export default function App() {
     setFuture([]);
   };
 
-  const handleConnectLocalFolder = async () => {
+  const handleConnectLocalFolder = async (): Promise<boolean> => {
     let handle: FileSystemDirectoryHandle;
     try {
       handle = await pickLocalRootDirectory();
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
+      if (err instanceof Error && err.name === 'AbortError') return false;
       if (err instanceof Error && err.name === 'SecurityError') {
         showToast(
           'Local folder picker is blocked in this embedded frame. Open FolioSheets in its own Chrome tab.',
           'err',
         );
-        return;
+        return false;
       }
       showToast('Could not open local folder. Check browser permissions.', 'err');
-      return;
+      return false;
     }
 
     let persisted = true;
@@ -1899,7 +1907,7 @@ export default function App() {
           `Maximum ${MAX_SAVED_ROOT_FOLDERS} root folders saved — remove one to add another`,
           'err',
         );
-        return;
+        return false;
       }
       nextFolders = result.folders;
       activeId = result.active.id;
@@ -1944,7 +1952,7 @@ export default function App() {
               : `Opened “${handle.name}” for this session (browser storage blocked saving it)`,
             persisted ? 'ok' : 'err',
           );
-          return;
+          return true;
         }
       }
       const first = findFirstSpreadsheet(list);
@@ -1965,16 +1973,18 @@ export default function App() {
             : `Saved & connected “${handle.name}” (${nextFolders.length}/${MAX_SAVED_ROOT_FOLDERS})`,
         );
       }
+      return true;
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : `Could not read “${handle.name}”.`,
         'err',
       );
+      return false;
     }
   };
 
-  const handleSelectSavedRoot = async (folder: SavedRootFolder) => {
-    if (backend === 'local' && activeRootId === folder.id && folder.handle) return;
+  const handleSelectSavedRoot = async (folder: SavedRootFolder): Promise<boolean> => {
+    if (backend === 'local' && activeRootId === folder.id && folder.handle) return true;
 
     let activeHandle = folder.handle;
     let reboundFolders: SavedRootFolder[] | null = null;
@@ -1988,14 +1998,14 @@ export default function App() {
         reboundFolders = rebound.folders;
         void requestPersistentStorage();
       } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') return;
+        if (err instanceof Error && err.name === 'AbortError') return false;
         showToast(
           err instanceof Error && err.name === 'SecurityError'
             ? 'Local folder picker is blocked in this embedded frame. Open FolioSheets in its own Chrome tab.'
             : `Could not re-link “${folder.name}” — remove it and add again.`,
           'err',
         );
-        return;
+        return false;
       }
     }
 
@@ -2009,7 +2019,7 @@ export default function App() {
           `Access needed for “${folder.name}” — remove and re-add it if access was revoked`,
           'err',
         );
-        return;
+        return false;
       }
       // Verify the folder still exists & is readable before committing the switch
       const list = await listWorkspaceTree('local', activeHandle);
@@ -2039,6 +2049,7 @@ export default function App() {
           ? `Re-linked & switched to “${activeHandle.name}”`
           : `Switched to “${folder.name}”`,
       );
+      return true;
     } catch (err) {
       const isMissing = err instanceof Error && err.name === 'NotFoundError';
       showToast(
@@ -2049,6 +2060,7 @@ export default function App() {
             : `Could not open “${folder.name}”`,
         'err',
       );
+      return false;
     }
   };
 
@@ -2076,8 +2088,8 @@ export default function App() {
     showToast(`Removed “${folder.name}” from saved folders`);
   };
 
-  const handleReconnectFolder = async () => {
-    if (!pendingHandle) return;
+  const handleReconnectFolder = async (): Promise<boolean> => {
+    if (!pendingHandle) return false;
     const perm = await requestDirPermission(pendingHandle);
     if (perm === 'granted') {
       const handle = pendingHandle;
@@ -2102,7 +2114,7 @@ export default function App() {
             range: pendingTarget.range,
           });
           showToast(`Reconnected “${handle.name}” and opened ${found.name}`);
-          return;
+          return true;
         }
         setMissingLinkPath(pendingTarget.path);
       }
@@ -2120,6 +2132,7 @@ export default function App() {
       }
       void requestPersistentStorage();
       showToast(`Reconnected “${handle.name}”`);
+      return true;
     } else {
       // Clear active handle so mobile browsers stop looping reconnect prompts
       const waitingLink = pendingLinkTargetRef.current;
@@ -2132,6 +2145,7 @@ export default function App() {
         setMissingLinkPath(waitingLink.path);
       }
       showToast('Folder access unavailable — using Browser Workspace', 'err');
+      return false;
     }
   };
 
@@ -7302,6 +7316,7 @@ export default function App() {
       if (
         functionDocsState.open ||
         chartsOpen ||
+        showHome ||
         tableModalState.open ||
         dataEntryOpen ||
         pivotModalState.open ||
@@ -7718,6 +7733,7 @@ export default function App() {
         return;
       }
       if (
+        showHome ||
         !activeSheet ||
         editingCell ||
         modal.type !== 'none' ||
@@ -9067,6 +9083,62 @@ export default function App() {
 
   const breadcrumbParts = doc ? doc.path.split('/') : [];
 
+  if (showHome) {
+    return (
+      <div className="relative h-full w-full overflow-hidden">
+        <HomePage
+          backend={backend}
+          savedRoots={savedRoots}
+          activeRootId={activeRootId}
+          pendingReconnectName={pendingHandle?.name ?? null}
+          activeDocName={doc?.name ?? null}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          onOpenBrowserWorkspace={async () => {
+            if (backend !== 'browser') {
+              await handleSwitchToBrowserWorkspace();
+            }
+            setShowHome(false);
+          }}
+          onResumeWorkspace={() => setShowHome(false)}
+          onConnectLocalFolder={async () => {
+            const ok = await handleConnectLocalFolder();
+            if (ok) setShowHome(false);
+            return ok;
+          }}
+          onSelectSavedRoot={async (folder) => {
+            const ok = await handleSelectSavedRoot(folder);
+            if (ok) setShowHome(false);
+            return ok;
+          }}
+          onRemoveSavedRoot={handleRemoveSavedRoot}
+          onReconnectPending={async () => {
+            const ok = await handleReconnectFolder();
+            if (ok) setShowHome(false);
+          }}
+        />
+        <OfflineIndicator />
+        {toast && (
+          <div
+            className={`fixed bottom-8 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium shadow-lg ${
+              toast.tone === 'err' ? 'bg-red-700 text-white' : 'bg-slate-900 text-white'
+            }`}
+          >
+            <span>{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="opacity-70 hover:opacity-100 cursor-pointer"
+              aria-label="Dismiss"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col bg-white text-slate-900 overflow-hidden">
       {/* Top App Bar */}
@@ -9087,7 +9159,22 @@ export default function App() {
             )}
           </button>
 
-          <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (docRef.current?.isDirty && !docRef.current.isPreview) {
+                void saveDocumentRef.current?.(docRef.current);
+              }
+              setEditingCell(null);
+              setOpenFilterMenu(null);
+              setOpenTableFormatMenu(null);
+              setCellDropdownPopover(null);
+              setShowHome(true);
+            }}
+            className="flex items-center gap-2 min-w-0 rounded-md px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            title="Return to Home"
+            aria-label="Return to FolioSheets Home"
+          >
             <img
               src="./icon.svg"
               alt=""
@@ -9098,7 +9185,7 @@ export default function App() {
             <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
               FolioSheets
             </span>
-          </div>
+          </button>
 
           {doc && (
             <div className="hidden sm:flex items-center gap-1 min-w-0 text-xs text-slate-500 ml-2 pl-3 border-l border-slate-200">
