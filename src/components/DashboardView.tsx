@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   FilePlus2,
+  Filter,
   Gauge,
   Grid3x3,
   GripVertical,
@@ -25,6 +26,14 @@ import {
   collectChartReferencedSheetIds,
   extractChartDataset,
 } from '../spreadsheet/chartUtils';
+import {
+  applyDashboardFiltersToChart,
+  applyDashboardFiltersToKpi,
+  applyDashboardFiltersToPivot,
+  collectDashboardUsedTableIds,
+  getDashboardFilterSummaryForTableIds,
+  getHiddenRowsForFilteredTable,
+} from '../spreadsheet/dashboardFilterUtils';
 import { evaluateSheetWithSpills } from '../spreadsheet/formulaEngine';
 import {
   computePivotTable,
@@ -32,6 +41,7 @@ import {
   pivotResultToMatrix,
   type PivotComputationResult,
 } from '../spreadsheet/pivotTableUtils';
+import { getAllWorkbookTables } from '../spreadsheet/tableUtils';
 import type {
   DashCellRangeDraftSnapshot,
   DashChartDraftSnapshot,
@@ -46,6 +56,7 @@ import type {
   DashboardInsight,
   DashboardKpi,
   DashboardLayoutMode,
+  DashboardTableFilter,
   DashboardTextBox,
   DashboardWidgetRef,
   EvalValue,
@@ -62,6 +73,7 @@ import { DashboardCellRangeCard } from './DashboardCellRangeCard';
 import { DashboardCellRangeModal } from './DashboardCellRangeModal';
 import { DashboardChartModal } from './DashboardChartModal';
 import { DashboardExportModal } from './DashboardExportModal';
+import { DashboardAddFilterButton, DashboardFilterBar } from './DashboardFilterBar';
 import { DashboardInsightPager } from './DashboardInsightPager';
 import { DashboardKpiCard } from './DashboardKpiCard';
 import { DashboardKpiModal } from './DashboardKpiModal';
@@ -228,6 +240,7 @@ function normalizeDashboardInsights(dashboard: DashboardConfig): {
 function buildNextDashboardConfig(
   insights: DashboardInsight[],
   activeInsightId: string,
+  filters?: DashboardTableFilter[],
 ): DashboardConfig {
   const safeActive =
     insights.find((ins) => ins.id === activeInsightId) ?? insights[0];
@@ -236,6 +249,7 @@ function buildNextDashboardConfig(
     slots: normalizeSlots(safeActive.slots, 4),
     insights,
     activeInsightId: safeActive.id,
+    ...(filters && filters.length > 0 ? { filters } : {}),
   };
 }
 
@@ -277,6 +291,7 @@ function exportPivotCsv(result: PivotComputationResult, name: string) {
 }
 
 const EMPTY_EVAL: Record<string, EvalValue> = {};
+const EMPTY_DASH_FILTERS: DashboardTableFilter[] = [];
 
 const DashboardChartCardBody = React.memo<{
   chart: SheetChart;
@@ -499,6 +514,7 @@ type ResolvedWidget =
       sourceTableId?: string;
       sheet: SheetData;
       chart: SheetChart;
+      dashFilterSummary?: DashboardTableFilter[];
     }
   | {
       ok: true;
@@ -507,6 +523,7 @@ type ResolvedWidget =
       inlineId?: string;
       sheet: SheetData;
       pivot: SheetPivotTable;
+      dashFilterSummary?: DashboardTableFilter[];
     }
   | {
       ok: true;
@@ -514,6 +531,7 @@ type ResolvedWidget =
       isInline: true;
       inlineId: string;
       textBox: DashboardTextBox;
+      dashFilterSummary?: DashboardTableFilter[];
     }
   | {
       ok: true;
@@ -522,6 +540,8 @@ type ResolvedWidget =
       inlineId: string;
       sheet: SheetData;
       cellRange: DashboardCellRange;
+      hiddenRows?: Set<number>;
+      dashFilterSummary?: DashboardTableFilter[];
     }
   | {
       ok: true;
@@ -530,6 +550,7 @@ type ResolvedWidget =
       inlineId: string;
       sheet: SheetData | null;
       kpi: DashboardKpi;
+      dashFilterSummary?: DashboardTableFilter[];
     }
   | { ok: false; label: string };
 
@@ -593,6 +614,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Currently open right-side PivotEditorDrawer (tracked by inline widget ID so dragging/swapping slots stays attached!)
   const [editingInlinePivotId, setEditingInlinePivotId] = useState<string | null>(null);
   const [editingTextBoxId, setEditingTextBoxId] = useState<string | null>(null);
+  const [justAddedFilterKey, setJustAddedFilterKey] = useState<string | null>(null);
+
+  const dashboardFilters = dashboard.filters ?? EMPTY_DASH_FILTERS;
 
   const { insights, activeInsightId } = useMemo(
     () => normalizeDashboardInsights(dashboard),
@@ -624,6 +648,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setPickerSlotIndex(null);
     setDragOverSlot(null);
     setDraggingFromSlot(null);
+    setJustAddedFilterKey(null);
   }, [sheet.id, activeInsightId]);
 
   // Restore modal with picked range/cell when returning from visual workbook picking
@@ -693,6 +718,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     () => workbook.sheets.filter((s) => !s.dashboard),
     [workbook.sheets],
   );
+
+  const allTables = useMemo(
+    () => getAllWorkbookTables(workbook).filter((t) => !t.sheet.dashboard),
+    [workbook],
+  );
+
+  const usedTableIds = useMemo(() => {
+    const allSlots = insights.flatMap((ins) => ins.slots);
+    return collectDashboardUsedTableIds(allSlots, workbook);
+  }, [insights, workbook]);
 
   // Evaluate all referenced non-dashboard sheets (including sheets referenced by inline dashboard charts/pivots).
   // Cache against data-sheet snapshots so dashboard-only edits (e.g. typing in a text box, renaming/reordering Insights)
@@ -767,6 +802,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           }
         }
       }
+      for (const flt of dashboardFilters) {
+        if (flt.tableSheetId) needed.add(flt.tableSheetId);
+        const owner = dataSheets.find((s) => s.tables?.some((t) => t.id === flt.tableId));
+        if (owner) needed.add(owner.id);
+      }
     }
 
     const prev = evalCacheRef.current;
@@ -818,6 +858,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     workbook,
     dataSheets,
     activeInsight.slots,
+    dashboardFilters,
     chartModal?.open,
     cellRangeModal?.open,
     kpiModal?.open,
@@ -879,6 +920,69 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return null;
   }, [editingInlinePivotId, paddedSlots]);
 
+  const handleAddDashboardFilter = (entry: {
+    tableId: string;
+    tableSheetId: string;
+    tableName: string;
+    field: string;
+  }) => {
+    const key = `${entry.tableId}::${entry.field.toLowerCase()}`;
+    setJustAddedFilterKey(key);
+    onUpdateDashboard((prev) => {
+      const current = prev.filters ?? [];
+      if (
+        current.some(
+          (f) => f.tableId === entry.tableId && f.field.toLowerCase() === entry.field.toLowerCase(),
+        )
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        filters: [...current, { ...entry, allowedValues: null }],
+      };
+    });
+  };
+
+  const handleChangeDashboardFilter = (index: number, allowedValues: string[] | null) => {
+    onUpdateDashboard((prev) => {
+      const current = prev.filters ?? [];
+      if (index < 0 || index >= current.length) return prev;
+      return {
+        ...prev,
+        filters: current.map((f, i) => (i === index ? { ...f, allowedValues } : f)),
+      };
+    });
+  };
+
+  const handleRemoveDashboardFilter = (index: number) => {
+    onUpdateDashboard((prev) => {
+      const current = prev.filters ?? [];
+      const removed = current[index];
+      if (removed) {
+        const key = `${removed.tableId}::${removed.field.toLowerCase()}`;
+        setJustAddedFilterKey((cur) => (cur === key ? null : cur));
+      }
+      const next = current.filter((_, i) => i !== index);
+      if (next.length === 0) {
+        const { filters: _omit, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, filters: next };
+    });
+  };
+
+  const handleResetAllDashboardFilters = () => {
+    onUpdateDashboard((prev) => {
+      const current = prev.filters ?? [];
+      if (current.length === 0) return prev;
+      return {
+        ...prev,
+        filters: current.map((f) => ({ ...f, allowedValues: null })),
+      };
+    });
+  };
+
   const updateActiveInsight = (
     updater: (current: DashboardInsight) => DashboardInsight,
   ) => {
@@ -887,7 +991,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const nextInsights = normalized.insights.map((ins) =>
         ins.id === normalized.activeInsightId ? updater(ins) : ins,
       );
-      return buildNextDashboardConfig(nextInsights, normalized.activeInsightId);
+      return buildNextDashboardConfig(nextInsights, normalized.activeInsightId, prev.filters);
     });
   };
 
@@ -896,7 +1000,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     onUpdateDashboard((prev) => {
       const normalized = normalizeDashboardInsights(prev);
       if (!normalized.insights.some((ins) => ins.id === id)) return prev;
-      return buildNextDashboardConfig(normalized.insights, id);
+      return buildNextDashboardConfig(normalized.insights, id, prev.filters);
     });
   };
 
@@ -912,6 +1016,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       return buildNextDashboardConfig(
         [...normalized.insights, newInsight],
         newInsight.id,
+        prev.filters,
       );
     });
   };
@@ -924,7 +1029,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const nextInsights = normalized.insights.map((ins) =>
         ins.id === id ? { ...ins, name: trimmed } : ins,
       );
-      return buildNextDashboardConfig(nextInsights, normalized.activeInsightId);
+      return buildNextDashboardConfig(nextInsights, normalized.activeInsightId, prev.filters);
     });
   };
 
@@ -943,7 +1048,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
       const [moved] = nextInsights.splice(fromIdx, 1);
       nextInsights.splice(toIdx, 0, moved);
-      return buildNextDashboardConfig(nextInsights, normalized.activeInsightId);
+      return buildNextDashboardConfig(nextInsights, normalized.activeInsightId, prev.filters);
     });
   };
 
@@ -972,7 +1077,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       };
       const nextInsights = [...normalized.insights];
       nextInsights.splice(srcIdx + 1, 0, duplicated);
-      return buildNextDashboardConfig(nextInsights, duplicated.id);
+      return buildNextDashboardConfig(nextInsights, duplicated.id, prev.filters);
     });
   };
 
@@ -987,7 +1092,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         normalized.activeInsightId === id
           ? nextInsights[Math.min(removeIdx, nextInsights.length - 1)].id
           : normalized.activeInsightId;
-      return buildNextDashboardConfig(nextInsights, nextActiveId);
+      return buildNextDashboardConfig(nextInsights, nextActiveId, prev.filters);
     });
   };
 
@@ -1299,13 +1404,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )
           : undefined) ??
         null;
+      const effectiveKpi = applyDashboardFiltersToKpi(ref.kpi, dashboardFilters);
+      const dashFilterSummary = getDashboardFilterSummaryForTableIds(dashboardFilters, [
+        ref.kpi.metric.sourceKind === 'table' ? ref.kpi.metric.sourceTableId : undefined,
+        ref.kpi.showSubmetric && ref.kpi.submetric?.sourceKind === 'table'
+          ? ref.kpi.submetric.sourceTableId
+          : undefined,
+      ]);
       return {
         ok: true,
         kind: 'kpi',
         isInline: true,
         inlineId: ref.id,
         sheet: sourceSheet,
-        kpi: ref.kpi,
+        kpi: effectiveKpi,
+        dashFilterSummary,
       };
     }
 
@@ -1320,6 +1433,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const effectiveCellRange: DashboardCellRange = liveTable
         ? { ...ref.cellRange, range: { ...liveTable.range } }
         : ref.cellRange;
+      const hiddenRows = liveTable
+        ? getHiddenRowsForFilteredTable(
+            sourceSheet,
+            liveTable,
+            dashboardFilters,
+            evalCache.get(sourceSheet.id),
+          )
+        : undefined;
+      const dashFilterSummary = getDashboardFilterSummaryForTableIds(dashboardFilters, [
+        liveTable?.id,
+      ]);
       return {
         ok: true,
         kind: 'cell-range',
@@ -1327,6 +1451,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         inlineId: ref.id,
         sheet: sourceSheet,
         cellRange: effectiveCellRange,
+        hiddenRows,
+        dashFilterSummary,
       };
     }
 
@@ -1339,9 +1465,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const liveTable = ref.sourceTableId
         ? sourceSheet.tables?.find((t) => t.id === ref.sourceTableId)
         : undefined;
-      const effectiveChart = liveTable
+      const baseChart = liveTable
         ? { ...ref.chart, range: { ...liveTable.range }, firstRowHeader: true }
         : ref.chart;
+      const effectiveChart = applyDashboardFiltersToChart(baseChart, dashboardFilters);
+      const dashFilterSummary =
+        baseChart.dataMode === 'table-aggregate'
+          ? getDashboardFilterSummaryForTableIds(dashboardFilters, [
+              baseChart.tableAggregate?.tableId,
+            ])
+          : [];
       return {
         ok: true,
         kind: 'chart',
@@ -1350,19 +1483,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         sourceTableId: ref.sourceTableId,
         sheet: sourceSheet,
         chart: effectiveChart,
+        dashFilterSummary,
       };
     }
 
     if (ref.kind === 'inline-pivot') {
       const srcSheet =
         workbook.sheets.find((s) => s.id === ref.pivot.source.sheetId) ?? dataSheets[0] ?? sheet;
+      const effectivePivot = applyDashboardFiltersToPivot(ref.pivot, dashboardFilters);
+      const dashFilterSummary =
+        ref.pivot.source.kind === 'table'
+          ? getDashboardFilterSummaryForTableIds(dashboardFilters, [ref.pivot.source.tableId])
+          : [];
       return {
         ok: true,
         kind: 'pivot',
         isInline: true,
         inlineId: ref.id,
         sheet: srcSheet,
-        pivot: ref.pivot,
+        pivot: effectivePivot,
+        dashFilterSummary,
       };
     }
 
@@ -1376,7 +1516,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ? ownerSheet
           : workbook.sheets.find((s) => s.charts?.some((c) => c.id === ref.chartId));
       if (!chart || !actualSheet) return { ok: false, label: 'Chart was deleted or moved.' };
-      return { ok: true, kind: 'chart', isInline: false, sheet: actualSheet, chart };
+      const effectiveChart = applyDashboardFiltersToChart(chart, dashboardFilters);
+      const dashFilterSummary =
+        chart.dataMode === 'table-aggregate'
+          ? getDashboardFilterSummaryForTableIds(dashboardFilters, [
+              chart.tableAggregate?.tableId,
+            ])
+          : [];
+      return {
+        ok: true,
+        kind: 'chart',
+        isInline: false,
+        sheet: actualSheet,
+        chart: effectiveChart,
+        dashFilterSummary,
+      };
     }
     const pivot =
       ownerSheet?.pivots?.find((p) => p.id === ref.pivotId) ??
@@ -1386,7 +1540,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         ? ownerSheet
         : workbook.sheets.find((s) => s.pivots?.some((p) => p.id === ref.pivotId));
     if (!pivot || !actualSheet) return { ok: false, label: 'Pivot table was deleted.' };
-    return { ok: true, kind: 'pivot', isInline: false, sheet: actualSheet, pivot };
+    const effectivePivot = applyDashboardFiltersToPivot(pivot, dashboardFilters);
+    const dashFilterSummary =
+      pivot.source.kind === 'table'
+        ? getDashboardFilterSummaryForTableIds(dashboardFilters, [pivot.source.tableId])
+        : [];
+    return {
+      ok: true,
+      kind: 'pivot',
+      isInline: false,
+      sheet: actualSheet,
+      pivot: effectivePivot,
+      dashFilterSummary,
+    };
   };
 
   const gridClass =
@@ -1559,6 +1725,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <FilePlus2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Insight</span>
             </button>
+            {dashboardFilters.length === 0 && (
+              <DashboardAddFilterButton
+                allTables={allTables}
+                usedTableIds={usedTableIds}
+                existingFilters={dashboardFilters}
+                evalCache={evalCache}
+                label="Filter"
+                align="right"
+                onAddFilter={handleAddDashboardFilter}
+              />
+            )}
           </div>
 
           <span className="hidden sm:inline-block h-5 w-px bg-slate-200" aria-hidden="true" />
@@ -1619,6 +1796,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onReorderInsight={handleReorderInsight}
         onDuplicateInsight={handleDuplicateInsight}
         onDeleteInsight={handleDeleteInsight}
+      />
+
+      {/* Dashboard-wide Table Filter Bar (visible once at least one filter is added) */}
+      <DashboardFilterBar
+        filters={dashboardFilters}
+        allTables={allTables}
+        usedTableIds={usedTableIds}
+        workbook={workbook}
+        evalCache={evalCache}
+        justAddedKey={justAddedFilterKey}
+        onChangeFilter={handleChangeDashboardFilter}
+        onRemoveFilter={handleRemoveDashboardFilter}
+        onAddFilter={handleAddDashboardFilter}
+        onResetAll={handleResetAllDashboardFilters}
       />
 
       {/* Main Split: Object Library + Snap Grid + Optional Inline Pivot Editor */}
@@ -1995,6 +2186,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         {resolved.sheet.name}
                       </span>
                     )}
+                    {resolved.ok &&
+                      resolved.dashFilterSummary &&
+                      resolved.dashFilterSummary.length > 0 && (
+                        <span
+                          className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#065F46] shrink-0"
+                          title={`Filtered by dashboard: ${resolved.dashFilterSummary
+                            .map((f) => `${f.tableName}.${f.field}`)
+                            .join(', ')}`}
+                        >
+                          <Filter className="h-3 w-3" />
+                          {resolved.dashFilterSummary.length}
+                        </span>
+                      )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {resolved.ok &&
@@ -2141,6 +2345,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       sheet={resolved.sheet}
                       cellRange={resolved.cellRange}
                       evalValues={evalCache.get(resolved.sheet.id) ?? EMPTY_EVAL}
+                      hiddenRows={resolved.hiddenRows}
                     />
                   ) : resolved.kind === 'kpi' ? (
                     <DashboardKpiCard
@@ -2397,11 +2602,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             evalCache={evalCache}
           />
         )}
-        renderCellRangeBody={(srcSheet, cellRange) => (
+        renderCellRangeBody={(srcSheet, cellRange, hiddenRows) => (
           <DashboardCellRangeCard
             sheet={srcSheet}
             cellRange={cellRange}
             evalValues={evalCache.get(srcSheet.id) ?? EMPTY_EVAL}
+            hiddenRows={hiddenRows}
           />
         )}
         renderKpiBody={(kpi) => (

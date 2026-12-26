@@ -446,6 +446,15 @@ export interface DashboardInsight {
   slots: (DashboardWidgetRef | null)[];
 }
 
+export interface DashboardTableFilter {
+  tableId: string;
+  tableSheetId: string;
+  tableName: string;
+  field: string;
+  /** `null` = all values allowed (no restriction); array = allowlist */
+  allowedValues: string[] | null;
+}
+
 export interface DashboardConfig {
   /** Mirrors the currently active Insight layout for backward compatibility */
   layout: DashboardLayoutMode;
@@ -454,6 +463,8 @@ export interface DashboardConfig {
   /** Ordered collection of report Insight pages inside this dashboard tab */
   insights?: DashboardInsight[];
   activeInsightId?: string;
+  /** Optional dashboard-wide table filters applied live to all matching widgets */
+  filters?: DashboardTableFilter[];
 }
 
 export interface SheetData {

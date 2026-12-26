@@ -57,6 +57,7 @@ export type ExportResolvedWidget =
       inlineId: string;
       sheet: SheetData;
       cellRange: DashboardCellRange;
+      hiddenRows?: Set<number>;
     }
   | {
       ok: true;
@@ -75,7 +76,11 @@ interface DashboardExportModalProps {
   resolveWidget: (ref: DashboardWidgetRef) => ExportResolvedWidget;
   renderChartBody: (chart: SheetChart, sheet: SheetData) => React.ReactNode;
   renderPivotBody: (pivot: SheetPivotTable) => React.ReactNode;
-  renderCellRangeBody: (sheet: SheetData, cellRange: DashboardCellRange) => React.ReactNode;
+  renderCellRangeBody: (
+    sheet: SheetData,
+    cellRange: DashboardCellRange,
+    hiddenRows?: Set<number>,
+  ) => React.ReactNode;
   renderKpiBody: (kpi: DashboardKpi) => React.ReactNode;
   onClose: () => void;
   onComplete?: (message: string) => void;
@@ -476,7 +481,7 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
                       onChange={noop}
                     />
                   ) : resolved.kind === 'cell-range' ? (
-                    renderCellRangeBody(resolved.sheet, resolved.cellRange)
+                    renderCellRangeBody(resolved.sheet, resolved.cellRange, resolved.hiddenRows)
                   ) : resolved.kind === 'kpi' ? (
                     renderKpiBody(resolved.kpi)
                   ) : resolved.kind === 'chart' ? (

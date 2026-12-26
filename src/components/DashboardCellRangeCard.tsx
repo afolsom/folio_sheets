@@ -24,6 +24,7 @@ interface DashboardCellRangeCardProps {
   sheet: SheetData;
   cellRange: DashboardCellRange;
   evalValues: Record<string, EvalValue>;
+  hiddenRows?: Set<number>;
   compact?: boolean;
 }
 
@@ -94,7 +95,7 @@ function buildClippedMerges(
 }
 
 export const DashboardCellRangeCard = React.memo<DashboardCellRangeCardProps>(
-  ({ sheet, cellRange, evalValues }) => {
+  ({ sheet, cellRange, evalValues, hiddenRows }) => {
     const showGridHeaders = Boolean(cellRange.showGridHeaders);
     const showGridlines = cellRange.showGridlines !== false;
     const fitWidth = cellRange.fitWidth !== false;
@@ -104,6 +105,7 @@ export const DashboardCellRangeCard = React.memo<DashboardCellRangeCardProps>(
       truncatedRows,
       truncatedCols,
       rows,
+      hiddenInViewCount,
       cols,
       colWidths,
       totalWidth,
@@ -123,7 +125,14 @@ export const DashboardCellRangeCard = React.memo<DashboardCellRangeCardProps>(
       };
 
       const rowList: number[] = [];
-      for (let r = vr.minRow; r <= vr.maxRow; r++) rowList.push(r);
+      let hiddenCount = 0;
+      for (let r = vr.minRow; r <= vr.maxRow; r++) {
+        if (hiddenRows && hiddenRows.has(r)) {
+          hiddenCount += 1;
+          continue;
+        }
+        rowList.push(r);
+      }
       const colList: number[] = [];
       for (let c = vr.minCol; c <= vr.maxCol; c++) colList.push(c);
 
@@ -150,13 +159,14 @@ export const DashboardCellRangeCard = React.memo<DashboardCellRangeCardProps>(
         truncatedRows: totalRows > MAX_RENDER_ROWS,
         truncatedCols: totalCols > MAX_RENDER_COLS,
         rows: rowList,
+        hiddenInViewCount: hiddenCount,
         cols: colList,
         colWidths: widths,
         totalWidth: sumW,
         clippedMerges: buildClippedMerges(sheet.merges, vr),
         tablesByRow: rowTableMap,
       };
-    }, [sheet, cellRange.range]);
+    }, [sheet, cellRange.range, hiddenRows]);
 
     const gridlineColor = showGridlines ? 'var(--fs-chart-grid, #E2E8F0)' : 'transparent';
 
@@ -432,9 +442,11 @@ export const DashboardCellRangeCard = React.memo<DashboardCellRangeCardProps>(
           </table>
         </div>
 
-        {(truncatedRows || truncatedCols) && (
+        {(truncatedRows || truncatedCols || hiddenInViewCount > 0) && (
           <div className="shrink-0 border-t border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] text-slate-500">
-            Showing first {rows.length} rows × {cols.length} columns for fast display.
+            {hiddenInViewCount > 0
+              ? `Filtered · ${hiddenInViewCount} ${hiddenInViewCount === 1 ? 'row' : 'rows'} hidden by dashboard filter.`
+              : `Showing first ${rows.length} rows × ${cols.length} columns for fast display.`}
           </div>
         )}
       </div>
