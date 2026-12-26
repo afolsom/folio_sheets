@@ -15,15 +15,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ACCENT_SWATCHES,
   CHART_PALETTES,
+  collectChartReferencedSheetIds,
   createChartSeriesId,
   createDefaultChart,
+  createDefaultTableAggregateConfig,
   defaultSeriesRenderType,
   deriveSeriesFromQuickRange,
   extractChartDataset,
   getPaletteColors,
   parseChartRangeString,
 } from '../spreadsheet/chartUtils';
-import { evaluateSheet, formatRangeLabel } from '../spreadsheet/formulaEngine';
+import { evaluateSheetWithSpills, formatRangeLabel } from '../spreadsheet/formulaEngine';
 import type { ChartPickField, SheetChartDraftSnapshot } from '../spreadsheet/rangePicker';
 import type {
   ChartType,
@@ -161,16 +163,16 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
 
   // Only recompute merged cache when referenced external sheet IDs actually change
   const neededSheetIdsKey = useMemo(() => {
-    const needed = new Set<string>();
-    if (draft.sourceSheetId && draft.sourceSheetId !== sheet.id) needed.add(draft.sourceSheetId);
-    if (draft.xAxisRange?.sourceSheetId && draft.xAxisRange.sourceSheetId !== sheet.id) {
-      needed.add(draft.xAxisRange.sourceSheetId);
-    }
-    for (const sc of draft.seriesConfigs ?? []) {
-      if (sc.sourceSheetId && sc.sourceSheetId !== sheet.id) needed.add(sc.sourceSheetId);
-    }
-    return Array.from(needed).sort().join('|');
-  }, [draft.sourceSheetId, draft.xAxisRange?.sourceSheetId, draft.seriesConfigs, sheet.id]);
+    return collectChartReferencedSheetIds(draft, workbook, sheet.id).sort().join('|');
+  }, [
+    draft.sourceSheetId,
+    draft.xAxisRange?.sourceSheetId,
+    draft.seriesConfigs,
+    draft.tableAggregate?.tableSheetId,
+    draft.tableAggregate?.tableId,
+    workbook,
+    sheet.id,
+  ]);
 
   const mergedEvalCache = useMemo(() => {
     if (!workbook) return evalCache;
@@ -187,7 +189,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
     for (const sid of missingIds) {
       const target = workbook.sheets.find((s) => s.id === sid);
       if (target) {
-        map.set(sid, evaluateSheet(target, workbook));
+        map.set(sid, evaluateSheetWithSpills(target, workbook).values);
       }
     }
     return map;
@@ -314,6 +316,29 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
             color: colors[0],
           },
         ],
+      };
+    });
+  };
+
+  const handleSwitchToTableAggregate = () => {
+    setDraft((prev) => {
+      if (prev.dataMode === 'table-aggregate') return prev;
+      if (prev.tableAggregate) {
+        return { ...prev, dataMode: 'table-aggregate' };
+      }
+      const seeded = workbook
+        ? createDefaultTableAggregateConfig(
+            workbook,
+            effectiveSourceSheet,
+            undefined,
+            mergedEvalCache,
+            effectiveSourceEval,
+          )
+        : null;
+      return {
+        ...prev,
+        dataMode: 'table-aggregate',
+        ...(seeded ? { tableAggregate: seeded } : {}),
       };
     });
   };
@@ -508,8 +533,12 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
                 dataset={dataset}
                 dataSheets={dataSheets}
                 defaultSheet={effectiveSourceSheet}
+                workbook={workbook}
+                evalCache={mergedEvalCache}
+                evaluated={evaluated}
                 onChange={(updater) => setDraft(updater)}
                 onSwitchToCustom={handleSwitchToCustom}
+                onSwitchToTableAggregate={handleSwitchToTableAggregate}
                 onPickField={
                   onStartRangePick
                     ? (field, targetSheetId, initialRange) =>
@@ -814,7 +843,18 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
 
               <button
                 type="button"
-                disabled={draft.dataMode !== 'series' && Boolean(rangeError)}
+                disabled={
+                  draft.dataMode === 'series'
+                    ? false
+                    : draft.dataMode === 'table-aggregate'
+                      ? !(
+                          draft.tableAggregate &&
+                          draft.tableAggregate.tableId &&
+                          draft.tableAggregate.xAxisField &&
+                          draft.tableAggregate.values.length > 0
+                        )
+                      : Boolean(rangeError)
+                }
                 onClick={() => {
                   onSaveChart(draft);
                   onClose();

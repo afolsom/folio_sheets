@@ -21,7 +21,10 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { extractChartDataset } from '../spreadsheet/chartUtils';
+import {
+  collectChartReferencedSheetIds,
+  extractChartDataset,
+} from '../spreadsheet/chartUtils';
 import { evaluateSheetWithSpills } from '../spreadsheet/formulaEngine';
 import {
   computePivotTable,
@@ -728,21 +731,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             const targetSheet = dataSheets.find((s) => s.id === slot.sheetId);
             const matchedChart = targetSheet?.charts?.find((c) => c.id === slot.chartId);
             if (matchedChart) {
-              if (matchedChart.sourceSheetId) needed.add(matchedChart.sourceSheetId);
-              if (matchedChart.xAxisRange?.sourceSheetId) {
-                needed.add(matchedChart.xAxisRange.sourceSheetId);
-              }
-              for (const sc of matchedChart.seriesConfigs ?? []) {
-                if (sc.sourceSheetId) needed.add(sc.sourceSheetId);
+              for (const sid of collectChartReferencedSheetIds(matchedChart, workbook)) {
+                needed.add(sid);
               }
             }
           }
         } else if (slot.kind === 'inline-chart') {
           needed.add(slot.sourceSheetId);
-          if (slot.chart.sourceSheetId) needed.add(slot.chart.sourceSheetId);
-          if (slot.chart.xAxisRange?.sourceSheetId) needed.add(slot.chart.xAxisRange.sourceSheetId);
-          for (const sc of slot.chart.seriesConfigs ?? []) {
-            if (sc.sourceSheetId) needed.add(sc.sourceSheetId);
+          for (const sid of collectChartReferencedSheetIds(slot.chart, workbook)) {
+            needed.add(sid);
           }
         } else if (slot.kind === 'inline-pivot') {
           needed.add(slot.pivot.source.sheetId);

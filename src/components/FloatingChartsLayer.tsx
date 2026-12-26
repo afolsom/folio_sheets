@@ -99,6 +99,11 @@ const FloatingChartCard: React.FC<FloatingChartCardProps> = React.memo(
         const count = chart.seriesConfigs?.length ?? 0;
         return count === 1 ? '1 series' : `${count} series`;
       }
+      if (chart.dataMode === 'table-aggregate') {
+        return chart.tableAggregate?.tableName
+          ? `${chart.tableAggregate.tableName} (calc)`
+          : 'Table calc';
+      }
       return `${sourceLabelPrefix}${formatRangeLabel({
         start: { row: chart.range.minRow, col: chart.range.minCol },
         end: { row: chart.range.maxRow, col: chart.range.maxCol },
@@ -106,6 +111,7 @@ const FloatingChartCard: React.FC<FloatingChartCardProps> = React.memo(
     }, [
       chart.dataMode,
       chart.seriesConfigs?.length,
+      chart.tableAggregate?.tableName,
       sourceLabelPrefix,
       chart.range.minRow,
       chart.range.minCol,

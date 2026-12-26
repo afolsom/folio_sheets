@@ -294,6 +294,7 @@ import {
   suggestTableNameFromLabel,
 } from './spreadsheet/tableUtils';
 import {
+  collectChartReferencedSheetIds,
   computeDefaultChartLayout,
   duplicateChart,
   getNextChartZIndex,
@@ -748,16 +749,8 @@ export default function App() {
       }
     } else if (activeSheet.charts?.length) {
       for (const c of activeSheet.charts) {
-        if (c.sourceSheetId && c.sourceSheetId !== activeSheet.id) {
-          neededIds.add(c.sourceSheetId);
-        }
-        if (c.xAxisRange?.sourceSheetId && c.xAxisRange.sourceSheetId !== activeSheet.id) {
-          neededIds.add(c.xAxisRange.sourceSheetId);
-        }
-        for (const sc of c.seriesConfigs ?? []) {
-          if (sc.sourceSheetId && sc.sourceSheetId !== activeSheet.id) {
-            neededIds.add(sc.sourceSheetId);
-          }
+        for (const sid of collectChartReferencedSheetIds(c, doc?.workbook, activeSheet.id)) {
+          neededIds.add(sid);
         }
       }
     }
@@ -2423,8 +2416,73 @@ export default function App() {
             }
           }
 
+          // Sync tableAggregate.tableName on worksheet charts and dashboard inline charts on rename
+          let nextCharts = s.charts;
+          let chartsChanged = false;
+          if (isRename && s.charts?.length) {
+            const mapped = s.charts.map((c) => {
+              if (c.tableAggregate?.tableId === tableId && c.tableAggregate.tableName !== nextName) {
+                chartsChanged = true;
+                return { ...c, tableAggregate: { ...c.tableAggregate, tableName: nextName } };
+              }
+              return c;
+            });
+            if (chartsChanged) nextCharts = mapped;
+          }
+
+          let nextDashboard = s.dashboard;
+          let dashboardChanged = false;
+          if (isRename && s.dashboard) {
+            const syncSlots = (slots: NonNullable<SheetData['dashboard']>['slots']) => {
+              let changed = false;
+              const next = slots.map((slot) => {
+                if (
+                  slot &&
+                  slot.kind === 'inline-chart' &&
+                  slot.chart.tableAggregate?.tableId === tableId &&
+                  slot.chart.tableAggregate.tableName !== nextName
+                ) {
+                  changed = true;
+                  return {
+                    ...slot,
+                    chart: {
+                      ...slot.chart,
+                      tableAggregate: { ...slot.chart.tableAggregate, tableName: nextName },
+                    },
+                  };
+                }
+                return slot;
+              });
+              return changed ? next : slots;
+            };
+            const syncedTopSlots = syncSlots(s.dashboard.slots);
+            let insightsChanged = false;
+            const syncedInsights = s.dashboard.insights?.map((ins) => {
+              const insSlots = syncSlots(ins.slots);
+              if (insSlots !== ins.slots) {
+                insightsChanged = true;
+                return { ...ins, slots: insSlots };
+              }
+              return ins;
+            });
+            if (syncedTopSlots !== s.dashboard.slots || insightsChanged) {
+              dashboardChanged = true;
+              nextDashboard = {
+                ...s.dashboard,
+                slots: syncedTopSlots,
+                ...(insightsChanged && syncedInsights ? { insights: syncedInsights } : {}),
+              };
+            }
+          }
+
           if (s.id !== sheetId) {
-            return cellsCopied ? { ...s, cells } : s;
+            if (!cellsCopied && !chartsChanged && !dashboardChanged) return s;
+            return {
+              ...s,
+              ...(cellsCopied ? { cells } : {}),
+              ...(chartsChanged ? { charts: nextCharts } : {}),
+              ...(dashboardChanged ? { dashboard: nextDashboard } : {}),
+            };
           }
 
           let nextRange: NormalizedRange = updates.range
@@ -2563,6 +2621,8 @@ export default function App() {
             colCount: nextColCount,
             cells,
             ...(nextSheetSqlSource ? { sqlSource: nextSheetSqlSource } : {}),
+            ...(chartsChanged ? { charts: nextCharts } : {}),
+            ...(dashboardChanged ? { dashboard: nextDashboard } : {}),
             tables: (s.tables ?? []).map((t) => (t.id === tableId ? updatedTable : t)),
           };
         });
@@ -3515,7 +3575,7 @@ export default function App() {
   const selectedChartRange = useMemo(() => {
     if (!selectedChartId || !activeSheet?.charts) return null;
     const found = activeSheet.charts.find((c) => c.id === selectedChartId);
-    if (!found || found.dataMode === 'series') return null;
+    if (!found || found.dataMode === 'series' || found.dataMode === 'table-aggregate') return null;
     // Only highlight on the grid when the chart's source sheet is the currently active sheet
     const resolvedSourceId = found.sourceSheetId ?? activeSheet.id;
     return resolvedSourceId === activeSheet.id ? found.range : null;

@@ -15,15 +15,17 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ACCENT_SWATCHES,
   CHART_PALETTES,
+  collectChartReferencedSheetIds,
   createChartSeriesId,
   createDefaultChart,
+  createDefaultTableAggregateConfig,
   defaultSeriesRenderType,
   deriveSeriesFromQuickRange,
   extractChartDataset,
   getPaletteColors,
   parseChartRangeString,
 } from '../spreadsheet/chartUtils';
-import { evaluateSheet } from '../spreadsheet/formulaEngine';
+import { evaluateSheetWithSpills } from '../spreadsheet/formulaEngine';
 import type { ChartPickField, DashChartDraftSnapshot } from '../spreadsheet/rangePicker';
 import { formatRangeA1, getAllWorkbookTables, getTableDataBounds } from '../spreadsheet/tableUtils';
 import type {
@@ -230,7 +232,7 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
   }, [activeTableEntry, dataSheets, sourceSheetId]);
 
   const effectiveChart = useMemo<SheetChart>(() => {
-    if (activeTableEntry) {
+    if (activeTableEntry && draft.dataMode !== 'table-aggregate' && draft.dataMode !== 'series') {
       return {
         ...draft,
         range: { ...activeTableEntry.table.range },
@@ -241,19 +243,17 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
   }, [draft, activeTableEntry]);
 
   const neededSheetIdsKey = useMemo(() => {
-    const needed = new Set<string>();
+    const needed = new Set<string>(collectChartReferencedSheetIds(effectiveChart, workbook));
     if (effectiveSheet?.id) needed.add(effectiveSheet.id);
-    if (effectiveChart.sourceSheetId) needed.add(effectiveChart.sourceSheetId);
-    if (effectiveChart.xAxisRange?.sourceSheetId) needed.add(effectiveChart.xAxisRange.sourceSheetId);
-    for (const sc of effectiveChart.seriesConfigs ?? []) {
-      if (sc.sourceSheetId) needed.add(sc.sourceSheetId);
-    }
     return Array.from(needed).sort().join('|');
   }, [
     effectiveSheet?.id,
     effectiveChart.sourceSheetId,
     effectiveChart.xAxisRange?.sourceSheetId,
     effectiveChart.seriesConfigs,
+    effectiveChart.tableAggregate?.tableSheetId,
+    effectiveChart.tableAggregate?.tableId,
+    workbook,
   ]);
 
   const mergedEvalCache = useMemo(() => {
@@ -267,7 +267,7 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
     for (const sid of missingIds) {
       const target = workbook.sheets.find((s) => s.id === sid);
       if (target) {
-        map.set(sid, evaluateSheet(target, workbook));
+        map.set(sid, evaluateSheetWithSpills(target, workbook).values);
       }
     }
     return map;
@@ -302,12 +302,19 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
 
   const isSingleSeriesCartesian = effectiveChart.type !== 'pie' && dataset.series.length <= 1;
   const hasValidSource =
-    effectiveSheet !== null &&
-    (effectiveChart.dataMode === 'series'
-      ? (effectiveChart.seriesConfigs?.length ?? 0) > 0
-      : sourceKind === 'table'
-        ? activeTableEntry !== null
-        : !rangeError);
+    effectiveChart.dataMode === 'table-aggregate'
+      ? Boolean(
+          effectiveChart.tableAggregate &&
+            effectiveChart.tableAggregate.tableId &&
+            effectiveChart.tableAggregate.xAxisField &&
+            effectiveChart.tableAggregate.values.length > 0,
+        )
+      : effectiveSheet !== null &&
+        (effectiveChart.dataMode === 'series'
+          ? (effectiveChart.seriesConfigs?.length ?? 0) > 0
+          : sourceKind === 'table'
+            ? activeTableEntry !== null
+            : !rangeError);
 
   const handleSwitchToCustom = () => {
     if (!effectiveSheet) return;
@@ -362,6 +369,26 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
     }
   };
 
+  const handleSwitchToTableAggregate = () => {
+    setDraft((prev) => {
+      if (prev.dataMode === 'table-aggregate') return prev;
+      if (prev.tableAggregate) {
+        return { ...prev, dataMode: 'table-aggregate' };
+      }
+      const seeded = createDefaultTableAggregateConfig(
+        workbook,
+        effectiveSheet ?? undefined,
+        activeTableEntry?.table.id,
+        mergedEvalCache,
+      );
+      return {
+        ...prev,
+        dataMode: 'table-aggregate',
+        ...(seeded ? { tableAggregate: seeded } : {}),
+      };
+    });
+  };
+
   const handleRangeChange = (nextText: string) => {
     setRangeText(nextText);
     if (!effectiveSheet) {
@@ -394,6 +421,29 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
 
   const handleSubmit = () => {
     if (!effectiveSheet || !hasValidSource) return;
+    if (effectiveChart.dataMode === 'table-aggregate' && effectiveChart.tableAggregate) {
+      const ownerEntry = allTables.find(
+        (t) => t.table.id === effectiveChart.tableAggregate!.tableId,
+      );
+      const tableSheetId =
+        ownerEntry?.sheet.id ?? effectiveChart.tableAggregate.tableSheetId ?? effectiveSheet.id;
+      const syncedChart: SheetChart =
+        ownerEntry &&
+        (effectiveChart.tableAggregate.tableSheetId !== ownerEntry.sheet.id ||
+          effectiveChart.tableAggregate.tableName !== ownerEntry.table.name)
+          ? {
+              ...effectiveChart,
+              tableAggregate: {
+                ...effectiveChart.tableAggregate,
+                tableSheetId: ownerEntry.sheet.id,
+                tableName: ownerEntry.table.name,
+              },
+            }
+          : effectiveChart;
+      onSave(tableSheetId, syncedChart, effectiveChart.tableAggregate.tableId);
+      onClose();
+      return;
+    }
     const isCustom = effectiveChart.dataMode === 'series';
     onSave(
       effectiveSheet.id,
@@ -459,13 +509,15 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
             </div>
             <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-slate-500">
               <span className="truncate">
-                {effectiveSheet
-                  ? effectiveChart.dataMode === 'series'
-                    ? `Source: Custom series (${effectiveChart.seriesConfigs?.length ?? 0})`
-                    : sourceKind === 'table' && activeTableEntry
-                      ? `Source: ${activeTableEntry.table.name} (${effectiveSheet.name}) · auto-expands`
-                      : `Source: ${effectiveSheet.name}!${formatRangeA1(effectiveChart.range)}`
-                  : 'No source sheet available'}
+                {effectiveChart.dataMode === 'table-aggregate'
+                  ? `Source: Table ${effectiveChart.tableAggregate?.tableName ?? '—'} (calculated)`
+                  : effectiveSheet
+                    ? effectiveChart.dataMode === 'series'
+                      ? `Source: Custom series (${effectiveChart.seriesConfigs?.length ?? 0})`
+                      : sourceKind === 'table' && activeTableEntry
+                        ? `Source: ${activeTableEntry.table.name} (${effectiveSheet.name}) · auto-expands`
+                        : `Source: ${effectiveSheet.name}!${formatRangeA1(effectiveChart.range)}`
+                    : 'No source sheet available'}
               </span>
               <span className="tabular-nums shrink-0">
                 {dataset.hasData
@@ -487,16 +539,21 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
                 dataset={dataset}
                 dataSheets={dataSheets}
                 defaultSheet={effectiveSheet ?? dataSheets[0]}
+                workbook={workbook}
+                evalCache={mergedEvalCache}
                 onChange={(updater) =>
                   setDraft((prev) =>
                     updater(
-                      activeTableEntry
+                      activeTableEntry &&
+                        prev.dataMode !== 'table-aggregate' &&
+                        prev.dataMode !== 'series'
                         ? { ...prev, range: { ...activeTableEntry.table.range }, firstRowHeader: true }
                         : prev,
                     ),
                   )
                 }
                 onSwitchToCustom={handleSwitchToCustom}
+                onSwitchToTableAggregate={handleSwitchToTableAggregate}
                 onPickField={
                   onStartRangePick && dataSheets.length > 0
                     ? (field, targetSheetId, initialRange) =>

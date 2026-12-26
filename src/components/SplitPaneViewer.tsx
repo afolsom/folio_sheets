@@ -15,7 +15,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { duplicateChart } from '../spreadsheet/chartUtils';
+import { collectChartReferencedSheetIds, duplicateChart } from '../spreadsheet/chartUtils';
 import { computeHiddenRows } from '../spreadsheet/filterUtils';
 import {
   buildCellData,
@@ -381,16 +381,8 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
       const sheets = doc?.workbook.sheets ?? [activeSheet];
       const neededIds = new Set<string>();
       for (const c of activeSheet.charts ?? []) {
-        if (c.sourceSheetId && c.sourceSheetId !== activeSheet.id) {
-          neededIds.add(c.sourceSheetId);
-        }
-        if (c.xAxisRange?.sourceSheetId && c.xAxisRange.sourceSheetId !== activeSheet.id) {
-          neededIds.add(c.xAxisRange.sourceSheetId);
-        }
-        for (const sc of c.seriesConfigs ?? []) {
-          if (sc.sourceSheetId && sc.sourceSheetId !== activeSheet.id) {
-            neededIds.add(sc.sourceSheetId);
-          }
+        for (const sid of collectChartReferencedSheetIds(c, doc?.workbook, activeSheet.id)) {
+          neededIds.add(sid);
         }
       }
       const neededKey = Array.from(neededIds).sort().join('|');
@@ -450,7 +442,7 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
     const selectedChartRange: NormalizedRange | null = useMemo(() => {
       if (!selectedChartId || !activeSheet?.charts) return null;
       const chart = activeSheet.charts.find((c) => c.id === selectedChartId);
-      if (!chart || chart.dataMode === 'series') return null;
+      if (!chart || chart.dataMode === 'series' || chart.dataMode === 'table-aggregate') return null;
       const resolvedSourceId = chart.sourceSheetId ?? activeSheet.id;
       return resolvedSourceId === activeSheet.id ? chart.range : null;
     }, [selectedChartId, activeSheet]);

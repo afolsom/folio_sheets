@@ -7,6 +7,13 @@ import {
   isErrorValue,
   parseCellRef,
 } from './formulaEngine';
+import {
+  computePivotTable,
+  createPivotValueId,
+  formatPivotLabel,
+  getDefaultValueLabel,
+} from './pivotTableUtils';
+import { getAllWorkbookTables, getTableColumnFields } from './tableUtils';
 import type {
   ChartAxisRangeConfig,
   ChartAxisSide,
@@ -14,11 +21,13 @@ import type {
   ChartPaletteId,
   ChartSeriesConfig,
   ChartSeriesRenderType,
+  ChartTableAggregateConfig,
   ChartType,
   EvalValue,
   NormalizedRange,
   SheetChart,
   SheetData,
+  SheetPivotTable,
   WorkbookData,
 } from './types';
 
@@ -472,6 +481,97 @@ export function deriveSeriesFromQuickRange(
   return { xAxisRange, seriesConfigs };
 }
 
+export function collectChartReferencedSheetIds(
+  chart: SheetChart,
+  workbook?: WorkbookData,
+  excludeSheetId?: string,
+): string[] {
+  const needed = new Set<string>();
+  const add = (sid?: string) => {
+    if (sid && sid !== excludeSheetId) needed.add(sid);
+  };
+  add(chart.sourceSheetId);
+  add(chart.xAxisRange?.sourceSheetId);
+  for (const sc of chart.seriesConfigs ?? []) {
+    add(sc.sourceSheetId);
+  }
+  if (chart.tableAggregate) {
+    let ownerFound = false;
+    if (workbook && chart.tableAggregate.tableId) {
+      const owner = workbook.sheets.find((s) =>
+        s.tables?.some((t) => t.id === chart.tableAggregate!.tableId),
+      );
+      if (owner) {
+        add(owner.id);
+        ownerFound = true;
+      }
+    }
+    if (!ownerFound) {
+      add(chart.tableAggregate.tableSheetId);
+    }
+  }
+  return Array.from(needed);
+}
+
+export function createDefaultTableAggregateConfig(
+  workbook: WorkbookData,
+  preferredSheet?: SheetData,
+  preferredTableId?: string,
+  evalCache?: Map<string, Record<string, EvalValue>>,
+  evaluated?: Record<string, EvalValue>,
+): ChartTableAggregateConfig | null {
+  const all = getAllWorkbookTables(workbook).filter((t) => !t.sheet.dashboard);
+  if (all.length === 0) return null;
+  const entry =
+    (preferredTableId ? all.find((t) => t.table.id === preferredTableId) : undefined) ??
+    (preferredSheet ? all.find((t) => t.sheet.id === preferredSheet.id) : undefined) ??
+    all[0];
+  const sheetEval =
+    preferredSheet && entry.sheet.id === preferredSheet.id && evaluated
+      ? evaluated
+      : evalCache?.get(entry.sheet.id) ?? {};
+  const fieldInfos = getTableColumnFields(entry.table, entry.sheet, sheetEval);
+  const fields = fieldInfos.map((f) => f.name).filter(Boolean);
+  if (fields.length === 0) return null;
+
+  const xAxisField = fields[0];
+  // Pick first non-axis field as default numeric value (prefer one that looks numeric)
+  let valueField = fields[1] ?? fields[0];
+  const startR = entry.table.hasHeaders ? entry.table.range.minRow + 1 : entry.table.range.minRow;
+  const endR = entry.table.showTotalsRow ? entry.table.range.maxRow - 1 : entry.table.range.maxRow;
+  for (let cOffset = 1; cOffset < fieldInfos.length; cOffset++) {
+    const col = entry.table.range.minCol + cOffset;
+    let numericHits = 0;
+    for (let r = startR; r <= Math.min(endR, startR + 10); r++) {
+      if (toNumericCell(readCellEval(entry.sheet, sheetEval, r, col)) !== null) {
+        numericHits++;
+      }
+    }
+    if (numericHits > 0) {
+      valueField = fieldInfos[cOffset].name || valueField;
+      break;
+    }
+  }
+
+  return {
+    tableSheetId: entry.sheet.id,
+    tableId: entry.table.id,
+    tableName: entry.table.name,
+    xAxisField,
+    values: [
+      {
+        id: createPivotValueId(),
+        kind: 'field',
+        field: valueField,
+        agg: 'sum',
+        renderType: 'column',
+        yAxis: 'left',
+      },
+    ],
+    sortRows: 'value_desc',
+  };
+}
+
 export function extractChartDataset(
   sheet: SheetData,
   evaluated: Record<string, EvalValue>,
@@ -479,6 +579,100 @@ export function extractChartDataset(
   workbook?: WorkbookData,
   evalCache?: Map<string, Record<string, EvalValue>>,
 ): ChartDataset {
+  // Table aggregate (pivot-style calculated fields) mode
+  if (chart.dataMode === 'table-aggregate' && chart.tableAggregate && workbook) {
+    const agg = chart.tableAggregate;
+    if (!agg.xAxisField || !Array.isArray(agg.values) || agg.values.length === 0) {
+      return emptyDataset();
+    }
+    const resolvedTableOwner =
+      workbook.sheets.find((s) => s.tables?.some((t) => t.id === agg.tableId)) ??
+      (agg.tableSheetId ? workbook.sheets.find((s) => s.id === agg.tableSheetId) : undefined) ??
+      sheet;
+    if (!resolvedTableOwner) return emptyDataset();
+
+    const cache =
+      evalCache && evalCache.has(sheet.id)
+        ? evalCache
+        : (() => {
+            const m = new Map<string, Record<string, EvalValue>>();
+            if (evalCache) evalCache.forEach((v, k) => m.set(k, v));
+            m.set(sheet.id, evaluated);
+            return m;
+          })();
+
+    const virtualPivot: SheetPivotTable = {
+      id: `__chart_agg_${chart.id}`,
+      name: chart.title || 'Chart Aggregation',
+      anchor: { row: 0, col: 0 },
+      source: {
+        kind: 'table',
+        sheetId: resolvedTableOwner.id,
+        tableId: agg.tableId,
+        tableName: agg.tableName,
+      },
+      rows: [agg.xAxisField],
+      columns: agg.seriesField ? [agg.seriesField] : [],
+      filters: agg.filters ?? [],
+      values: agg.values,
+      showRowTotals: false,
+      showColTotals: false,
+      sortRows: agg.sortRows,
+      sortCols: agg.sortCols,
+    };
+
+    const result = computePivotTable(virtualPivot, workbook, cache);
+    if (result.source.isMissing || result.dataRows.length === 0 || result.colDescriptors.length === 0) {
+      return emptyDataset();
+    }
+
+    const rows =
+      agg.topN && agg.topN > 0 ? result.dataRows.slice(0, agg.topN) : result.dataRows;
+    const categories = rows.map((row) => row.rowValues[0] || '(Blank)');
+
+    const hasSplit = Boolean(agg.seriesField);
+    const multipleValues = result.activeValues.length > 1;
+    const nonTotalIndices: number[] = [];
+    for (let i = 0; i < result.colDescriptors.length; i++) {
+      if (!result.colDescriptors[i].isTotalCol) nonTotalIndices.push(i);
+    }
+    const paletteColors = getPaletteColors(
+      chart.palette,
+      chart.type === 'pie' ? undefined : chart.accentColor,
+      Math.max(1, nonTotalIndices.length),
+    );
+
+    const valuesById = new Map(agg.values.map((v) => [v.id, v]));
+    const series: ChartSeries[] = nonTotalIndices.map((colIdx, sIdx) => {
+      const cd = result.colDescriptors[colIdx];
+      const valueCfg = valuesById.get(cd.valueField.id) ?? agg.values[cd.valueIndex];
+      const baseLabel = getDefaultValueLabel(cd.valueField);
+      let name = baseLabel;
+      if (hasSplit && cd.colValues.length > 0) {
+        const splitLabel = formatPivotLabel(cd.colValues[0]);
+        name = multipleValues ? `${splitLabel} — ${baseLabel}` : splitLabel;
+      }
+      const values = rows.map((r) => {
+        const raw = r.values[colIdx];
+        return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+      });
+      const color =
+        !hasSplit && valueCfg?.color
+          ? valueCfg.color
+          : paletteColors[sIdx % paletteColors.length];
+      return {
+        id: valueCfg?.id ? `${valueCfg.id}_${sIdx}` : `agg_${sIdx}`,
+        name,
+        values,
+        color,
+        renderType: valueCfg?.renderType ?? defaultSeriesRenderType(chart.type, hasSplit ? cd.valueIndex : sIdx),
+        yAxis: valueCfg?.yAxis ?? 'left',
+      };
+    });
+
+    return finalizeDataset(categories, series, chart.type === 'combo');
+  }
+
   // Custom series mode: separate X-axis range + per-series Y-axis ranges (cross-sheet aware)
   if (chart.dataMode === 'series' && Array.isArray(chart.seriesConfigs) && chart.seriesConfigs.length > 0) {
     const rawCategories: string[] = [];

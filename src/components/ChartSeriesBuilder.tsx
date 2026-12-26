@@ -20,20 +20,27 @@ import type {
   ChartAxisSide,
   ChartSeriesConfig,
   ChartSeriesRenderType,
+  EvalValue,
   NormalizedRange,
   SheetChart,
   SheetData,
+  WorkbookData,
 } from '../spreadsheet/types';
+import { ChartTableAggregateBuilder } from './ChartTableAggregateBuilder';
 
 interface ChartSeriesBuilderProps {
   draft: SheetChart;
   dataset: ChartDataset;
   dataSheets: SheetData[];
   defaultSheet: SheetData;
+  workbook?: WorkbookData;
+  evalCache?: Map<string, Record<string, EvalValue>>;
+  evaluated?: Record<string, EvalValue>;
   /** Content rendered inside Quick range mode (e.g. Table/Range selector) */
   quickSourceContent: React.ReactNode;
   onChange: (updater: (prev: SheetChart) => SheetChart) => void;
   onSwitchToCustom: () => void;
+  onSwitchToTableAggregate?: () => void;
   onPickField?: (
     field: ChartPickField,
     targetSheetId: string,
@@ -52,12 +59,22 @@ export const ChartSeriesBuilder: React.FC<ChartSeriesBuilderProps> = ({
   dataset,
   dataSheets,
   defaultSheet,
+  workbook,
+  evalCache,
+  evaluated,
   quickSourceContent,
   onChange,
   onSwitchToCustom,
+  onSwitchToTableAggregate,
   onPickField,
 }) => {
-  const isCustomMode = draft.dataMode === 'series';
+  const mode: 'range' | 'series' | 'table-aggregate' =
+    draft.dataMode === 'series'
+      ? 'series'
+      : draft.dataMode === 'table-aggregate'
+        ? 'table-aggregate'
+        : 'range';
+  const isCustomMode = mode === 'series';
   const isCombo = draft.type === 'combo';
   const showPerSeriesStyle = isCombo;
 
@@ -302,17 +319,17 @@ export const ChartSeriesBuilder: React.FC<ChartSeriesBuilderProps> = ({
     <div className="space-y-3">
       {/* Data Mode Segmented Toggle */}
       <div
-        className="grid grid-cols-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 p-0.5"
+        className="grid grid-cols-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 p-0.5"
         role="tablist"
         aria-label="Chart data input mode"
       >
         <button
           type="button"
           role="tab"
-          aria-selected={!isCustomMode}
+          aria-selected={mode === 'range'}
           onClick={() => onChange((prev) => ({ ...prev, dataMode: 'range' }))}
           className={`rounded-md py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-            !isCustomMode
+            mode === 'range'
               ? 'bg-white dark:bg-slate-900 text-[#0D6E52] dark:text-emerald-400 shadow-xs'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
           }`}
@@ -322,20 +339,39 @@ export const ChartSeriesBuilder: React.FC<ChartSeriesBuilderProps> = ({
         <button
           type="button"
           role="tab"
-          aria-selected={isCustomMode}
+          aria-selected={mode === 'series'}
           onClick={onSwitchToCustom}
           className={`rounded-md py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-            isCustomMode
+            mode === 'series'
               ? 'bg-white dark:bg-slate-900 text-[#0D6E52] dark:text-emerald-400 shadow-xs'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
           }`}
         >
           Custom series
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'table-aggregate'}
+          onClick={() => {
+            if (onSwitchToTableAggregate) {
+              onSwitchToTableAggregate();
+            } else {
+              onChange((prev) => ({ ...prev, dataMode: 'table-aggregate' }));
+            }
+          }}
+          className={`rounded-md py-1 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+            mode === 'table-aggregate'
+              ? 'bg-white dark:bg-slate-900 text-[#0D6E52] dark:text-emerald-400 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+          }`}
+        >
+          Table
+        </button>
       </div>
 
       {/* QUICK RANGE MODE */}
-      {!isCustomMode && (
+      {mode === 'range' && (
         <div className="space-y-2.5">
           {quickSourceContent}
 
@@ -706,6 +742,18 @@ export const ChartSeriesBuilder: React.FC<ChartSeriesBuilderProps> = ({
             )}
           </section>
         </div>
+      )}
+
+      {/* TABLE AGGREGATE / CALCULATED FIELDS MODE */}
+      {mode === 'table-aggregate' && (
+        <ChartTableAggregateBuilder
+          draft={draft}
+          workbook={workbook}
+          defaultSheet={defaultSheet}
+          evalCache={evalCache}
+          evaluated={evaluated}
+          onChange={onChange}
+        />
       )}
     </div>
   );

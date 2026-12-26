@@ -113,6 +113,38 @@ export interface ChartLayout {
   zIndex?: number;
 }
 
+export interface ChartTableValueConfig extends PivotValueField {
+  /** Visual type used for this value field in combo charts */
+  renderType?: ChartSeriesRenderType;
+  /** Target Y-axis side for this value field */
+  yAxis?: ChartAxisSide;
+  /** Optional color override (used when no Series split field is set) */
+  color?: string;
+}
+
+export interface ChartTableAggregateConfig {
+  /** Optional workbook sheet ID holding the structured table */
+  tableSheetId?: string;
+  /** Structured table ID */
+  tableId: string;
+  /** Fallback table name in case the table ID changes */
+  tableName?: string;
+  /** Table column used for X-axis categories */
+  xAxisField: string;
+  /** Optional table column to split series names dynamically (like pivot columns) */
+  seriesField?: string;
+  /** Pivot-style aggregated fields and calculated formula fields */
+  values: ChartTableValueConfig[];
+  /** Optional X-axis category sort order */
+  sortRows?: PivotRowSort;
+  /** Optional Series split sort order */
+  sortCols?: PivotColSort;
+  /** Optional filter rules applied before aggregating */
+  filters?: PivotFilterField[];
+  /** Optional cap on X-axis categories after sorting (0/undefined = all) */
+  topN?: number;
+}
+
 export interface SheetChart {
   id: string;
   title: string;
@@ -123,12 +155,14 @@ export interface SheetChart {
   firstRowHeader: boolean;
   /** When true in Quick range mode, rows are plotted as series and columns as categories */
   switchRowsCols?: boolean;
-  /** 'range' (default single table range) or 'series' (custom X-axis + per-series Y ranges) */
-  dataMode?: 'range' | 'series';
+  /** 'range' (single range), 'series' (custom X/Y ranges), or 'table-aggregate' (pivot-style calculated table chart) */
+  dataMode?: 'range' | 'series' | 'table-aggregate';
   /** Optional custom X-axis label range (used in 'series' mode) */
   xAxisRange?: ChartAxisRangeConfig;
   /** Per-series definitions (full ranges in 'series' mode, or visual/axis/color overrides in 'range' mode) */
   seriesConfigs?: ChartSeriesConfig[];
+  /** Structured table aggregation & calculated-field configuration (used in 'table-aggregate' mode) */
+  tableAggregate?: ChartTableAggregateConfig;
   palette: ChartPaletteId;
   /** Optional single-color override used for single-series charts (column/bar/line/area) */
   accentColor?: string;
