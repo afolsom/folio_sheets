@@ -5,6 +5,7 @@ import {
   ChevronDownSquare,
   Clock,
   DollarSign,
+  FunctionSquare,
   Hash,
   Percent,
   Plus,
@@ -87,6 +88,8 @@ interface TableColumnFormatPopoverProps {
   currentDropdownId?: string;
   onSelectDropdownField?: (dropdownId: string | null) => void;
   onCreateDropdownForField?: () => void;
+  isCalculatedField?: boolean;
+  onToggleCalculatedField?: (enable: boolean) => void;
   onClose: () => void;
 }
 
@@ -100,6 +103,8 @@ export const TableColumnFormatPopover: React.FC<TableColumnFormatPopoverProps> =
   currentDropdownId,
   onSelectDropdownField,
   onCreateDropdownForField,
+  isCalculatedField = false,
+  onToggleCalculatedField,
   onClose,
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -132,10 +137,11 @@ export const TableColumnFormatPopover: React.FC<TableColumnFormatPopoverProps> =
   }, [onClose]);
 
   const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
+  const hasCalcToggle = Boolean(onToggleCalculatedField);
   const popStyle: React.CSSProperties = useMemo(() => {
     if (isMobile) return {};
     const width = 252;
-    const estHeight = 395;
+    const estHeight = hasCalcToggle ? 438 : 395;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     let left = anchorRect.left;
@@ -146,7 +152,7 @@ export const TableColumnFormatPopover: React.FC<TableColumnFormatPopoverProps> =
       top = Math.max(12, Math.min(vh - estHeight - 12, anchorRect.top - estHeight - 4));
     }
     return { left, top, width };
-  }, [anchorRect, isMobile]);
+  }, [anchorRect, isMobile, hasCalcToggle]);
 
   const currentDropdown = useMemo(
     () => (currentDropdownId ? dropdowns.find((d) => d.id === currentDropdownId) : undefined),
@@ -165,7 +171,7 @@ export const TableColumnFormatPopover: React.FC<TableColumnFormatPopoverProps> =
       className={
         isMobile
           ? 'fixed inset-x-3 bottom-3 z-50 flex max-h-[78vh] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl'
-          : 'fixed z-50 flex max-h-[440px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl'
+          : 'fixed z-50 flex max-h-[488px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl'
       }
     >
       <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-3 py-2 shrink-0">
@@ -356,6 +362,36 @@ export const TableColumnFormatPopover: React.FC<TableColumnFormatPopoverProps> =
               </button>
             </>
           )}
+        </div>
+      )}
+
+      {onToggleCalculatedField && (
+        <div className="border-t border-slate-200 bg-slate-50/70 p-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              onToggleCalculatedField(!isCalculatedField);
+              onClose();
+            }}
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              isCalculatedField
+                ? 'text-slate-700 hover:bg-slate-200/70'
+                : 'text-[#065F46] hover:bg-[#ECFDF5]'
+            }`}
+          >
+            <FunctionSquare className="h-3.5 w-3.5 shrink-0" />
+            <span className="flex-1 min-w-0 truncate">
+              {isCalculatedField ? 'Convert to standard field' : 'Convert to calculated field'}
+            </span>
+            {isCalculatedField && (
+              <span
+                className="inline-flex shrink-0 items-center justify-center rounded bg-[#ECFDF5] px-1 py-[1px] font-mono text-[9.5px] font-bold italic leading-none text-[#065F46] ring-1 ring-inset ring-[#0D6E52]/25"
+                aria-hidden="true"
+              >
+                fx
+              </span>
+            )}
+          </button>
         </div>
       )}
     </div>

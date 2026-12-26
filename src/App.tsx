@@ -11124,6 +11124,14 @@ export default function App() {
             onCreateDropdownForField={() =>
               handleCreateDropdownForTableField(fmtTable.id, openTableFormatMenu.col)
             }
+            isCalculatedField={isTableColumnCalculated(fmtTable, openTableFormatMenu.col)}
+            onToggleCalculatedField={(enable) =>
+              handleToggleTableHeaderCalculatedField(
+                fmtTable.id,
+                openTableFormatMenu.col,
+                enable,
+              )
+            }
             onClose={() => setOpenTableFormatMenu(null)}
           />
         );
@@ -11416,22 +11424,6 @@ export default function App() {
           }
 
           if (clickedTable) {
-            if (clickedTable.hasHeaders && t.row === clickedTable.range.minRow) {
-              const isCalcField = isTableColumnCalculated(clickedTable, t.col);
-              items.push({
-                id: isCalcField ? 'tbl-remove-calc' : 'tbl-make-calc',
-                label: isCalcField
-                  ? 'Convert to standard field'
-                  : 'Convert to calculated field',
-                icon: <FunctionSquare className="h-3.5 w-3.5" />,
-                onSelect: () =>
-                  handleToggleTableHeaderCalculatedField(
-                    clickedTable.id,
-                    t.col,
-                    !isCalcField,
-                  ),
-              });
-            }
             items.push(
               {
                 id: 'tbl-add-row',
