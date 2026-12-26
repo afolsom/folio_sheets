@@ -68,12 +68,28 @@ const FEATURE_GUIDES: FeatureGuide[] = [
       'Mark table columns as calculated so forms skip them and formulas automatically carry down to new rows.',
     steps: [
       'When adding a column in Table → Add Field, check "Calculated field (skip in data entry form)" and optionally enter a starter formula (for example =B2*C2).',
-      'For an existing column, open Table → Manage, toggle "Mark calculated" next to the field, review or edit the formula template, and click Apply down to fill existing rows.',
+      'For an existing column, click the settings button inside the table header cell and choose "Convert to calculated field" (or "Convert to standard field" to revert). You can also toggle "Mark calculated" and edit the formula template inside Table → Manage, then click Apply down to fill existing rows.',
       'In the Add Row form, calculated fields appear as a read-only fx preview showing the exact formula that will be generated for the next row.',
     ],
     tips: [
       'Whenever you add a row via the form, quick-add, or by entering data below a table, formulas shift relative row references automatically.',
       'Editing a formula directly inside a calculated column on the grid updates its template for future rows.',
+    ],
+  },
+  {
+    id: 'saved-table-metrics',
+    title: 'Saved Table Metrics',
+    category: 'Tables',
+    summary:
+      'Define reusable aggregate formulas once on a structured table and use them across pivot tables, Table-mode charts, and dashboard KPI cards.',
+    steps: [
+      'Open Table → Manage and switch to the Metrics tab, then create a metric with a name, aggregate-first formula (for example SUM([Profit])/SUM([Revenue])), number format, and optional error fallback text.',
+      'You can also save a new or edited calculated field directly as a reusable metric while configuring a pivot table, a Table-mode chart, or a dashboard KPI card.',
+      'Once saved, metrics appear as one-click chips inside Pivot Editors, Chart Table builders, and KPI card modals whenever that structured table is selected.',
+    ],
+    tips: [
+      'Linked visuals update automatically whenever you rename a metric or edit its formula or format.',
+      'Each saved metric shows live usage counts for pivots, charts, and KPIs so you know where it is referenced before editing or deleting.',
     ],
   },
   {
@@ -121,9 +137,11 @@ const FEATURE_GUIDES: FeatureGuide[] = [
       'In the Pivot Editor drawer, add source fields to Rows, Columns, Filters, and Values.',
       'Choose an aggregation for each value (Sum, Average, Count, CountA, Min, Max, Median, Product, or Count unique), adjust number formatting, or display values as % of grand total, row total, or column total.',
       'Sort rows and columns A–Z or Z–A, toggle grand totals, or click Export CSV to download the summarized table.',
+      'Click Move or Copy in the Pivot Editor drawer (or right-click a pivot table) to relocate or paste a full duplicate—preserving source, rows, columns, filters, values, sorting, and calculated fields—onto any sheet cell or a + New worksheet tab.',
     ],
     tips: [
       'Pivot outputs are written as real numeric cells on the sheet, so charts and formulas can reference them directly.',
+      'When pasting a copy, FolioSheets automatically suggests an open location and checks the full footprint so you do not overwrite the original or neighboring pivots.',
     ],
   },
   {
@@ -137,6 +155,7 @@ const FEATURE_GUIDES: FeatureGuide[] = [
       'Give the field a name, then build your expression in the formula bar by clicking source-field chips (inserted as [FieldName]) and quick-insert operator or function buttons.',
       'Check the live validation message and grand-total preview as you type, and pick a Number Format such as Currency or Percent.',
       'Optionally set "If error / ÷0" to custom text (for example N/A); leave it empty to display a blank cell on divide-by-zero or calculation errors.',
+      'For structured table sources, click a saved metric chip to insert it in one click, or save a calculated field back to the table’s Saved Metrics so pivots, charts, and KPI cards stay in sync.',
     ],
     tips: [
       'Formulas evaluate aggregate-first: unwrapped [Field] defaults to SUM([Field]) for each group. Wrap with AVG, COUNT, MIN, MAX, MEDIAN, PRODUCT, or DISTINCT to override.',
@@ -153,7 +172,7 @@ const FEATURE_GUIDES: FeatureGuide[] = [
     steps: [
       'Click + Dashboard in the bottom tab bar (next to the blue + Sheet button) to add a dashboard tab to your workbook.',
       'Choose a layout mode in the dashboard header: 2 Vertical, 2 Horizontal, or 2×2 Grid.',
-      'Fill any empty slot using New chart, New pivot, Cell range, Text box, or Add existing (to link charts and pivot tables already on your worksheets).',
+      'Fill any empty slot using New chart, New pivot, KPI card, Cell range, Text box, or Add existing (to link charts and pivot tables already on your worksheets).',
       'Drag items from the dashboard library straight onto any slot, or drag filled cards between slots to swap positions.',
       'Use the Insights pager below the header to create multiple pages—click Prev/Next to step through pages, double-click an Insight tab to rename it, drag tabs to reorder them, or use the tab menu to duplicate or delete pages.',
       'Click Export to pick which Insight pages to include and download them as a single Landscape PDF (one page per Insight) or as PNG or JPG images.',
@@ -163,6 +182,21 @@ const FEATURE_GUIDES: FeatureGuide[] = [
       'Cell range cards link to a structured table or A1 range and let you toggle gridlines, row/column headers, and Fit width.',
       'Text box cards support headings, bulleted and numbered lists, bold/italic/underline/strikethrough, alignment, and custom text or background colors.',
       'Exports automatically render in crisp light print styling even when you are using Dark Mode.',
+    ],
+  },
+  {
+    id: 'kpi-cards',
+    title: 'Dashboard KPI Cards',
+    category: 'Visuals',
+    summary:
+      'Highlight headline numbers on any dashboard using live cell ranges, structured table aggregations, pivot-style calculated formulas, or saved table metrics.',
+    steps: [
+      'Click KPI in the dashboard header (or select KPI card inside an empty slot) to create a metric card.',
+      'Choose a Cell range source or a Structured table source. For tables, switch between Field aggregations (Sum, Average, Count, Min, Max, and more), custom inline Formula expressions, or one-click Saved metrics.',
+      'Optionally enable a secondary submetric, customize the KPI title, number format, and accent theme, and save inline formulas directly as reusable table metrics.',
+    ],
+    tips: [
+      'Table KPI formulas use the exact same aggregate-first calculation engine as pivot tables and Table-mode charts, including divide-by-zero and error fallback text.',
     ],
   },
   {
@@ -179,6 +213,22 @@ const FEATURE_GUIDES: FeatureGuide[] = [
     tips: [
       'Click any function name in the autocomplete popup or signature bar to jump straight to its full entry in the Functions tab.',
       'Dynamic array functions such as FILTER, SORT, UNIQUE, and SEQUENCE automatically spill into adjacent empty cells.',
+    ],
+  },
+  {
+    id: 'named-ranges',
+    title: 'Named Ranges & Name Manager',
+    category: 'Formulas',
+    summary:
+      'Give cells or ranges readable names you can reuse in formulas across the workbook, then rename or repoint them anytime.',
+    steps: [
+      'Click Names in the toolbar to open the Name Manager (or select cells, right-click, and choose Define named range…).',
+      'Enter a name and assign its sheet and A1 reference directly or with the visual range picker.',
+      'Type a named range directly into any formula across any worksheet—renaming a range or changing its reference in the Name Manager updates formulas automatically.',
+    ],
+    tips: [
+      'When named ranges exist, the toolbar button displays the live count as Names (N).',
+      'Named ranges are saved inside each workbook and retained across sessions.',
     ],
   },
   {
@@ -262,8 +312,12 @@ const FEATURE_GUIDES: FeatureGuide[] = [
       'Create interactive charts directly over your spreadsheet and arrange them freely.',
     steps: [
       'Select a data range (or click inside a contiguous data region) and click Charts in the toolbar.',
+      'Switch between Quick range, Custom series, and Table modes. In Table mode, pick a structured table, choose an X-axis field (and optional Series split), sort X-axis A → Z or Z → A, and calculate values using aggregations, inline formulas, or saved table metrics.',
       'Choose from column, bar, line, area, pie, donut, or scatter charts and customize titles, legends, colors, gridlines, and data labels.',
       'Drag chart cards anywhere on the canvas, resize them from the corner handle, or right-click a chart to edit, duplicate, or delete it.',
+    ],
+    tips: [
+      'Table-mode calculated charts stay live as your structured table grows or as linked saved metrics are updated.',
     ],
   },
   {
