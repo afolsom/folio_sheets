@@ -842,8 +842,11 @@ export function shiftTablesOnInsertRow(
   tables: SheetTable[] | undefined,
   insertAt: number,
   shiftFn?: (formula: string, dRow: number, dCol: number) => string,
+  count = 1,
 ): SheetTable[] | undefined {
+  const n = Math.max(0, Math.floor(count));
   if (!tables || tables.length === 0) return undefined;
+  if (n === 0) return tables;
   return tables.map((t) => {
     const { minRow, maxRow, minCol, maxCol } = t.range;
     let nextCalculated = t.calculatedFields;
@@ -853,10 +856,10 @@ export function shiftTablesOnInsertRow(
         const off = Number(k);
         if (v.baseRow !== undefined && insertAt <= v.baseRow) {
           const nextFormula =
-            v.formula && shiftFn ? shiftFn(v.formula, 1, 0) : v.formula;
+            v.formula && shiftFn ? shiftFn(v.formula, n, 0) : v.formula;
           nextMap[off] = {
             ...(nextFormula ? { formula: nextFormula } : {}),
-            baseRow: v.baseRow + 1,
+            baseRow: v.baseRow + n,
           };
         } else {
           nextMap[off] = v;
@@ -867,8 +870,8 @@ export function shiftTablesOnInsertRow(
     return {
       ...t,
       range: {
-        minRow: insertAt <= minRow ? minRow + 1 : minRow,
-        maxRow: insertAt <= maxRow ? maxRow + 1 : maxRow,
+        minRow: insertAt <= minRow ? minRow + n : minRow,
+        maxRow: insertAt <= maxRow ? maxRow + n : maxRow,
         minCol,
         maxCol,
       },
@@ -1256,8 +1259,11 @@ export function applyColumnDropdownsForRows<
 export function shiftTablesOnInsertCol(
   tables: SheetTable[] | undefined,
   insertAt: number,
+  count = 1,
 ): SheetTable[] | undefined {
+  const n = Math.max(0, Math.floor(count));
   if (!tables || tables.length === 0) return undefined;
+  if (n === 0) return tables;
   return tables.map((t) => {
     const { minRow, maxRow, minCol, maxCol } = t.range;
     let nextCalculated = t.calculatedFields;
@@ -1266,7 +1272,7 @@ export function shiftTablesOnInsertCol(
       const nextMap: Record<number, TableCalculatedField> = {};
       for (const [k, v] of Object.entries(t.calculatedFields)) {
         const off = Number(k);
-        nextMap[off >= shiftedOffset ? off + 1 : off] = v;
+        nextMap[off >= shiftedOffset ? off + n : off] = v;
       }
       nextCalculated = nextMap;
     }
@@ -1276,7 +1282,7 @@ export function shiftTablesOnInsertCol(
       const nextMap: Record<number, NumberFormatType> = {};
       for (const [k, v] of Object.entries(t.columnFormats)) {
         const off = Number(k);
-        nextMap[off >= shiftedOffset ? off + 1 : off] = v;
+        nextMap[off >= shiftedOffset ? off + n : off] = v;
       }
       nextFormats = cleanColumnFormatsMap(nextMap);
     }
@@ -1286,7 +1292,7 @@ export function shiftTablesOnInsertCol(
       const nextMap: Record<number, string> = {};
       for (const [k, v] of Object.entries(t.columnDropdowns)) {
         const off = Number(k);
-        nextMap[off >= shiftedOffset ? off + 1 : off] = v;
+        nextMap[off >= shiftedOffset ? off + n : off] = v;
       }
       nextDropdowns = cleanColumnDropdownsMap(nextMap);
     }
@@ -1295,8 +1301,8 @@ export function shiftTablesOnInsertCol(
       range: {
         minRow,
         maxRow,
-        minCol: insertAt <= minCol ? minCol + 1 : minCol,
-        maxCol: insertAt <= maxCol ? maxCol + 1 : maxCol,
+        minCol: insertAt <= minCol ? minCol + n : minCol,
+        maxCol: insertAt <= maxCol ? maxCol + n : maxCol,
       },
       ...(nextCalculated !== undefined ? { calculatedFields: nextCalculated } : {}),
       ...(nextFormats !== undefined ? { columnFormats: nextFormats } : {}),

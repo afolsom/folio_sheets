@@ -200,7 +200,52 @@ export const SqlIdeWorkspace: React.FC<SqlIdeWorkspaceProps> = ({
   const latestSplitPctRef = useRef<number>(52);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return 264;
+    try {
+      const saved = Number(window.localStorage.getItem('foliosheets-sql-ide-sidebar-width-v1'));
+      if (Number.isFinite(saved) && saved >= 180 && saved <= 520) return Math.round(saved);
+    } catch {
+      // Ignore storage errors
+    }
+    return 264;
+  });
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  const sidebarResizeStartRef = useRef<{ startX: number; startW: number } | null>(null);
+  const latestSidebarWidthRef = useRef(sidebarWidth);
+  latestSidebarWidthRef.current = sidebarWidth;
   const [sidebarTab, setSidebarTab] = useState<'schema' | 'snippets' | 'history'>('schema');
+
+  useEffect(() => {
+    if (!sidebarResizing) return;
+    const onMove = (e: PointerEvent) => {
+      const st = sidebarResizeStartRef.current;
+      if (!st) return;
+      const maxW = Math.min(520, Math.max(220, window.innerWidth - 360));
+      const next = Math.max(180, Math.min(maxW, Math.round(st.startW + (e.clientX - st.startX))));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      setSidebarResizing(false);
+      sidebarResizeStartRef.current = null;
+      try {
+        window.localStorage.setItem(
+          'foliosheets-sql-ide-sidebar-width-v1',
+          String(latestSidebarWidthRef.current),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [sidebarResizing]);
   const [expandedTable, setExpandedTable] = useState<string | null>(null);
   const [schemaFilter, setSchemaFilter] = useState('');
 
@@ -886,9 +931,16 @@ export const SqlIdeWorkspace: React.FC<SqlIdeWorkspaceProps> = ({
       </div>
 
       {/* Main Split: Left Schema/Snippets/History Sidebar + Right Resizable Editor/Output */}
-      <div className="flex flex-1 min-h-0 overflow-hidden relative">
+      <div
+        className={`flex flex-1 min-h-0 overflow-hidden relative ${
+          sidebarResizing ? 'select-none cursor-col-resize' : ''
+        }`}
+      >
         {sidebarOpen && (
-          <aside className="w-64 shrink-0 border-r border-slate-200 bg-white flex flex-col min-h-0 overflow-hidden">
+          <aside
+            style={{ width: sidebarWidth }}
+            className="shrink-0 border-r border-slate-200 bg-white flex flex-col min-h-0 overflow-hidden"
+          >
             {/* Sub-tabs */}
             <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold shrink-0">
               {(
@@ -1166,6 +1218,33 @@ export const SqlIdeWorkspace: React.FC<SqlIdeWorkspaceProps> = ({
               </div>
             )}
           </aside>
+        )}
+        {sidebarOpen && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize SQL sidebar"
+            aria-valuemin={180}
+            aria-valuemax={520}
+            aria-valuenow={sidebarWidth}
+            title="Drag to resize sidebar · Double-click to reset"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              sidebarResizeStartRef.current = { startX: e.clientX, startW: sidebarWidth };
+              setSidebarResizing(true);
+            }}
+            onDoubleClick={() => {
+              setSidebarWidth(264);
+              try {
+                window.localStorage.setItem('foliosheets-sql-ide-sidebar-width-v1', '264');
+              } catch {
+                // Ignore storage errors
+              }
+            }}
+            className={`w-1.5 -mx-[3px] z-20 shrink-0 cursor-col-resize transition-colors ${
+              sidebarResizing ? 'bg-[#0D6E52]/55' : 'hover:bg-[#0D6E52]/30'
+            }`}
+          />
         )}
 
         {/* Right Vertical Split: Code Editor + Resizable Output Viewer */}

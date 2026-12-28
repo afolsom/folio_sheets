@@ -7262,10 +7262,11 @@ export default function App() {
   );
 
   const insertRowAt = useCallback(
-    (insertAt: number) => {
+    (insertAt: number, count = 1) => {
+      const n = Math.max(1, Math.floor(count));
       updateWorkbook((wb) => {
         const activeId = wb.activeSheetId;
-        const nextNamedRanges = shiftNamedRangesOnInsertRow(wb.namedRanges, activeId, insertAt);
+        const nextNamedRanges = shiftNamedRangesOnInsertRow(wb.namedRanges, activeId, insertAt, n);
         return {
           ...wb,
           ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
@@ -7276,6 +7277,7 @@ export default function App() {
                 sheet.id,
                 activeId,
                 insertAt,
+                n,
               );
               if (shiftedPivots === sheet.pivots) return sheet;
               return { ...sheet, pivots: shiftedPivots };
@@ -7284,13 +7286,13 @@ export default function App() {
             for (const [k, v] of Object.entries(sheet.cells)) {
               const ref = parseCellRef(k);
               if (!ref) continue;
-              const nr = ref.row >= insertAt ? ref.row + 1 : ref.row;
+              const nr = ref.row >= insertAt ? ref.row + n : ref.row;
               cells[cellKey(nr, ref.col)] = v;
             }
             const rowHeights: Record<number, number> = {};
             for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
               const r = Number(rStr);
-              rowHeights[r >= insertAt ? r + 1 : r] = h;
+              rowHeights[r >= insertAt ? r + n : r] = h;
             }
             let autoFilter = sheet.autoFilter;
             if (autoFilter) {
@@ -7298,19 +7300,20 @@ export default function App() {
               autoFilter = {
                 ...autoFilter,
                 range: {
-                  minRow: insertAt <= minRow ? minRow + 1 : minRow,
-                  maxRow: insertAt <= maxRow ? maxRow + 1 : maxRow,
+                  minRow: insertAt <= minRow ? minRow + n : minRow,
+                  maxRow: insertAt <= maxRow ? maxRow + n : maxRow,
                   minCol,
                   maxCol,
                 },
               };
             }
-            const merges = shiftMergesOnInsertRow(sheet.merges, insertAt);
-            const tables = shiftTablesOnInsertRow(sheet.tables, insertAt, shiftFormula);
-            const pivots = shiftPivotsOnInsertRow(sheet.pivots, sheet.id, activeId, insertAt);
+            const merges = shiftMergesOnInsertRow(sheet.merges, insertAt, n);
+            const tables = shiftTablesOnInsertRow(sheet.tables, insertAt, shiftFormula, n);
+            const pivots = shiftPivotsOnInsertRow(sheet.pivots, sheet.id, activeId, insertAt, n);
             const conditionalFormats = shiftConditionalFormatsOnInsertRow(
               sheet.conditionalFormats,
               insertAt,
+              n,
             );
             if (tables && tables.length > 0) {
               const validDropdownIds = new Set((wb.dropdowns ?? []).map((d) => d.id));
@@ -7319,7 +7322,7 @@ export default function App() {
                   if (!t.columnDropdowns) continue;
                   const bounds = getTableDataBounds(t);
                   if (bounds.hasDataRows && insertAt >= bounds.minRow && insertAt <= bounds.maxRow) {
-                    applyColumnDropdownsForRows(t, insertAt, insertAt, cells, {
+                    applyColumnDropdownsForRows(t, insertAt, Math.min(bounds.maxRow, insertAt + n - 1), cells, {
                       force: false,
                       validDropdownIds,
                     });
@@ -7329,7 +7332,7 @@ export default function App() {
             }
             return {
               ...sheet,
-              rowCount: sheet.rowCount + 1,
+              rowCount: sheet.rowCount + n,
               cells,
               rowHeights,
               autoFilter,
@@ -7347,10 +7350,31 @@ export default function App() {
     [updateWorkbook],
   );
 
-  const handleInsertRow = useCallback(
-    () => insertRowAt(selection.start.row),
-    [insertRowAt, selection.start.row],
-  );
+  const toolbarRowInsertCount = useMemo(() => {
+    if (selectedRows.length > 0) return selectedRows.length;
+    if (!activeSheet) return 1;
+    const norm = normalizeRange(selection);
+    if (selectedCols.length > 0) return 1;
+    if (norm.minRow === 0 && norm.maxRow === activeSheet.rowCount - 1) return 1;
+    return Math.max(1, norm.maxRow - norm.minRow + 1);
+  }, [selectedRows, selectedCols, selection, activeSheet]);
+
+  const toolbarColInsertCount = useMemo(() => {
+    if (selectedCols.length > 0) return selectedCols.length;
+    if (!activeSheet) return 1;
+    const norm = normalizeRange(selection);
+    if (selectedRows.length > 0) return 1;
+    if (norm.minCol === 0 && norm.maxCol === activeSheet.colCount - 1) return 1;
+    return Math.max(1, norm.maxCol - norm.minCol + 1);
+  }, [selectedRows, selectedCols, selection, activeSheet]);
+
+  const handleInsertRow = useCallback(() => {
+    const insertAt =
+      selectedRows.length > 0
+        ? Math.min(...selectedRows)
+        : Math.min(selection.start.row, selection.end.row);
+    insertRowAt(insertAt, toolbarRowInsertCount);
+  }, [insertRowAt, selectedRows, selection.start.row, selection.end.row, toolbarRowInsertCount]);
 
   const deleteRowsAt = useCallback(
     (rowsToDelete: number[]) => {
@@ -7472,10 +7496,11 @@ export default function App() {
   );
 
   const insertColAt = useCallback(
-    (insertAt: number) => {
+    (insertAt: number, count = 1) => {
+      const n = Math.max(1, Math.floor(count));
       updateWorkbook((wb) => {
         const activeId = wb.activeSheetId;
-        const nextNamedRanges = shiftNamedRangesOnInsertCol(wb.namedRanges, activeId, insertAt);
+        const nextNamedRanges = shiftNamedRangesOnInsertCol(wb.namedRanges, activeId, insertAt, n);
         return {
           ...wb,
           ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
@@ -7486,6 +7511,7 @@ export default function App() {
                 sheet.id,
                 activeId,
                 insertAt,
+                n,
               );
               if (shiftedPivots === sheet.pivots) return sheet;
               return { ...sheet, pivots: shiftedPivots };
@@ -7494,13 +7520,13 @@ export default function App() {
             for (const [k, v] of Object.entries(sheet.cells)) {
               const ref = parseCellRef(k);
               if (!ref) continue;
-              const nc = ref.col >= insertAt ? ref.col + 1 : ref.col;
+              const nc = ref.col >= insertAt ? ref.col + n : ref.col;
               cells[cellKey(ref.row, nc)] = v;
             }
             const colWidths: Record<number, number> = {};
             for (const [cStr, w] of Object.entries(sheet.colWidths)) {
               const c = Number(cStr);
-              colWidths[c >= insertAt ? c + 1 : c] = w;
+              colWidths[c >= insertAt ? c + n : c] = w;
             }
             let autoFilter = sheet.autoFilter;
             if (autoFilter) {
@@ -7508,28 +7534,29 @@ export default function App() {
               const nextColumns: Record<number, string[]> = {};
               for (const [cStr, vals] of Object.entries(autoFilter.columns)) {
                 const c = Number(cStr);
-                nextColumns[c >= insertAt ? c + 1 : c] = vals;
+                nextColumns[c >= insertAt ? c + n : c] = vals;
               }
               autoFilter = {
                 range: {
                   minRow,
                   maxRow,
-                  minCol: insertAt <= minCol ? minCol + 1 : minCol,
-                  maxCol: insertAt <= maxCol ? maxCol + 1 : maxCol,
+                  minCol: insertAt <= minCol ? minCol + n : minCol,
+                  maxCol: insertAt <= maxCol ? maxCol + n : maxCol,
                 },
                 columns: nextColumns,
               };
             }
-            const merges = shiftMergesOnInsertCol(sheet.merges, insertAt);
-            const tables = shiftTablesOnInsertCol(sheet.tables, insertAt);
-            const pivots = shiftPivotsOnInsertCol(sheet.pivots, sheet.id, activeId, insertAt);
+            const merges = shiftMergesOnInsertCol(sheet.merges, insertAt, n);
+            const tables = shiftTablesOnInsertCol(sheet.tables, insertAt, n);
+            const pivots = shiftPivotsOnInsertCol(sheet.pivots, sheet.id, activeId, insertAt, n);
             const conditionalFormats = shiftConditionalFormatsOnInsertCol(
               sheet.conditionalFormats,
               insertAt,
+              n,
             );
             return {
               ...sheet,
-              colCount: sheet.colCount + 1,
+              colCount: sheet.colCount + n,
               cells,
               colWidths,
               autoFilter,
@@ -7547,10 +7574,13 @@ export default function App() {
     [updateWorkbook],
   );
 
-  const handleInsertCol = useCallback(
-    () => insertColAt(selection.start.col),
-    [insertColAt, selection.start.col],
-  );
+  const handleInsertCol = useCallback(() => {
+    const insertAt =
+      selectedCols.length > 0
+        ? Math.min(...selectedCols)
+        : Math.min(selection.start.col, selection.end.col);
+    insertColAt(insertAt, toolbarColInsertCount);
+  }, [insertColAt, selectedCols, selection.start.col, selection.end.col, toolbarColInsertCount]);
 
   const deleteColsAt = useCallback(
     (colsToDelete: number[]) => {
@@ -10401,6 +10431,8 @@ export default function App() {
                 onDeleteRow={handleDeleteRow}
                 onInsertCol={handleInsertCol}
                 onDeleteCol={handleDeleteCol}
+                selectedRowCount={toolbarRowInsertCount}
+                selectedColCount={toolbarColInsertCount}
                 onSetFreeze={handleSetFreeze}
                 filterActive={Boolean(activeAutoFilter)}
                 filterCount={filterColCount}
@@ -12187,19 +12219,54 @@ export default function App() {
             onSelect: () => handleOpenDefineNamedRange(normalizeRange(selection)),
           });
 
+          const inSelRows = t.row >= normSel.minRow && t.row <= normSel.maxRow;
+          const inSelCols = t.col >= normSel.minCol && t.col <= normSel.maxCol;
+          const isFullColSel = normSel.minRow === 0 && normSel.maxRow === activeSheet.rowCount - 1;
+          const isFullRowSel = normSel.minCol === 0 && normSel.maxCol === activeSheet.colCount - 1;
+          const cellRowInsertCount =
+            selectedRows.length > 0
+              ? selectedRows.length
+              : inSelRows && !isFullColSel
+                ? normSel.maxRow - normSel.minRow + 1
+                : 1;
+          const cellColInsertCount =
+            selectedCols.length > 0
+              ? selectedCols.length
+              : inSelCols && !isFullRowSel
+                ? normSel.maxCol - normSel.minCol + 1
+                : 1;
+          const cellInsertRowAt =
+            selectedRows.length > 0
+              ? Math.min(...selectedRows)
+              : inSelRows && !isFullColSel
+                ? normSel.minRow
+                : t.row;
+          const cellInsertColAt =
+            selectedCols.length > 0
+              ? Math.min(...selectedCols)
+              : inSelCols && !isFullRowSel
+                ? normSel.minCol
+                : t.col;
+
           items.push(
             { type: 'separator', id: 'sep-ins' },
             {
               id: 'ins-row-above',
-              label: 'Insert row above',
+              label:
+                cellRowInsertCount === 1
+                  ? 'Insert row above'
+                  : `Insert ${cellRowInsertCount} rows above`,
               icon: <Rows3 className="h-3.5 w-3.5" />,
-              onSelect: () => insertRowAt(t.row),
+              onSelect: () => insertRowAt(cellInsertRowAt, cellRowInsertCount),
             },
             {
               id: 'ins-col-left',
-              label: 'Insert column left',
+              label:
+                cellColInsertCount === 1
+                  ? 'Insert column left'
+                  : `Insert ${cellColInsertCount} columns left`,
               icon: <Columns3 className="h-3.5 w-3.5" />,
-              onSelect: () => insertColAt(t.col),
+              onSelect: () => insertColAt(cellInsertColAt, cellColInsertCount),
             },
             {
               id: 'del-row',
@@ -12477,15 +12544,21 @@ export default function App() {
             { type: 'separator', id: 'sep-col-ins' },
             {
               id: 'ins-col-left',
-              label: 'Insert column left',
+              label:
+                targetCols.length === 1
+                  ? 'Insert column left'
+                  : `Insert ${targetCols.length} columns left`,
               icon: <Columns3 className="h-3.5 w-3.5" />,
-              onSelect: () => insertColAt(minCol),
+              onSelect: () => insertColAt(minCol, targetCols.length),
             },
             {
               id: 'ins-col-right',
-              label: 'Insert column right',
+              label:
+                targetCols.length === 1
+                  ? 'Insert column right'
+                  : `Insert ${targetCols.length} columns right`,
               icon: <Columns3 className="h-3.5 w-3.5" />,
-              onSelect: () => insertColAt(maxCol + 1),
+              onSelect: () => insertColAt(maxCol + 1, targetCols.length),
             },
             {
               id: 'del-cols',
@@ -12594,15 +12667,21 @@ export default function App() {
             { type: 'separator', id: 'sep-row-ins' },
             {
               id: 'ins-row-above',
-              label: 'Insert row above',
+              label:
+                targetRows.length === 1
+                  ? 'Insert row above'
+                  : `Insert ${targetRows.length} rows above`,
               icon: <Rows3 className="h-3.5 w-3.5" />,
-              onSelect: () => insertRowAt(minRow),
+              onSelect: () => insertRowAt(minRow, targetRows.length),
             },
             {
               id: 'ins-row-below',
-              label: 'Insert row below',
+              label:
+                targetRows.length === 1
+                  ? 'Insert row below'
+                  : `Insert ${targetRows.length} rows below`,
               icon: <Rows3 className="h-3.5 w-3.5" />,
-              onSelect: () => insertRowAt(maxRow + 1),
+              onSelect: () => insertRowAt(maxRow + 1, targetRows.length),
             },
             {
               id: 'del-rows',

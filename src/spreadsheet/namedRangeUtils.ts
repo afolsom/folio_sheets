@@ -246,8 +246,10 @@ export function shiftNamedRangesOnInsertRow(
   namedRanges: NamedRange[] | undefined,
   sheetId: string,
   insertAt: number,
+  count = 1,
 ): NamedRange[] | undefined {
-  if (!namedRanges || namedRanges.length === 0) return namedRanges;
+  const n = Math.max(0, Math.floor(count));
+  if (!namedRanges || namedRanges.length === 0 || n === 0) return namedRanges;
   let changed = false;
   const next = namedRanges.map((nr) => {
     if (nr.sheetId !== sheetId) return nr;
@@ -257,8 +259,8 @@ export function shiftNamedRangesOnInsertRow(
     return {
       ...nr,
       range: {
-        minRow: insertAt <= minRow ? minRow + 1 : minRow,
-        maxRow: maxRow + 1,
+        minRow: insertAt <= minRow ? minRow + n : minRow,
+        maxRow: maxRow + n,
         minCol,
         maxCol,
       },
@@ -313,8 +315,10 @@ export function shiftNamedRangesOnInsertCol(
   namedRanges: NamedRange[] | undefined,
   sheetId: string,
   insertAt: number,
+  count = 1,
 ): NamedRange[] | undefined {
-  if (!namedRanges || namedRanges.length === 0) return namedRanges;
+  const n = Math.max(0, Math.floor(count));
+  if (!namedRanges || namedRanges.length === 0 || n === 0) return namedRanges;
   let changed = false;
   const next = namedRanges.map((nr) => {
     if (nr.sheetId !== sheetId) return nr;
@@ -326,8 +330,8 @@ export function shiftNamedRangesOnInsertCol(
       range: {
         minRow,
         maxRow,
-        minCol: insertAt <= minCol ? minCol + 1 : minCol,
-        maxCol: maxCol + 1,
+        minCol: insertAt <= minCol ? minCol + n : minCol,
+        maxCol: maxCol + n,
       },
     };
   });

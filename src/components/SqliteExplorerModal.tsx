@@ -14,6 +14,8 @@ import {
   GripVertical,
   Link2,
   ListChecks,
+  Maximize2,
+  Minimize2,
   Pencil,
   Play,
   Plus,
@@ -190,6 +192,64 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const [expandedTable, setExpandedTable] = useState<string | null>(null);
   const [rightMode, setRightMode] = useState<RightPaneMode>('query');
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true,
+  );
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return 280;
+    try {
+      const saved = Number(window.localStorage.getItem('foliosheets-sqlite-sidebar-width'));
+      if (Number.isFinite(saved) && saved >= 200 && saved <= 560) return Math.round(saved);
+    } catch {
+      // Ignore storage errors
+    }
+    return 280;
+  });
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  const sidebarResizeStartRef = useRef<{ startX: number; startW: number } | null>(null);
+  const latestSidebarWidthRef = useRef(sidebarWidth);
+  latestSidebarWidthRef.current = sidebarWidth;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarResizing) return;
+    const onMove = (e: PointerEvent) => {
+      const st = sidebarResizeStartRef.current;
+      if (!st) return;
+      const maxW = Math.min(560, Math.max(240, window.innerWidth - 360));
+      const next = Math.max(200, Math.min(maxW, Math.round(st.startW + (e.clientX - st.startX))));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      setSidebarResizing(false);
+      sidebarResizeStartRef.current = null;
+      try {
+        window.localStorage.setItem(
+          'foliosheets-sqlite-sidebar-width',
+          String(latestSidebarWidthRef.current),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [sidebarResizing]);
 
   useEffect(() => {
     if (!downloadMenuOpen) return;
@@ -992,11 +1052,17 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-1.5 sm:p-4"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] ${
+        isFullscreen ? 'p-0' : 'p-1.5 sm:p-4'
+      }`}
       onClick={onClose}
     >
       <div
-        className="flex h-[94vh] sm:h-[85vh] max-h-[800px] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+        className={`flex flex-col overflow-hidden bg-white ${
+          isFullscreen
+            ? 'h-full w-full max-w-none rounded-none border-0 shadow-none'
+            : 'h-[95vh] sm:h-[92vh] w-full max-w-[1440px] rounded-xl border border-slate-200 shadow-2xl'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -1160,6 +1226,19 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
             )}
             <button
               type="button"
+              onClick={() => setIsFullscreen((f) => !f)}
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 cursor-pointer"
+              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-4 w-4" />
+              ) : (
+                <Maximize2 className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={onClose}
               className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 cursor-pointer"
               aria-label="Close SQLite Explorer"
@@ -1304,9 +1383,16 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
             )}
           </div>
         ) : (
-          <div className="flex flex-1 flex-col md:flex-row min-h-0 overflow-hidden">
+          <div
+            className={`flex flex-1 flex-col md:flex-row min-h-0 overflow-hidden ${
+              sidebarResizing ? 'select-none cursor-col-resize' : ''
+            }`}
+          >
             {/* Left Pane: Tables & Schema */}
-            <aside className="flex max-h-44 md:max-h-none md:w-64 shrink-0 flex-col border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/60 overflow-hidden">
+            <aside
+              style={isDesktop ? { width: sidebarWidth } : undefined}
+              className="flex max-h-44 md:max-h-none shrink-0 flex-col border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/60 overflow-hidden"
+            >
               <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200/80">
                 <span className="text-xs font-semibold text-slate-700 truncate">
                   Tables & Views{' '}
@@ -1489,6 +1575,33 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                 )}
               </div>
             </aside>
+
+            {/* Desktop Sidebar Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize tables sidebar"
+              aria-valuemin={200}
+              aria-valuemax={560}
+              aria-valuenow={sidebarWidth}
+              title="Drag to resize sidebar · Double-click to reset"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                sidebarResizeStartRef.current = { startX: e.clientX, startW: sidebarWidth };
+                setSidebarResizing(true);
+              }}
+              onDoubleClick={() => {
+                setSidebarWidth(280);
+                try {
+                  window.localStorage.setItem('foliosheets-sqlite-sidebar-width', '280');
+                } catch {
+                  // Ignore storage errors
+                }
+              }}
+              className={`hidden md:block w-1.5 -mx-[3px] z-20 shrink-0 cursor-col-resize transition-colors ${
+                sidebarResizing ? 'bg-[#0D6E52]/55' : 'hover:bg-[#0D6E52]/30'
+              }`}
+            />
 
             {/* Right Pane: Mode Switch + Content */}
             <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-white">

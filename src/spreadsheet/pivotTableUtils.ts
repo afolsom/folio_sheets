@@ -2002,8 +2002,10 @@ export function shiftPivotsOnInsertCol(
   ownerSheetId: string,
   affectedSheetId: string,
   insertAt: number,
+  count = 1,
 ): SheetPivotTable[] | undefined {
-  if (!pivots || pivots.length === 0) return pivots;
+  const n = Math.max(0, Math.floor(count));
+  if (!pivots || pivots.length === 0 || n === 0) return pivots;
   let changed = false;
   const next = pivots.map((pivot) => {
     let nextAnchor = pivot.anchor;
@@ -2013,7 +2015,7 @@ export function shiftPivotsOnInsertCol(
 
     if (ownerSheetId === affectedSheetId) {
       if (insertAt <= pivot.anchor.col) {
-        nextAnchor = { row: pivot.anchor.row, col: pivot.anchor.col + 1 };
+        nextAnchor = { row: pivot.anchor.row, col: pivot.anchor.col + n };
         pivotChanged = true;
       }
       if (pivot.lastBounds && insertAt <= pivot.lastBounds.maxCol) {
@@ -2021,9 +2023,9 @@ export function shiftPivotsOnInsertCol(
           ...pivot.lastBounds,
           minCol:
             insertAt <= pivot.lastBounds.minCol
-              ? pivot.lastBounds.minCol + 1
+              ? pivot.lastBounds.minCol + n
               : pivot.lastBounds.minCol,
-          maxCol: pivot.lastBounds.maxCol + 1,
+          maxCol: pivot.lastBounds.maxCol + n,
         };
         pivotChanged = true;
       }
@@ -2040,8 +2042,8 @@ export function shiftPivotsOnInsertCol(
         range: {
           minRow: r.minRow,
           maxRow: r.maxRow,
-          minCol: insertAt <= r.minCol ? r.minCol + 1 : r.minCol,
-          maxCol: r.maxCol + 1,
+          minCol: insertAt <= r.minCol ? r.minCol + n : r.minCol,
+          maxCol: r.maxCol + n,
         },
       };
       pivotChanged = true;
@@ -2143,8 +2145,10 @@ export function shiftPivotsOnInsertRow(
   ownerSheetId: string,
   affectedSheetId: string,
   insertAt: number,
+  count = 1,
 ): SheetPivotTable[] | undefined {
-  if (!pivots || pivots.length === 0) return pivots;
+  const n = Math.max(0, Math.floor(count));
+  if (!pivots || pivots.length === 0 || n === 0) return pivots;
   let changed = false;
   const next = pivots.map((pivot) => {
     let nextAnchor = pivot.anchor;
@@ -2154,7 +2158,7 @@ export function shiftPivotsOnInsertRow(
 
     if (ownerSheetId === affectedSheetId) {
       if (insertAt <= pivot.anchor.row) {
-        nextAnchor = { row: pivot.anchor.row + 1, col: pivot.anchor.col };
+        nextAnchor = { row: pivot.anchor.row + n, col: pivot.anchor.col };
         pivotChanged = true;
       }
       if (pivot.lastBounds && insertAt <= pivot.lastBounds.maxRow) {
@@ -2162,9 +2166,9 @@ export function shiftPivotsOnInsertRow(
           ...pivot.lastBounds,
           minRow:
             insertAt <= pivot.lastBounds.minRow
-              ? pivot.lastBounds.minRow + 1
+              ? pivot.lastBounds.minRow + n
               : pivot.lastBounds.minRow,
-          maxRow: pivot.lastBounds.maxRow + 1,
+          maxRow: pivot.lastBounds.maxRow + n,
         };
         pivotChanged = true;
       }
@@ -2179,8 +2183,8 @@ export function shiftPivotsOnInsertRow(
       nextSource = {
         ...pivot.source,
         range: {
-          minRow: insertAt <= r.minRow ? r.minRow + 1 : r.minRow,
-          maxRow: r.maxRow + 1,
+          minRow: insertAt <= r.minRow ? r.minRow + n : r.minRow,
+          maxRow: r.maxRow + n,
           minCol: r.minCol,
           maxCol: r.maxCol,
         },

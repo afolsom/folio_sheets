@@ -66,6 +66,8 @@ interface FormatToolbarProps {
   onDeleteRow: () => void;
   onInsertCol: () => void;
   onDeleteCol: () => void;
+  selectedRowCount?: number;
+  selectedColCount?: number;
   onSetFreeze: (rows: number, cols: number) => void;
   filterActive: boolean;
   filterCount: number;
@@ -427,6 +429,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   onDeleteRow,
   onInsertCol,
   onDeleteCol,
+  selectedRowCount = 1,
+  selectedColCount = 1,
   onSetFreeze,
   filterActive,
   filterCount,
@@ -1362,7 +1366,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
             className="flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 hover:bg-slate-100 cursor-pointer"
           >
             <Rows3 className="h-3.5 w-3.5 text-slate-500" />
-            Insert row above
+            {selectedRowCount > 1 ? `Insert ${selectedRowCount} rows above` : 'Insert row above'}
           </button>
           <button
             type="button"
@@ -1385,7 +1389,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
             className="flex w-full items-center gap-2 px-3 py-2.5 sm:py-1.5 hover:bg-slate-100 cursor-pointer"
           >
             <Columns3 className="h-3.5 w-3.5 text-slate-500" />
-            Insert column left
+            {selectedColCount > 1 ? `Insert ${selectedColCount} columns left` : 'Insert column left'}
           </button>
           <button
             type="button"

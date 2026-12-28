@@ -746,19 +746,21 @@ export function evaluateConditionalFormats(
 export function shiftConditionalFormatsOnInsertRow(
   rules: ConditionalFormatRule[] | undefined,
   insertAt: number,
+  count = 1,
 ): ConditionalFormatRule[] | undefined {
-  if (!rules || rules.length === 0) return rules;
+  const n = Math.max(0, Math.floor(count));
+  if (!rules || rules.length === 0 || n === 0) return rules;
   return rules.map((rule) => {
     const r = rule.range;
     const nextRange: NormalizedRange = {
       ...r,
-      minRow: insertAt <= r.minRow ? r.minRow + 1 : r.minRow,
-      maxRow: insertAt <= r.maxRow ? r.maxRow + 1 : r.maxRow,
+      minRow: insertAt <= r.minRow ? r.minRow + n : r.minRow,
+      maxRow: insertAt <= r.maxRow ? r.maxRow + n : r.maxRow,
     };
     const shouldShiftRef = !rule.refNamedRange && !rule.refSheetId && rule.refCell;
     const nextRef =
       shouldShiftRef && rule.refCell && insertAt <= rule.refCell.row
-        ? { row: rule.refCell.row + 1, col: rule.refCell.col }
+        ? { row: rule.refCell.row + n, col: rule.refCell.col }
         : rule.refCell;
     return { ...rule, range: nextRange, ...(nextRef ? { refCell: nextRef } : {}) };
   });
@@ -794,19 +796,21 @@ export function shiftConditionalFormatsOnDeleteRow(
 export function shiftConditionalFormatsOnInsertCol(
   rules: ConditionalFormatRule[] | undefined,
   insertAt: number,
+  count = 1,
 ): ConditionalFormatRule[] | undefined {
-  if (!rules || rules.length === 0) return rules;
+  const n = Math.max(0, Math.floor(count));
+  if (!rules || rules.length === 0 || n === 0) return rules;
   return rules.map((rule) => {
     const r = rule.range;
     const nextRange: NormalizedRange = {
       ...r,
-      minCol: insertAt <= r.minCol ? r.minCol + 1 : r.minCol,
-      maxCol: insertAt <= r.maxCol ? r.maxCol + 1 : r.maxCol,
+      minCol: insertAt <= r.minCol ? r.minCol + n : r.minCol,
+      maxCol: insertAt <= r.maxCol ? r.maxCol + n : r.maxCol,
     };
     const shouldShiftRef = !rule.refNamedRange && !rule.refSheetId && rule.refCell;
     const nextRef =
       shouldShiftRef && rule.refCell && insertAt <= rule.refCell.col
-        ? { row: rule.refCell.row, col: rule.refCell.col + 1 }
+        ? { row: rule.refCell.row, col: rule.refCell.col + n }
         : rule.refCell;
     return { ...rule, range: nextRange, ...(nextRef ? { refCell: nextRef } : {}) };
   });

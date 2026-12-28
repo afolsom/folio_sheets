@@ -131,12 +131,14 @@ export function expandRangeForMerges(
 export function shiftMergesOnInsertRow(
   merges: NormalizedRange[] | undefined,
   insertAt: number,
+  count = 1,
 ): NormalizedRange[] | undefined {
-  if (!merges || merges.length === 0) return merges;
+  const n = Math.max(0, Math.floor(count));
+  if (!merges || merges.length === 0 || n === 0) return merges;
   return merges.map((m) => ({
     ...m,
-    minRow: insertAt <= m.minRow ? m.minRow + 1 : m.minRow,
-    maxRow: insertAt <= m.maxRow ? m.maxRow + 1 : m.maxRow,
+    minRow: insertAt <= m.minRow ? m.minRow + n : m.minRow,
+    maxRow: insertAt <= m.maxRow ? m.maxRow + n : m.maxRow,
   }));
 }
 
@@ -160,12 +162,14 @@ export function shiftMergesOnDeleteRow(
 export function shiftMergesOnInsertCol(
   merges: NormalizedRange[] | undefined,
   insertAt: number,
+  count = 1,
 ): NormalizedRange[] | undefined {
-  if (!merges || merges.length === 0) return merges;
+  const n = Math.max(0, Math.floor(count));
+  if (!merges || merges.length === 0 || n === 0) return merges;
   return merges.map((m) => ({
     ...m,
-    minCol: insertAt <= m.minCol ? m.minCol + 1 : m.minCol,
-    maxCol: insertAt <= m.maxCol ? m.maxCol + 1 : m.maxCol,
+    minCol: insertAt <= m.minCol ? m.minCol + n : m.minCol,
+    maxCol: insertAt <= m.maxCol ? m.maxCol + n : m.maxCol,
   }));
 }
 
