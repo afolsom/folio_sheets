@@ -1880,16 +1880,22 @@ export default function App() {
           ? initialRoots.find((r) => r.id === initialActiveRootId) ?? null
           : null;
         const savedHandle = matchedActiveRoot?.handle ?? legacySavedHandle ?? null;
+        const isMobileSession =
+          typeof window !== 'undefined' &&
+          (window.matchMedia('(max-width: 767px)').matches ||
+            window.matchMedia('(pointer: coarse)').matches ||
+            /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
+        const skipAutoReopenLocalRoot = isMobileSession && !initialTarget;
         if (active) {
           setSavedRoots(initialRoots);
-          setActiveRootId(initialActiveRootId);
+          setActiveRootId(skipAutoReopenLocalRoot ? null : initialActiveRootId);
         }
         if (initialRoots.length > 0 && supportsLocalFolderAccess()) {
           void requestPersistentStorage();
         }
         let activePendingHandle: FileSystemDirectoryHandle | null = null;
 
-        if (savedHandle) {
+        if (savedHandle && !skipAutoReopenLocalRoot) {
           if (!supportsLocalFolderAccess()) {
             // Clear stale active handle on browsers that don't support local folder access
             // (prevents endless reconnect prompts from blocking share links on mobile).
@@ -6242,6 +6248,20 @@ export default function App() {
   const handleOpenSqliteToolbar = useCallback(() => setSqliteOpen(true), []);
   const handleImportCsvToolbar = useCallback(() => csvInputRef.current?.click(), []);
   const handleCloseMobileSidebar = useCallback(() => setSidebarOpen(false), []);
+  const handleReturnHome = useCallback(() => {
+    if (activeSqlDocRef.current?.isDirty) {
+      void handleSaveSqlDoc(activeSqlDocRef.current);
+    }
+    if (docRef.current?.isDirty && !docRef.current.isPreview) {
+      void saveDocumentRef.current?.(docRef.current);
+    }
+    setActiveSqlDoc(null);
+    setEditingCell(null);
+    setOpenFilterMenu(null);
+    setOpenTableFormatMenu(null);
+    setCellDropdownPopover(null);
+    setShowHome(true);
+  }, [handleSaveSqlDoc]);
   const handleOpenDataEntry = useCallback(() => setDataEntryOpen(true), []);
   const handleSidebarReconnect = useCallback(() => void handleReconnectFolder(), [handleReconnectFolder]);
   const handleSidebarConnectLocal = useCallback(() => void handleConnectLocalFolder(), [handleConnectLocalFolder]);
@@ -9773,20 +9793,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => {
-              if (activeSqlDocRef.current?.isDirty) {
-                void handleSaveSqlDoc(activeSqlDocRef.current);
-              }
-              if (docRef.current?.isDirty && !docRef.current.isPreview) {
-                void saveDocumentRef.current?.(docRef.current);
-              }
-              setActiveSqlDoc(null);
-              setEditingCell(null);
-              setOpenFilterMenu(null);
-              setOpenTableFormatMenu(null);
-              setCellDropdownPopover(null);
-              setShowHome(true);
-            }}
+            onClick={handleReturnHome}
             className="flex items-center gap-2 min-w-0 rounded-md px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             title="Return to Home"
             aria-label="Return to FolioSheets Home"
@@ -10052,6 +10059,7 @@ export default function App() {
           onOpenDataEntry={handleOpenDataEntry}
           onOpenSqlite={handleOpenSqliteToolbar}
           onImportCsv={handleImportCsvToolbar}
+          onReturnHome={handleReturnHome}
         />
 
         {/* Spreadsheet Viewport (with optional side-by-side Split Screen & drag drop zones) */}

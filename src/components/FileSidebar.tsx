@@ -12,6 +12,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Home,
   Link2,
   ListPlus,
   MoreHorizontal,
@@ -68,6 +69,7 @@ interface FileSidebarProps {
   onOpenDataEntry?: () => void;
   onOpenSqlite?: () => void;
   onImportCsv?: () => void;
+  onReturnHome?: () => void;
 }
 
 export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
@@ -102,6 +104,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
   onOpenDataEntry,
   onOpenSqlite,
   onImportCsv,
+  onReturnHome,
 }) => {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['Templates']));
   const [menuPath, setMenuPath] = useState<string | null>(null);
@@ -541,6 +544,21 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
         className="relative border-b border-slate-200 px-2 py-2"
       >
         <div className="flex items-center gap-1">
+          {onReturnHome && (
+            <button
+              type="button"
+              onClick={() => {
+                setRootPickerOpen(false);
+                onCloseMobile();
+                onReturnHome();
+              }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-[#0D6E52] transition-colors cursor-pointer"
+              title="Home"
+              aria-label="Return to Home"
+            >
+              <Home className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setRootPickerOpen((prev) => !prev)}
