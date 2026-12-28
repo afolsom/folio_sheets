@@ -2134,6 +2134,147 @@ export function shiftPivotsOnDeleteCol(
 }
 
 /**
+ * Shifts pivot table anchors, rendered bounds, and range-based sources when a row
+ * is inserted at `insertAt` on `affectedSheetId`.
+ * Pure and reference-stable: returns the original `pivots` array if nothing changes.
+ */
+export function shiftPivotsOnInsertRow(
+  pivots: SheetPivotTable[] | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  insertAt: number,
+): SheetPivotTable[] | undefined {
+  if (!pivots || pivots.length === 0) return pivots;
+  let changed = false;
+  const next = pivots.map((pivot) => {
+    let nextAnchor = pivot.anchor;
+    let nextLastBounds = pivot.lastBounds;
+    let nextSource = pivot.source;
+    let pivotChanged = false;
+
+    if (ownerSheetId === affectedSheetId) {
+      if (insertAt <= pivot.anchor.row) {
+        nextAnchor = { row: pivot.anchor.row + 1, col: pivot.anchor.col };
+        pivotChanged = true;
+      }
+      if (pivot.lastBounds && insertAt <= pivot.lastBounds.maxRow) {
+        nextLastBounds = {
+          ...pivot.lastBounds,
+          minRow:
+            insertAt <= pivot.lastBounds.minRow
+              ? pivot.lastBounds.minRow + 1
+              : pivot.lastBounds.minRow,
+          maxRow: pivot.lastBounds.maxRow + 1,
+        };
+        pivotChanged = true;
+      }
+    }
+
+    if (
+      pivot.source.kind === 'range' &&
+      pivot.source.sheetId === affectedSheetId &&
+      insertAt <= pivot.source.range.maxRow
+    ) {
+      const r = pivot.source.range;
+      nextSource = {
+        ...pivot.source,
+        range: {
+          minRow: insertAt <= r.minRow ? r.minRow + 1 : r.minRow,
+          maxRow: r.maxRow + 1,
+          minCol: r.minCol,
+          maxCol: r.maxCol,
+        },
+      };
+      pivotChanged = true;
+    }
+
+    if (!pivotChanged) return pivot;
+    changed = true;
+    return {
+      ...pivot,
+      anchor: nextAnchor,
+      lastBounds: nextLastBounds,
+      source: nextSource,
+    };
+  });
+  return changed ? next : pivots;
+}
+
+/**
+ * Shifts pivot table anchors, rendered bounds, and range-based sources when a row
+ * is deleted at `delAt` on `affectedSheetId`.
+ * Pure and reference-stable: returns the original `pivots` array if nothing changes.
+ */
+export function shiftPivotsOnDeleteRow(
+  pivots: SheetPivotTable[] | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  delAt: number,
+): SheetPivotTable[] | undefined {
+  if (!pivots || pivots.length === 0) return pivots;
+  let changed = false;
+  const next = pivots.map((pivot) => {
+    let nextAnchor = pivot.anchor;
+    let nextLastBounds = pivot.lastBounds;
+    let nextSource = pivot.source;
+    let pivotChanged = false;
+
+    if (ownerSheetId === affectedSheetId) {
+      if (delAt < pivot.anchor.row) {
+        nextAnchor = { row: pivot.anchor.row - 1, col: pivot.anchor.col };
+        pivotChanged = true;
+      }
+      if (pivot.lastBounds && delAt <= pivot.lastBounds.maxRow) {
+        const minRow =
+          delAt < pivot.lastBounds.minRow
+            ? pivot.lastBounds.minRow - 1
+            : pivot.lastBounds.minRow;
+        const maxRow = pivot.lastBounds.maxRow - 1;
+        nextLastBounds =
+          maxRow >= minRow ? { ...pivot.lastBounds, minRow, maxRow } : undefined;
+        pivotChanged = true;
+      }
+    }
+
+    if (
+      pivot.source.kind === 'range' &&
+      pivot.source.sheetId === affectedSheetId &&
+      delAt <= pivot.source.range.maxRow
+    ) {
+      const r = pivot.source.range;
+      if (delAt === r.minRow && delAt === r.maxRow) {
+        const row = Math.max(0, r.minRow > 0 ? r.minRow - 1 : 0);
+        nextSource = {
+          ...pivot.source,
+          range: { minRow: row, maxRow: row, minCol: r.minCol, maxCol: r.maxCol },
+        };
+      } else {
+        nextSource = {
+          ...pivot.source,
+          range: {
+            minRow: delAt < r.minRow ? r.minRow - 1 : r.minRow,
+            maxRow: r.maxRow - 1,
+            minCol: r.minCol,
+            maxCol: r.maxCol,
+          },
+        };
+      }
+      pivotChanged = true;
+    }
+
+    if (!pivotChanged) return pivot;
+    changed = true;
+    return {
+      ...pivot,
+      anchor: nextAnchor,
+      lastBounds: nextLastBounds,
+      source: nextSource,
+    };
+  });
+  return changed ? next : pivots;
+}
+
+/**
  * Recomputes and materializes every pivot table in the workbook directly into its worksheet cells.
  * Pure and reference-stable: returns the exact same `wb` object if no pivot cells or bounds changed.
  */

@@ -289,7 +289,9 @@ import {
   getPivotBounds,
   pivotResultToMatrix,
   shiftPivotsOnDeleteCol,
+  shiftPivotsOnDeleteRow,
   shiftPivotsOnInsertCol,
+  shiftPivotsOnInsertRow,
   syncAllPivotsInWorkbook,
   syncTableMetricReferences,
   type PivotComputationResult,
@@ -7223,7 +7225,16 @@ export default function App() {
           ...wb,
           ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
           sheets: wb.sheets.map((sheet) => {
-            if (sheet.id !== activeId) return sheet;
+            if (sheet.id !== activeId) {
+              const shiftedPivots = shiftPivotsOnInsertRow(
+                sheet.pivots,
+                sheet.id,
+                activeId,
+                insertAt,
+              );
+              if (shiftedPivots === sheet.pivots) return sheet;
+              return { ...sheet, pivots: shiftedPivots };
+            }
             const cells: Record<string, CellData> = {};
             for (const [k, v] of Object.entries(sheet.cells)) {
               const ref = parseCellRef(k);
@@ -7251,6 +7262,7 @@ export default function App() {
             }
             const merges = shiftMergesOnInsertRow(sheet.merges, insertAt);
             const tables = shiftTablesOnInsertRow(sheet.tables, insertAt, shiftFormula);
+            const pivots = shiftPivotsOnInsertRow(sheet.pivots, sheet.id, activeId, insertAt);
             const conditionalFormats = shiftConditionalFormatsOnInsertRow(
               sheet.conditionalFormats,
               insertAt,
@@ -7278,6 +7290,7 @@ export default function App() {
               autoFilter,
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
+              ...(pivots ? { pivots } : { pivots: undefined }),
               ...(conditionalFormats
                 ? { conditionalFormats }
                 : { conditionalFormats: undefined }),
@@ -7325,7 +7338,19 @@ export default function App() {
           ...wb,
           ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
           sheets: wb.sheets.map((sheet) => {
-            if (sheet.id !== activeId) return sheet;
+            if (sheet.id !== activeId) {
+              let shiftedPivots = sheet.pivots;
+              for (const delAt of validDesc) {
+                shiftedPivots = shiftPivotsOnDeleteRow(
+                  shiftedPivots,
+                  sheet.id,
+                  activeId,
+                  delAt,
+                );
+              }
+              if (shiftedPivots === sheet.pivots) return sheet;
+              return { ...sheet, pivots: shiftedPivots };
+            }
             // Single-pass cell & rowHeight remap: O(cellCount) regardless of how many rows are deleted
             const cells: Record<string, CellData> = {};
             for (const [k, v] of Object.entries(sheet.cells)) {
@@ -7343,6 +7368,7 @@ export default function App() {
             let autoFilter = sheet.autoFilter;
             let merges = sheet.merges;
             let tables = sheet.tables;
+            let pivots = sheet.pivots;
             let conditionalFormats = sheet.conditionalFormats;
             for (const delAt of validDesc) {
               if (autoFilter) {
@@ -7360,6 +7386,7 @@ export default function App() {
               }
               merges = shiftMergesOnDeleteRow(merges, delAt);
               tables = shiftTablesOnDeleteRow(tables, delAt, shiftFormula);
+              pivots = shiftPivotsOnDeleteRow(pivots, sheet.id, activeId, delAt);
               conditionalFormats = shiftConditionalFormatsOnDeleteRow(conditionalFormats, delAt);
             }
             const nextSheetRowCount = Math.max(10, sheet.rowCount - validAsc.length);
@@ -7377,6 +7404,7 @@ export default function App() {
               autoFilter,
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
+              ...(pivots ? { pivots } : { pivots: undefined }),
               ...(conditionalFormats
                 ? { conditionalFormats }
                 : { conditionalFormats: undefined }),
