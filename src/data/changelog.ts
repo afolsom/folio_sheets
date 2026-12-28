@@ -18,6 +18,92 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'unified-dark-mode-and-save',
+    title: 'Unified Dark Mode & Single Top Save Button for SQL IDE',
+    date: 'Dec 28, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Streamlined the SQL IDE to share the app’s single dark/light mode toggle and single top-bar Save button.',
+    highlights: [
+      'Removed the separate SQL IDE theme button so the SQL editor, split SQL panes, and .sql link previews all follow the main dark/light toggle with refined contrast.',
+      'Removed the duplicate Save button inside the SQL IDE toolbar; the top Save button now saves whichever file is active in the main editor (workbook or .sql) with live saved/saving feedback.',
+      'Secondary split-screen panes retain a compact Save button on their header whenever a side file has unsaved changes.',
+    ],
+  },
+  {
+    id: 'sql-split-screen-and-pane-controls',
+    title: 'Unified Split Screen for Workbooks & .sql Files',
+    date: 'Dec 28, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Drag workbooks or .sql query files into split view and always swap, expand, or close either pane cleanly.',
+    highlights: [
+      'Both workbook files and .sql files can now be dragged from the sidebar onto the left or right edge to open side by side.',
+      'Both the primary and secondary panes display a matching, always-visible header bar with Swap sides, Keep full screen, and Close controls; closing the primary pane automatically promotes the other file to full screen.',
+      'Closing split view no longer stalls on slow or failed saves, and you can also close split view directly from the sidebar split indicator or its row and right-click menus.',
+    ],
+  },
+  {
+    id: 'sqlite-editor-fullscreen-resizable-sidebars',
+    title: 'Larger Fullscreen SQLite Editor & Resizable Sidebars',
+    date: 'Dec 28, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Expanded the SQLite Database Editor workspace and added draggable, saved sidebar widths across SQL tools.',
+    highlights: [
+      'Increased the SQLite Database Editor modal size and added a fullscreen toggle for working comfortably with wide tables and queries.',
+      'Added draggable sidebar resizing in both the SQLite Database Editor and the SQL IDE, remembering your preferred width across sessions.',
+    ],
+  },
+  {
+    id: 'multi-row-column-insert',
+    title: 'Insert Multiple Rows & Columns from Selection',
+    date: 'Dec 28, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Inserting rows or columns now matches the number of selected rows or columns automatically.',
+    highlights: [
+      'Toolbar buttons and right-click menus insert N rows or N columns based on your active selection count.',
+      'Automatically shifts formulas, merged cells, structured tables, pivot tables, named ranges, and conditional formatting rules for the full inserted count.',
+    ],
+  },
+  {
+    id: 'cf-compare-cell-named-ranges',
+    title: 'Conditional Formatting Named Cells & Picker Fix',
+    date: 'Dec 28, 2026',
+    category: 'Analysis',
+    summary:
+      'Fixed cell picking inside Compare to cell rules and added support for named cells and ranges.',
+    highlights: [
+      'Resolved issues when picking a target comparison cell directly from the grid inside Conditional Formatting rules.',
+      'Compare to cell rules now accept workbook named cells and ranges alongside standard A1 references.',
+    ],
+  },
+  {
+    id: 'chart-blank-filtering-and-pivot-switch',
+    title: 'Chart Blank Filtering & Seamless Pivot Switching',
+    date: 'Dec 28, 2026',
+    category: 'Analysis',
+    summary:
+      'Cleaner charts by default with optional blank controls, plus faster switching when editing multiple pivot tables.',
+    highlights: [
+      'Charts now exclude blank, empty, or "" X-axis entries and series with blank headers by default, with toggles to turn them back on anytime.',
+      'Clicking another pivot table while the Pivot Editor drawer is open automatically switches the settings panel to the newly selected pivot.',
+    ],
+  },
+  {
+    id: 'sidebar-home-and-mobile-startup',
+    title: 'Sidebar Home Button & Cleaner Mobile Startup',
+    date: 'Dec 28, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Added a quick Home button in the sidebar and stopped unsolicited folder-access prompts on mobile launch.',
+    highlights: [
+      'Added a Home button at the top left of the file sidebar to jump back to the Home page from anywhere in the workspace.',
+      'On mobile, starting a new session opens directly to the Home page so you only grant folder access when you choose a folder to open.',
+    ],
+  },
+  {
     id: 'pivot-row-shift',
     title: 'Pivot Tables Shift on Row Insert & Delete',
     date: 'Dec 27, 2026',

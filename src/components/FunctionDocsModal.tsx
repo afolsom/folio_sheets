@@ -101,6 +101,7 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Work with real SQLite .db / .sqlite files offline right in the browser, inspect table relationships, edit schemas, and sync query results into sheets.',
     steps: [
       'Click SQLite next to Data Entry in the sidebar (or Data Entry → SQLite Editor) to connect a local database file, open one from your workspace, or create a new database.',
+      'Drag the sidebar divider to resize the table list (your width is saved), and click the fullscreen toggle in the modal header to maximize the larger SQLite editor across the screen.',
       'Browse tables, edit records, run custom SQL queries (or click Choose .sql file… to load a saved query file), or open Edit Table to adjust table schemas and configure relational lookup fields.',
       'Switch to Relational Map to visualize tables and their foreign-key connections, and click any table to jump into editing its schema.',
       'Insert query results into the active sheet or a new sheet as a structured table so formulas, pivots, and charts can reference them.',
@@ -115,16 +116,17 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     title: 'SQLite IDE & .sql Query Files',
     category: 'Data Entry',
     summary:
-      'Create, edit, organize, and execute standalone .sql files in a full offline SQLite IDE, then reuse them to insert or refresh workbook tables.',
+      'Create, edit, organize, and execute standalone .sql files in a full offline SQLite IDE—including side-by-side split view with workbooks—then reuse them to insert or refresh workbook tables.',
     steps: [
-      'Create or open any .sql file from the file sidebar (or connect a local folder containing .sql files) to launch the built-in SQL IDE.',
+      'Create or open any .sql file from the file sidebar (or drag a .sql file onto the left or right edge of the canvas for split screen alongside a workbook) to launch the built-in SQL IDE.',
       'Connect a SQLite database in the IDE header, then write queries with SQLite syntax highlighting, autocomplete (Ctrl/Cmd+Space), formatting (Ctrl/Cmd+Shift+F), Find & Replace, commenting (Ctrl/Cmd+/), line moving (Alt+ArrowUp/Down), word wrap, and adjustable font size.',
-      'Use the left sidebar tabs to browse the database Schema, insert starter Snippets, or revisit recent query History.',
+      'Use the resizable left sidebar tabs (width persists across sessions) to browse the database Schema, insert starter Snippets, or revisit recent query History.',
       'Run the selection or statement at the cursor with Ctrl/Cmd+Enter (or run all statements with Ctrl/Cmd+Shift+Enter). Drag the divider to resize the output viewer, search or sort results, paginate large outputs, click column headers to copy field names into the editor, or export to CSV/JSON.',
       'Inside a workbook, click the .sql button on the second toolbar row (or Choose .sql file… inside the query inspector) to run a .sql file into a sheet or link it as a table’s saved refresh query.',
     ],
     tips: [
-      'Everything works completely offline with no account sign-in required; .sql files save directly to your Browser Workspace or connected local folder (Ctrl/Cmd+S).',
+      'The SQL IDE automatically follows the single app-wide Dark/Light toggle and single top-bar Save button (Ctrl/Cmd+S), while secondary split panes keep a compact Save button on their header for unsaved side edits.',
+      'Everything works completely offline with no account sign-in required; .sql files save directly to your Browser Workspace or connected local folder.',
       'Duplicate field names in query output trigger a warning before inserting results as a structured table.',
     ],
   },
@@ -161,6 +163,7 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     ],
     tips: [
       'Pivot outputs are written as real numeric cells on the sheet, so charts and formulas can reference them directly.',
+      'Clicking another pivot table while the Pivot Editor drawer is open automatically switches the settings panel to the newly selected pivot.',
       'Pivot anchors, rendered bounds, and range-based sources (including cross-sheet references) automatically shift when rows or columns are inserted or deleted.',
       'When pasting a copy, FolioSheets automatically suggests an open location and checks the full footprint so you do not overwrite the original or neighboring pivots.',
     ],
@@ -307,11 +310,11 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Visually highlight thresholds, trends, duplicates, and relative cell comparisons directly on your worksheets.',
     steps: [
       'Select a range and click Conditional on the second toolbar row to open the conditional formatting manager (it shows your live rule count when rules exist).',
-      'Pick a rule type: Cell value (compare to a number or text), Compare to cell (relative reference that carries down with each row), Color scale (gradient heat map), Data bars (in-cell horizontal bars), Duplicate rows (highlight full matching rows), Duplicate values, or Unique values.',
+      'Pick a rule type: Cell value (compare to a number or text), Compare to cell (pick a cell directly or enter a named cell/range with relative offsets that carry down each row), Color scale (gradient heat map), Data bars (in-cell horizontal bars), Duplicate rows (highlight full matching rows), Duplicate values, or Unique values.',
       'Customize colors, thresholds, or the target comparison cell, then toggle rules on/off, duplicate them, or adjust the range anytime.',
     ],
     tips: [
-      'Compare to cell rules use relative row/column offsets so comparing B2 to C2 across B2:B20 evaluates each row against its own partner cell.',
+      'Compare to cell rules support both standard relative A1 references (so comparing B2 to C2 across B2:B20 evaluates each row against its partner cell) and workbook named cells.',
       'Rules automatically shift when rows or columns are inserted or deleted.',
     ],
   },
@@ -339,7 +342,7 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Right-click cells, column or row headers, the top-left corner, worksheet tabs, floating charts, or sidebar files and folders for context-aware actions.',
     ],
     tips: [
-      'Multi-row and multi-column selections apply formatting and delete commands across all selected headers at once.',
+      'Multi-row and multi-column selections apply formatting, delete, and insert commands across all selected headers at once—inserting adds the exact number of rows or columns you have selected and shifts formulas, tables, pivots, merges, named ranges, and conditional rules.',
     ],
   },
   {
@@ -355,6 +358,7 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Drag chart cards anywhere on the canvas, resize them from the corner handle, or right-click a chart to edit, duplicate, or delete it.',
     ],
     tips: [
+      'By default, charts hide blank/empty/"" X-axis entries and series with blank headers—use the chart settings toggles whenever you want to include them.',
       'Table-mode calculated charts stay live as your structured table grows or as linked saved metrics are updated.',
     ],
   },
@@ -381,10 +385,11 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Organize workbooks cleanly with draggable tabs, hidden file extensions, dark mode, split view, local folder sync, and offline PWA support.',
     steps: [
       'Use + Dashboard and the blue + Sheet buttons at the bottom of the workbook to add tabs. Drag tabs left or right on desktop—or press and hold briefly on touch screens—to reorder them.',
-      'Drag any spreadsheet file from the sidebar onto the left or right edge of the canvas to open two workbooks side by side.',
-      'Use the root folder switcher at the top of the sidebar to stay in the offline Browser Workspace or connect up to 5 local disk folders (Chrome and Edge), and toggle Dark/Light mode from the top bar.',
+      'Drag any workbook or .sql file from the sidebar onto the left or right edge of the canvas to edit side by side. Both split panes show a slim header bar to swap sides, keep a pane full screen, or close either pane (closing the primary pane promotes the other file automatically), and you can also close split view from the sidebar.',
+      'Use the Home button at the top left of the sidebar to return to the Home page, use the root folder switcher to open the offline Browser Workspace or connect up to 5 local folders (Chrome and Edge), and use the single top-bar toggle for Dark/Light mode and the single top Save button for your active file.',
     ],
     tips: [
+      'On mobile, new sessions start on the Home page without prompting to reopen a previous folder—you only grant access when you pick a folder.',
       'Workbook file extensions are hidden in the sidebar for a cleaner list while remaining intact on disk so other apps can read them (.csv, .tsv, .db, and .sql extensions stay visible, and full names appear on hover).',
       'All workbooks and calculations run locally with no account required, and the app can be installed for offline use.',
     ],
