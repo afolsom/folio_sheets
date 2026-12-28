@@ -257,16 +257,20 @@ import type {
 } from './spreadsheet/types';
 import {
   NEW_SHEET_DEST_ID,
+  checkPivotDestinationOverlap,
   clearPivotFromSheet,
   clonePivotTable,
   createPivotId,
   findPivotAt,
   getPivotBounds,
   pivotResultToMatrix,
+  shiftPivotsOnDeleteCol,
+  shiftPivotsOnInsertCol,
   syncAllPivotsInWorkbook,
   syncTableMetricReferences,
   type PivotComputationResult,
 } from './spreadsheet/pivotTableUtils';
+import { moveSheetRange } from './spreadsheet/moveRangeUtils';
 import {
   TABLE_THEME_LIST,
   applyColumnDropdownsForRows,
@@ -5595,6 +5599,48 @@ export default function App() {
     },
     [doc, updateWorkbook, showToast],
   );
+  const handleGridMovePivot = useCallback(
+    (pivotId: string, anchor: CellAddress) => {
+      if (!activeSheet || activeSheet.dashboard) return;
+      const pivot = activeSheet.pivots?.find((p) => p.id === pivotId);
+      if (!pivot) return;
+      const pb = getPivotBounds(pivot);
+      const projected = {
+        minRow: anchor.row,
+        minCol: anchor.col,
+        maxRow: anchor.row + (pb.maxRow - pb.minRow),
+        maxCol: anchor.col + (pb.maxCol - pb.minCol),
+      };
+      if (anchor.row === pb.minRow && anchor.col === pb.minCol) return;
+      const check = checkPivotDestinationOverlap(activeSheet, anchor, pivotId, projected);
+      if (check.overlapsPivot) {
+        showToast(`Can't overlap pivot table "${check.overlapsPivot.name}".`);
+        return;
+      }
+      handleMovePivot(pivotId, activeSheet.id, anchor);
+    },
+    [activeSheet, handleMovePivot, showToast],
+  );
+  const handleMoveRange = useCallback(
+    (src: NormalizedRange, destAnchor: CellAddress) => {
+      if (!activeSheet || activeSheet.dashboard) return;
+      const res = moveSheetRange(activeSheet, src, destAnchor);
+      if (!res.ok) {
+        showToast(res.reason);
+        return;
+      }
+      if (res.dest.minRow === src.minRow && res.dest.minCol === src.minCol) return;
+      updateActiveSheet((sheet) => {
+        const applied = moveSheetRange(sheet, src, destAnchor);
+        return applied.ok ? applied.sheet : sheet;
+      });
+      setSelection({
+        start: { row: res.dest.minRow, col: res.dest.minCol },
+        end: { row: res.dest.maxRow, col: res.dest.maxCol },
+      });
+    },
+    [activeSheet, updateActiveSheet, showToast],
+  );
   const handleOpenChangePivotSource = useCallback((pivot: SheetPivotTable) => {
     setPivotModalState({
       open: true,
@@ -6967,7 +7013,16 @@ export default function App() {
           ...wb,
           ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
           sheets: wb.sheets.map((sheet) => {
-            if (sheet.id !== activeId) return sheet;
+            if (sheet.id !== activeId) {
+              const shiftedPivots = shiftPivotsOnInsertCol(
+                sheet.pivots,
+                sheet.id,
+                activeId,
+                insertAt,
+              );
+              if (shiftedPivots === sheet.pivots) return sheet;
+              return { ...sheet, pivots: shiftedPivots };
+            }
             const cells: Record<string, CellData> = {};
             for (const [k, v] of Object.entries(sheet.cells)) {
               const ref = parseCellRef(k);
@@ -7000,6 +7055,7 @@ export default function App() {
             }
             const merges = shiftMergesOnInsertCol(sheet.merges, insertAt);
             const tables = shiftTablesOnInsertCol(sheet.tables, insertAt);
+            const pivots = shiftPivotsOnInsertCol(sheet.pivots, sheet.id, activeId, insertAt);
             return {
               ...sheet,
               colCount: sheet.colCount + 1,
@@ -7008,6 +7064,7 @@ export default function App() {
               autoFilter,
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
+              ...(pivots ? { pivots } : { pivots: undefined }),
             };
           }),
         };
@@ -7071,7 +7128,19 @@ export default function App() {
           ...wb,
           ...(nextNamedRanges ? { namedRanges: nextNamedRanges } : {}),
           sheets: wb.sheets.map((sheet) => {
-            if (sheet.id !== activeId) return sheet;
+            if (sheet.id !== activeId) {
+              let shiftedPivots = sheet.pivots;
+              for (const delAt of validDesc) {
+                shiftedPivots = shiftPivotsOnDeleteCol(
+                  shiftedPivots,
+                  sheet.id,
+                  activeId,
+                  delAt,
+                );
+              }
+              if (shiftedPivots === sheet.pivots) return sheet;
+              return { ...sheet, pivots: shiftedPivots };
+            }
             // Single-pass cell & colWidth remap: O(cellCount) regardless of how many columns are deleted
             const cells: Record<string, CellData> = {};
             for (const [k, v] of Object.entries(sheet.cells)) {
@@ -7089,6 +7158,7 @@ export default function App() {
             let autoFilter = sheet.autoFilter;
             let merges = sheet.merges;
             let tables = sheet.tables;
+            let pivots = sheet.pivots;
             for (const delAt of validDesc) {
               if (autoFilter) {
                 const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
@@ -7111,6 +7181,7 @@ export default function App() {
               }
               merges = shiftMergesOnDeleteCol(merges, delAt);
               tables = shiftTablesOnDeleteCol(tables, delAt);
+              pivots = shiftPivotsOnDeleteCol(pivots, sheet.id, activeId, delAt);
             }
             const nextSheetColCount = Math.max(5, sheet.colCount - validAsc.length);
             const prevFrozenCols = sheet.frozenCols ?? 0;
@@ -7128,6 +7199,7 @@ export default function App() {
               autoFilter,
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
+              ...(pivots ? { pivots } : { pivots: undefined }),
             };
           }),
         };
@@ -10076,6 +10148,8 @@ export default function App() {
                 onResizeCol={handleResizeCol}
                 onResizeRow={handleResizeRow}
                 onFillRange={handleFillRange}
+                onMoveRange={handleMoveRange}
+                onMovePivot={handleGridMovePivot}
                 onRequestExpandRows={handleExpandRows}
                 onRequestExpandCols={handleExpandCols}
                 selectedChartId={selectedChartId}

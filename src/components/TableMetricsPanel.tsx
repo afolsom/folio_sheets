@@ -321,8 +321,9 @@ export const TableMetricsPanel: React.FC<TableMetricsPanelProps> = ({
             <div className="min-h-[18px] text-[11px]">
               {!formula.trim() ? (
                 <span className="text-slate-400">
-                  Unwrapped <span className="font-mono">[Field]</span> aggregates as{' '}
-                  <span className="font-mono">SUM([Field])</span> per group
+                  Use <span className="font-mono">[Field]</span> (defaults to{' '}
+                  <span className="font-mono">SUM</span>) or row filters like{' '}
+                  <span className="font-mono">SUMIFS([Sales], [Status], "Paid")</span>
                 </span>
               ) : preview && !preview.valid ? (
                 <span className="font-medium text-rose-600">{preview.error}</span>

@@ -1003,7 +1003,7 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
               <div className="min-h-[16px] text-[10px]">
                 {!calcFormula.trim() ? (
                   <span className="text-slate-400">
-                    Unwrapped [Field] defaults to SUM([Field]) per group
+                    Unwrapped [Field] defaults to SUM([Field]) · supports SUMIF/SUMIFS/COUNTIF/AVGIFS
                   </span>
                 ) : calcPreview && !calcPreview.valid ? (
                   <span className="text-amber-700 font-medium">{calcPreview.error}</span>

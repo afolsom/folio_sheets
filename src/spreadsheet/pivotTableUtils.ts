@@ -13,6 +13,7 @@ import {
 } from './tableUtils';
 import {
   type PivotAstNode,
+  type PivotRowFilterContext,
   evaluatePivotFormula,
   parsePivotFormula,
 } from './pivotFormula';
@@ -639,6 +640,39 @@ export function resolvePivotSource(
   };
 }
 
+function createPivotRowFilterContext(
+  source: ResolvedPivotSource,
+  rows: PivotRawCell[][],
+  indices?: number[],
+): PivotRowFilterContext {
+  const rowCount = indices ? indices.length : rows.length;
+  const getRow = (localIdx: number): PivotRawCell[] | undefined =>
+    indices ? rows[indices[localIdx]] : rows[localIdx];
+  return {
+    rowCount,
+    getCell: (localIdx, fieldName) => {
+      const cIdx = getFieldIdx(source, fieldName);
+      if (cIdx < 0) return null;
+      return getRow(localIdx)?.[cIdx] ?? null;
+    },
+    aggregateMatching: (fieldName, aggFn, matchingLocalIndices) => {
+      const cIdx = getFieldIdx(source, fieldName);
+      if (cIdx < 0) return null;
+      if (matchingLocalIndices.length === 0) {
+        return aggFn === 'sum' || aggFn === 'count' || aggFn === 'counta' || aggFn === 'distinct'
+          ? 0
+          : null;
+      }
+      const cells: PivotRawCell[] = [];
+      for (const localIdx of matchingLocalIndices) {
+        const cell = getRow(localIdx)?.[cIdx];
+        if (cell) cells.push(cell);
+      }
+      return aggregateCells(cells, aggFn);
+    },
+  };
+}
+
 function getFieldIdx(resolved: ResolvedPivotSource, name: string): number {
   const exact = resolved.fieldIndexByName.get(name);
   if (exact !== undefined) return exact;
@@ -1110,7 +1144,8 @@ export function computePivotTable(
         cache.set(cacheKey, resultVal);
         return resultVal;
       };
-      const evalRes = evaluatePivotFormula(compiled.ast, resolveAgg);
+      const rowContext = createPivotRowFilterContext(source, filteredRows, indices ?? []);
+      const evalRes = evaluatePivotFormula(compiled.ast, resolveAgg, rowContext);
       if (!evalRes.ok) {
         return { value: null, displayOverride: fallback };
       }
@@ -1353,7 +1388,8 @@ export function previewCalculatedPivotFormula(
     return val;
   };
 
-  const res = evaluatePivotFormula(parsed.ast, resolveAgg);
+  const rowContext = createPivotRowFilterContext(source, filtered);
+  const res = evaluatePivotFormula(parsed.ast, resolveAgg, rowContext);
   if (!res.ok) {
     return {
       valid: true,
@@ -1954,6 +1990,147 @@ export function clearPivotFromSheet(sheet: SheetData, pivotId: string): SheetDat
     cells: nextCells,
     pivots: remainingPivots.length > 0 ? remainingPivots : undefined,
   };
+}
+
+/**
+ * Shifts pivot table anchors, rendered bounds, and range-based sources when a column
+ * is inserted at `insertAt` on `affectedSheetId`.
+ * Pure and reference-stable: returns the original `pivots` array if nothing changes.
+ */
+export function shiftPivotsOnInsertCol(
+  pivots: SheetPivotTable[] | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  insertAt: number,
+): SheetPivotTable[] | undefined {
+  if (!pivots || pivots.length === 0) return pivots;
+  let changed = false;
+  const next = pivots.map((pivot) => {
+    let nextAnchor = pivot.anchor;
+    let nextLastBounds = pivot.lastBounds;
+    let nextSource = pivot.source;
+    let pivotChanged = false;
+
+    if (ownerSheetId === affectedSheetId) {
+      if (insertAt <= pivot.anchor.col) {
+        nextAnchor = { row: pivot.anchor.row, col: pivot.anchor.col + 1 };
+        pivotChanged = true;
+      }
+      if (pivot.lastBounds && insertAt <= pivot.lastBounds.maxCol) {
+        nextLastBounds = {
+          ...pivot.lastBounds,
+          minCol:
+            insertAt <= pivot.lastBounds.minCol
+              ? pivot.lastBounds.minCol + 1
+              : pivot.lastBounds.minCol,
+          maxCol: pivot.lastBounds.maxCol + 1,
+        };
+        pivotChanged = true;
+      }
+    }
+
+    if (
+      pivot.source.kind === 'range' &&
+      pivot.source.sheetId === affectedSheetId &&
+      insertAt <= pivot.source.range.maxCol
+    ) {
+      const r = pivot.source.range;
+      nextSource = {
+        ...pivot.source,
+        range: {
+          minRow: r.minRow,
+          maxRow: r.maxRow,
+          minCol: insertAt <= r.minCol ? r.minCol + 1 : r.minCol,
+          maxCol: r.maxCol + 1,
+        },
+      };
+      pivotChanged = true;
+    }
+
+    if (!pivotChanged) return pivot;
+    changed = true;
+    return {
+      ...pivot,
+      anchor: nextAnchor,
+      lastBounds: nextLastBounds,
+      source: nextSource,
+    };
+  });
+  return changed ? next : pivots;
+}
+
+/**
+ * Shifts pivot table anchors, rendered bounds, and range-based sources when a column
+ * is deleted at `delAt` on `affectedSheetId`.
+ * Pure and reference-stable: returns the original `pivots` array if nothing changes.
+ */
+export function shiftPivotsOnDeleteCol(
+  pivots: SheetPivotTable[] | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  delAt: number,
+): SheetPivotTable[] | undefined {
+  if (!pivots || pivots.length === 0) return pivots;
+  let changed = false;
+  const next = pivots.map((pivot) => {
+    let nextAnchor = pivot.anchor;
+    let nextLastBounds = pivot.lastBounds;
+    let nextSource = pivot.source;
+    let pivotChanged = false;
+
+    if (ownerSheetId === affectedSheetId) {
+      if (delAt < pivot.anchor.col) {
+        nextAnchor = { row: pivot.anchor.row, col: pivot.anchor.col - 1 };
+        pivotChanged = true;
+      }
+      if (pivot.lastBounds && delAt <= pivot.lastBounds.maxCol) {
+        const minCol =
+          delAt < pivot.lastBounds.minCol
+            ? pivot.lastBounds.minCol - 1
+            : pivot.lastBounds.minCol;
+        const maxCol = pivot.lastBounds.maxCol - 1;
+        nextLastBounds =
+          maxCol >= minCol ? { ...pivot.lastBounds, minCol, maxCol } : undefined;
+        pivotChanged = true;
+      }
+    }
+
+    if (
+      pivot.source.kind === 'range' &&
+      pivot.source.sheetId === affectedSheetId &&
+      delAt <= pivot.source.range.maxCol
+    ) {
+      const r = pivot.source.range;
+      if (delAt === r.minCol && delAt === r.maxCol) {
+        const col = Math.max(0, r.minCol > 0 ? r.minCol - 1 : 0);
+        nextSource = {
+          ...pivot.source,
+          range: { minRow: r.minRow, maxRow: r.maxRow, minCol: col, maxCol: col },
+        };
+      } else {
+        nextSource = {
+          ...pivot.source,
+          range: {
+            minRow: r.minRow,
+            maxRow: r.maxRow,
+            minCol: delAt < r.minCol ? r.minCol - 1 : r.minCol,
+            maxCol: r.maxCol - 1,
+          },
+        };
+      }
+      pivotChanged = true;
+    }
+
+    if (!pivotChanged) return pivot;
+    changed = true;
+    return {
+      ...pivot,
+      anchor: nextAnchor,
+      lastBounds: nextLastBounds,
+      source: nextSource,
+    };
+  });
+  return changed ? next : pivots;
 }
 
 /**

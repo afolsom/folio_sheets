@@ -541,8 +541,10 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   return (
     <div
       ref={barRef}
-      className="relative flex items-center gap-0.5 overflow-x-auto no-scrollbar border-b border-slate-200 bg-slate-50 px-2 py-1"
+      className="relative flex flex-col border-b border-slate-200 bg-slate-50"
     >
+      {/* Row 1: Formatting & Sheet Controls */}
+      <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar px-2 py-1">
       {/* Undo / Redo */}
       <button type="button" onClick={onUndo} disabled={!canUndo} className={btnBase} title="Undo (Ctrl+Z)" aria-label="Undo">
         <Undo2 className="h-3.5 w-3.5" />
@@ -766,66 +768,6 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
       </button>
       <button
         type="button"
-        onClick={(e) => toggleAnchoredMenu('filter-sort', e, 224)}
-        className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1 rounded-md px-2.5 sm:px-2 text-xs font-medium transition-colors cursor-pointer ${
-          openMenu === 'filter-sort'
-            ? 'bg-slate-200 text-slate-800'
-            : filterActive
-              ? 'bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
-              : 'text-slate-700 hover:bg-slate-200/80 active:bg-slate-200'
-        }`}
-        title={
-          filterActive && filterRangeLabel
-            ? `Filter & Sort — Filtering ${filterRangeLabel}${filterCount > 0 ? ` (${filterCount} active)` : ''}`
-            : filterActive
-              ? 'Filter & Sort — Filter active'
-              : 'Filter and sort data'
-        }
-        aria-label="Filter and sort"
-        aria-haspopup="menu"
-        aria-expanded={openMenu === 'filter-sort'}
-      >
-        <Filter className="h-3.5 w-3.5" />
-        <span className={`hidden sm:inline ${filterActive && filterRangeLabel ? 'font-mono tabular-nums' : ''}`}>
-          {filterActive && filterRangeLabel
-            ? filterCount > 0
-              ? `${filterRangeLabel} (${filterCount})`
-              : filterRangeLabel
-            : filterCount > 0
-              ? `Filter & Sort (${filterCount})`
-              : 'Filter & Sort'}
-        </span>
-        <ChevronDown className="h-2.5 w-2.5 opacity-60" />
-      </button>
-      <button
-        type="button"
-        onClick={onOpenTables}
-        className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1 rounded-md px-2.5 sm:px-2 text-xs font-medium transition-colors cursor-pointer ${
-          activeTableName
-            ? 'bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
-            : 'text-slate-700 hover:bg-slate-200/80 active:bg-slate-200'
-        }`}
-        title={
-          activeTableName
-            ? `Tables & data entry — ${activeTableName}`
-            : tableCount && tableCount > 0
-              ? `Create, manage, or enter data into tables (${tableCount})`
-              : 'Create a table, enter data via form, or convert selection'
-        }
-        aria-label="Tables"
-        aria-pressed={Boolean(activeTableName)}
-      >
-        <Table2 className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">
-          {activeTableName
-            ? activeTableName
-            : tableCount && tableCount > 0
-              ? `Table (${tableCount})`
-              : 'Table'}
-        </span>
-      </button>
-      <button
-        type="button"
         onClick={onOpenFind}
         className={btnBase}
         title="Find and replace (Ctrl+F)"
@@ -833,104 +775,170 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
       >
         <Search className="h-3.5 w-3.5" />
       </button>
+      </div>
 
-      <div className="flex-1 min-w-2" />
-
-      {/* Charts, Function Reference, SQLite & CSV Import / Export */}
-      <button
-        type="button"
-        onClick={onOpenCharts}
-        className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap cursor-pointer mr-1 ${
-          chartCount > 0
-            ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
-            : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
-        }`}
-        title="Create and edit charts from sheet data"
-        aria-label="Charts"
-      >
-        <BarChart3 className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">
-          {chartCount > 0 ? `Charts (${chartCount})` : 'Charts'}
-        </span>
-      </button>
-      <button
-        type="button"
-        onClick={onOpenPivot}
-        className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap cursor-pointer mr-1 ${
-          activePivotName
-            ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
-            : pivotCount > 0
-              ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
-              : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
-        }`}
-        title={
-          activePivotName
-            ? `Open settings for pivot table "${activePivotName}"`
-            : 'Create a live pivot table from a structured table or cell range'
-        }
-        aria-label="Pivot table"
-        aria-pressed={Boolean(activePivotName)}
-      >
-        <TableProperties className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline max-w-[140px] truncate">
-          {activePivotName
-            ? activePivotName
-            : pivotCount > 0
-              ? `Pivot (${pivotCount})`
-              : 'Pivot'}
-        </span>
-      </button>
-      {onToggleDropdownManager && (
+      {/* Row 2: Data & Objects (Filter & Sort, Tables, Dropdowns, Charts, Pivot Tables, Named Ranges, Docs) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-200/80 px-2 py-1">
         <button
           type="button"
-          data-dropdown-manager-btn="true"
-          onClick={(e) => onToggleDropdownManager(e.currentTarget.getBoundingClientRect())}
-          className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap cursor-pointer mr-1 ${
-            dropdownManagerOpen
+          onClick={(e) => toggleAnchoredMenu('filter-sort', e, 224)}
+          className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+            openMenu === 'filter-sort'
+              ? 'border-slate-300 bg-slate-200 text-slate-800'
+              : filterActive
+                ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+          }`}
+          title={
+            filterActive && filterRangeLabel
+              ? `Filter & Sort — Filtering ${filterRangeLabel}${filterCount > 0 ? ` (${filterCount} active)` : ''}`
+              : filterActive
+                ? 'Filter & Sort — Filter active'
+                : 'Filter and sort data'
+          }
+          aria-label="Filter and sort"
+          aria-haspopup="menu"
+          aria-expanded={openMenu === 'filter-sort'}
+        >
+          <Filter className="h-3.5 w-3.5" />
+          <span className={`hidden sm:inline ${filterActive && filterRangeLabel ? 'font-mono tabular-nums' : ''}`}>
+            {filterActive && filterRangeLabel
+              ? filterCount > 0
+                ? `${filterRangeLabel} (${filterCount})`
+                : filterRangeLabel
+              : filterCount > 0
+                ? `Filter & Sort (${filterCount})`
+                : 'Filter & Sort'}
+          </span>
+          <ChevronDown className="h-2.5 w-2.5 opacity-60" />
+        </button>
+        <button
+          type="button"
+          onClick={onOpenTables}
+          className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+            activeTableName
               ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
-              : dropdownCount > 0
+              : tableCount && tableCount > 0
                 ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
                 : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
           }`}
-          title="Open Dropdowns menu"
-          aria-label="Dropdowns"
-          aria-expanded={dropdownManagerOpen}
-          aria-haspopup="dialog"
+          title={
+            activeTableName
+              ? `Tables & data entry — ${activeTableName}`
+              : tableCount && tableCount > 0
+                ? `Create, manage, or enter data into tables (${tableCount})`
+                : 'Create a table, enter data via form, or convert selection'
+          }
+          aria-label="Tables"
+          aria-pressed={Boolean(activeTableName)}
         >
-          <ChevronDownSquare className="h-3.5 w-3.5" />
+          <Table2 className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">
-            {dropdownCount > 0 ? `Dropdowns (${dropdownCount})` : 'Dropdowns'}
+            {activeTableName
+              ? activeTableName
+              : tableCount && tableCount > 0
+                ? `Table (${tableCount})`
+                : 'Table'}
           </span>
         </button>
-      )}
-      {onOpenNameManager && (
+        {onToggleDropdownManager && (
+          <button
+            type="button"
+            data-dropdown-manager-btn="true"
+            onClick={(e) => onToggleDropdownManager(e.currentTarget.getBoundingClientRect())}
+            className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              dropdownManagerOpen
+                ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
+                : dropdownCount > 0
+                  ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+            }`}
+            title="Open Dropdowns menu"
+            aria-label="Dropdowns"
+            aria-expanded={dropdownManagerOpen}
+            aria-haspopup="dialog"
+          >
+            <ChevronDownSquare className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {dropdownCount > 0 ? `Dropdowns (${dropdownCount})` : 'Dropdowns'}
+            </span>
+          </button>
+        )}
         <button
           type="button"
-          onClick={onOpenNameManager}
-          className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap cursor-pointer mr-1 ${
-            namedRangeCount > 0
+          onClick={onOpenCharts}
+          className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+            chartCount > 0
               ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
               : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
           }`}
-          title="Open Name Manager to create, rename, and edit named ranges"
-          aria-label="Name Manager"
+          title="Create and edit charts from sheet data"
+          aria-label="Charts"
         >
-          <Tag className="h-3.5 w-3.5" />
+          <BarChart3 className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">
-            {namedRangeCount > 0 ? `Names (${namedRangeCount})` : 'Names'}
+            {chartCount > 0 ? `Charts (${chartCount})` : 'Charts'}
           </span>
         </button>
-      )}
-      <button
-        type="button"
-        onClick={onOpenFunctionDocs}
-        className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer"
-        title="Documentation: features, functions & shortcuts"
-        aria-label="Documentation"
-      >
-        <BookOpen className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">Docs</span>
-      </button>
+        <button
+          type="button"
+          onClick={onOpenPivot}
+          className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+            activePivotName
+              ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
+              : pivotCount > 0
+                ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+          }`}
+          title={
+            activePivotName
+              ? `Open settings for pivot table "${activePivotName}"`
+              : 'Create a live pivot table from a structured table or cell range'
+          }
+          aria-label="Pivot table"
+          aria-pressed={Boolean(activePivotName)}
+        >
+          <TableProperties className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline max-w-[140px] truncate">
+            {activePivotName
+              ? activePivotName
+              : pivotCount > 0
+                ? `Pivot (${pivotCount})`
+                : 'Pivot'}
+          </span>
+        </button>
+        {onOpenNameManager && (
+          <button
+            type="button"
+            onClick={onOpenNameManager}
+            className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              namedRangeCount > 0
+                ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+            }`}
+            title="Open Name Manager to create, rename, and edit named ranges"
+            aria-label="Name Manager"
+          >
+            <Tag className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {namedRangeCount > 0 ? `Names (${namedRangeCount})` : 'Names'}
+            </span>
+          </button>
+        )}
+
+        <div className="flex-1 min-w-2" />
+
+        <button
+          type="button"
+          onClick={onOpenFunctionDocs}
+          className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap cursor-pointer"
+          title="Documentation: features, functions & shortcuts"
+          aria-label="Documentation"
+        >
+          <BookOpen className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Docs</span>
+        </button>
+      </div>
 
       {/* Popover Menus anchored dynamically under their toolbar buttons */}
       {openMenu === 'text' && (

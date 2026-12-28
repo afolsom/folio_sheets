@@ -61,6 +61,22 @@ const AGG_FN_MAP: Record<string, PivotAggFn> = {
   DISTINCT: 'distinct',
 };
 
+const ROW_FILTER_TARGET_IFS_MAP: Record<string, PivotAggFn> = {
+  SUMIFS: 'sum',
+  AVERAGEIFS: 'average',
+  AVGIFS: 'average',
+  MINIFS: 'min',
+  MAXIFS: 'max',
+  DISTINCTIFS: 'distinct',
+  COUNTDISTINCTIFS: 'distinct',
+};
+
+const ROW_FILTER_SINGLE_IF_MAP: Record<string, PivotAggFn> = {
+  SUMIF: 'sum',
+  AVERAGEIF: 'average',
+  AVGIF: 'average',
+};
+
 const KNOWN_SCALAR_FNS = new Set([
   'IF',
   'IFERROR',
@@ -81,6 +97,46 @@ const KNOWN_SCALAR_FNS = new Set([
   'POW',
 ]);
 
+function isRowFilterFn(name: string): boolean {
+  return (
+    name in ROW_FILTER_TARGET_IFS_MAP ||
+    name in ROW_FILTER_SINGLE_IF_MAP ||
+    name === 'COUNTIF' ||
+    name === 'COUNTIFS'
+  );
+}
+
+function isRowConditionExpr(node: PivotAstNode): boolean {
+  if (node.type === 'binary') {
+    return (
+      node.op === '=' ||
+      node.op === '<>' ||
+      node.op === '!=' ||
+      node.op === '<' ||
+      node.op === '<=' ||
+      node.op === '>' ||
+      node.op === '>='
+    );
+  }
+  if (node.type === 'call') {
+    return node.name === 'AND' || node.name === 'OR' || node.name === 'NOT';
+  }
+  return false;
+}
+
+export interface PivotRowCellValue {
+  raw: number | string | boolean | null | { error: string };
+  display: string;
+  num: number | null;
+  isEmpty: boolean;
+}
+
+export interface PivotRowFilterContext {
+  rowCount: number;
+  getCell: (rowIdx: number, fieldName: string) => PivotRowCellValue | null;
+  aggregateMatching: (fieldName: string, agg: PivotAggFn, rowIndices: number[]) => number | null;
+}
+
 export interface PivotFormulaSnippet {
   label: string;
   insert: string;
@@ -94,6 +150,48 @@ export const PIVOT_FORMULA_SNIPPETS: PivotFormulaSnippet[] = [
   { label: 'COUNT', insert: 'COUNT()', cursorOffset: -1, title: 'Numeric count of a field' },
   { label: 'MIN', insert: 'MIN()', cursorOffset: -1, title: 'Minimum value' },
   { label: 'MAX', insert: 'MAX()', cursorOffset: -1, title: 'Maximum value' },
+  {
+    label: 'SUMIF',
+    insert: 'SUMIF(, , "")',
+    cursorOffset: -7,
+    title: 'SUMIF([Value], [Filter], "criteria") or SUMIF([Value], [Filter] = "x")',
+  },
+  {
+    label: 'SUMIFS',
+    insert: 'SUMIFS(, , "")',
+    cursorOffset: -7,
+    title: 'SUMIFS([Value], [Filter1], "criteria1", ...)',
+  },
+  {
+    label: 'COUNTIF',
+    insert: 'COUNTIF(, "")',
+    cursorOffset: -5,
+    title: 'COUNTIF([Filter], "criteria") or COUNTIF([Filter] = "x")',
+  },
+  {
+    label: 'COUNTIFS',
+    insert: 'COUNTIFS(, "")',
+    cursorOffset: -5,
+    title: 'COUNTIFS([Filter1], "criteria1", ...)',
+  },
+  {
+    label: 'AVGIFS',
+    insert: 'AVGIFS(, , "")',
+    cursorOffset: -7,
+    title: 'AVGIFS([Value], [Filter1], "criteria1", ...)',
+  },
+  {
+    label: 'MINIFS',
+    insert: 'MINIFS(, , "")',
+    cursorOffset: -7,
+    title: 'MINIFS([Value], [Filter1], "criteria1", ...)',
+  },
+  {
+    label: 'MAXIFS',
+    insert: 'MAXIFS(, , "")',
+    cursorOffset: -7,
+    title: 'MAXIFS([Value], [Filter1], "criteria1", ...)',
+  },
   { label: 'IF', insert: 'IF(, , )', cursorOffset: -5, title: 'IF(condition, trueValue, falseValue)' },
   { label: 'IFERROR', insert: 'IFERROR(, 0)', cursorOffset: -4, title: 'IFERROR(expression, fallback)' },
   { label: 'ROUND', insert: 'ROUND(, 2)', cursorOffset: -4, title: 'ROUND(number, digits)' },
@@ -405,7 +503,7 @@ class Parser {
       this.advance();
       const upper = t.name.toUpperCase();
       if (this.peek().type === 'lparen') {
-        if (!AGG_FN_MAP[upper] && !KNOWN_SCALAR_FNS.has(upper)) {
+        if (!AGG_FN_MAP[upper] && !isRowFilterFn(upper) && !KNOWN_SCALAR_FNS.has(upper)) {
           throw new Error(`Unknown function "${t.name}"`);
         }
         this.advance(); // consume (
@@ -461,6 +559,64 @@ function validateCallArity(name: string, args: PivotAstNode[]): void {
       throw new Error(`${name}() requires a single [Field] argument`);
     }
     return;
+  }
+  if (name in ROW_FILTER_TARGET_IFS_MAP) {
+    if (n < 3 || (n - 1) % 2 !== 0) {
+      throw new Error(`${name}() takes [ValueField], followed by one or more [FilterField], criteria pairs`);
+    }
+    if (args[0].type !== 'field') {
+      throw new Error(`${name}() first argument must be a [Field]`);
+    }
+    for (let i = 1; i < n; i += 2) {
+      if (args[i].type !== 'field') {
+        throw new Error(`${name}() filter argument ${i + 1} must be a [Field]`);
+      }
+    }
+    return;
+  }
+  if (name in ROW_FILTER_SINGLE_IF_MAP) {
+    if (n === 2) {
+      if (isRowConditionExpr(args[1])) {
+        return;
+      }
+      if (args[0].type !== 'field') {
+        throw new Error(`${name}([Field], criteria) first argument must be a [Field]`);
+      }
+      return;
+    }
+    if (n === 3) {
+      if (args[0].type !== 'field' || args[1].type !== 'field') {
+        throw new Error(`${name}() takes [ValueField], [FilterField], criteria`);
+      }
+      return;
+    }
+    throw new Error(`${name}() takes 2 or 3 arguments`);
+  }
+  if (name === 'COUNTIFS') {
+    if (n < 2 || n % 2 !== 0) {
+      throw new Error('COUNTIFS() takes one or more [FilterField], criteria pairs');
+    }
+    for (let i = 0; i < n; i += 2) {
+      if (args[i].type !== 'field') {
+        throw new Error(`COUNTIFS() filter argument ${i + 1} must be a [Field]`);
+      }
+    }
+    return;
+  }
+  if (name === 'COUNTIF') {
+    if (n === 1) {
+      if (!isRowConditionExpr(args[0])) {
+        throw new Error('COUNTIF() with 1 argument requires a condition like [Status] = "Paid"');
+      }
+      return;
+    }
+    if (n === 2) {
+      if (args[0].type !== 'field') {
+        throw new Error('COUNTIF() first argument must be a [Field]');
+      }
+      return;
+    }
+    throw new Error('COUNTIF() takes 1 or 2 arguments');
   }
   switch (name) {
     case 'IF':
@@ -592,10 +748,331 @@ function roundTo(val: number, digits: number, mode: 'round' | 'up' | 'down'): nu
   return res;
 }
 
+function parseNumericCriteria(raw: string): number | null {
+  const cleaned = raw.trim().replace(/,/g, '').replace(/^\$/, '');
+  if (!cleaned) return null;
+  if (cleaned.endsWith('%')) {
+    const p = Number(cleaned.slice(0, -1));
+    return Number.isFinite(p) ? p / 100 : null;
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+function matchesPivotCriteria(cell: PivotRowCellValue | null, criteria: RuntimeVal): boolean {
+  if (!cell) return false;
+  if (cell.raw !== null && typeof cell.raw === 'object' && 'error' in cell.raw) return false;
+
+  const valStr = cell.display.trim().toLowerCase();
+
+  if (typeof criteria === 'string') {
+    const trimmed = criteria.trim();
+    const match = trimmed.match(/^(>=|<=|<>|!=|>|<|=)(.*)$/);
+    if (match) {
+      const op = match[1];
+      const rhsRaw = match[2].trim();
+      const rhsNum = parseNumericCriteria(rhsRaw);
+      if (rhsNum !== null && cell.num !== null && rhsRaw !== '') {
+        if (op === '>=') return cell.num >= rhsNum;
+        if (op === '<=') return cell.num <= rhsNum;
+        if (op === '>') return cell.num > rhsNum;
+        if (op === '<') return cell.num < rhsNum;
+        if (op === '<>' || op === '!=') return cell.num !== rhsNum;
+        if (op === '=') return cell.num === rhsNum;
+      }
+      const rhsStr = rhsRaw.toLowerCase();
+      if (op === '<>' || op === '!=') return valStr !== rhsStr;
+      if (op === '=') return valStr === rhsStr;
+      return false;
+    }
+
+    const critLower = trimmed.toLowerCase();
+    if (critLower === '') return cell.isEmpty;
+    if (critLower.includes('*') || critLower.includes('?')) {
+      const re = new RegExp(
+        '^' +
+          critLower
+            .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+            .replace(/\*/g, '.*')
+            .replace(/\?/g, '.') +
+          '$',
+      );
+      return re.test(valStr);
+    }
+    const cNum = parseNumericCriteria(trimmed);
+    if (cNum !== null && cell.num !== null) {
+      return cell.num === cNum;
+    }
+    return valStr === critLower;
+  }
+
+  if (typeof criteria === 'number') {
+    return cell.num !== null && cell.num === criteria;
+  }
+
+  if (typeof criteria === 'boolean') {
+    if (typeof cell.raw === 'boolean') return cell.raw === criteria;
+    return valStr === (criteria ? 'true' : 'false');
+  }
+
+  return cell.isEmpty;
+}
+
+function cellToRuntimeVal(cell: PivotRowCellValue | null): RuntimeVal {
+  if (!cell || cell.isEmpty) return null;
+  if (cell.raw !== null && typeof cell.raw === 'object' && 'error' in cell.raw) {
+    throw new EvalError(cell.raw.error);
+  }
+  if (cell.num !== null) return cell.num;
+  if (typeof cell.raw === 'boolean') return cell.raw;
+  return cell.display;
+}
+
+function evalBinaryOp(op: BinaryOp, lv: RuntimeVal, rv: RuntimeVal): RuntimeVal {
+  if (
+    op === '=' ||
+    op === '<>' ||
+    op === '!=' ||
+    op === '<' ||
+    op === '<=' ||
+    op === '>' ||
+    op === '>='
+  ) {
+    if (op === '=' || op === '<>' || op === '!=') {
+      let eq: boolean;
+      if (typeof lv === 'boolean' && typeof rv === 'boolean') {
+        eq = lv === rv;
+      } else if (typeof lv === 'string' || typeof rv === 'string') {
+        const ls = lv === null ? '' : String(lv).trim().toLowerCase();
+        const rs = rv === null ? '' : String(rv).trim().toLowerCase();
+        const ln = ls === '' ? null : parseNumericCriteria(ls);
+        const rn = rs === '' ? null : parseNumericCriteria(rs);
+        eq = ln !== null && rn !== null ? ln === rn : ls === rs;
+      } else if (lv === null && rv === null) {
+        eq = true;
+      } else {
+        eq = toNum(lv) === toNum(rv);
+      }
+      return op === '=' ? eq : !eq;
+    }
+    if (lv === null || rv === null) return false;
+    let ln: number;
+    let rn: number;
+    try {
+      ln = toNum(lv);
+      rn = toNum(rv);
+    } catch {
+      return false;
+    }
+    if (op === '<') return ln < rn;
+    if (op === '<=') return ln <= rn;
+    if (op === '>') return ln > rn;
+    return ln >= rn;
+  }
+  const ln = toNum(lv);
+  const rn = toNum(rv);
+  let res: number;
+  if (op === '+') res = ln + rn;
+  else if (op === '-') res = ln - rn;
+  else if (op === '*') res = ln * rn;
+  else if (op === '/') {
+    if (rn === 0) throw new EvalError('Division by zero');
+    res = ln / rn;
+  } else {
+    res = Math.pow(ln, rn);
+  }
+  if (!Number.isFinite(res)) throw new EvalError('Result is not a finite number');
+  return res;
+}
+
 export function evaluatePivotFormula(
   ast: PivotAstNode,
   resolveAgg: (field: string, agg: PivotAggFn) => number | null,
+  rowContext?: PivotRowFilterContext,
 ): PivotFormulaEvalResult {
+  const evalScalarCall = (fn: string, args: PivotAstNode[], evalArg: (n: PivotAstNode) => RuntimeVal): RuntimeVal => {
+    switch (fn) {
+      case 'IF': {
+        const cond = toBool(evalArg(args[0]));
+        if (cond) return evalArg(args[1]);
+        return args.length >= 3 ? evalArg(args[2]) : false;
+      }
+      case 'IFERROR': {
+        try {
+          const v = evalArg(args[0]);
+          if (typeof v === 'number' && !Number.isFinite(v)) {
+            return evalArg(args[1]);
+          }
+          return v;
+        } catch {
+          return evalArg(args[1]);
+        }
+      }
+      case 'COALESCE': {
+        for (const arg of args) {
+          try {
+            const v = evalArg(arg);
+            if (v !== null && v !== undefined && v !== '') return v;
+          } catch {
+            // try next argument
+          }
+        }
+        return null;
+      }
+      case 'AND':
+        for (const arg of args) {
+          if (!toBool(evalArg(arg))) return false;
+        }
+        return true;
+      case 'OR':
+        for (const arg of args) {
+          if (toBool(evalArg(arg))) return true;
+        }
+        return false;
+      case 'NOT':
+        return !toBool(evalArg(args[0]));
+      case 'ABS':
+        return Math.abs(toNum(evalArg(args[0])));
+      case 'ROUND': {
+        const x = toNum(evalArg(args[0]));
+        const d = args.length >= 2 ? toNum(evalArg(args[1])) : 0;
+        return roundTo(x, d, 'round');
+      }
+      case 'ROUNDUP': {
+        const x = toNum(evalArg(args[0]));
+        const d = args.length >= 2 ? toNum(evalArg(args[1])) : 0;
+        return roundTo(x, d, 'up');
+      }
+      case 'ROUNDDOWN': {
+        const x = toNum(evalArg(args[0]));
+        const d = args.length >= 2 ? toNum(evalArg(args[1])) : 0;
+        return roundTo(x, d, 'down');
+      }
+      case 'INT':
+      case 'FLOOR':
+        return Math.floor(toNum(evalArg(args[0])));
+      case 'CEIL':
+      case 'CEILING':
+        return Math.ceil(toNum(evalArg(args[0])));
+      case 'MOD': {
+        const a = toNum(evalArg(args[0]));
+        const b = toNum(evalArg(args[1]));
+        if (b === 0) throw new EvalError('Division by zero');
+        return a % b;
+      }
+      case 'SQRT': {
+        const a = toNum(evalArg(args[0]));
+        if (a < 0) throw new EvalError('Square root of negative number');
+        return Math.sqrt(a);
+      }
+      case 'POW': {
+        const a = toNum(evalArg(args[0]));
+        const b = toNum(evalArg(args[1]));
+        const r = Math.pow(a, b);
+        if (!Number.isFinite(r)) throw new EvalError('Result is not a finite number');
+        return r;
+      }
+      default:
+        throw new EvalError(`Unknown function "${fn}"`);
+    }
+  };
+
+  const evalRowNode = (node: PivotAstNode, rowIdx: number, ctx: PivotRowFilterContext): RuntimeVal => {
+    switch (node.type) {
+      case 'number':
+        return node.value;
+      case 'string':
+        return node.value;
+      case 'boolean':
+        return node.value;
+      case 'field':
+        return cellToRuntimeVal(ctx.getCell(rowIdx, node.name));
+      case 'unary': {
+        const val = toNum(evalRowNode(node.expr, rowIdx, ctx));
+        return node.op === '-' ? -val : val;
+      }
+      case 'binary':
+        return evalBinaryOp(
+          node.op,
+          evalRowNode(node.left, rowIdx, ctx),
+          evalRowNode(node.right, rowIdx, ctx),
+        );
+      case 'call':
+        if (!KNOWN_SCALAR_FNS.has(node.name)) {
+          throw new EvalError(`Cannot use ${node.name}() inside a row condition`);
+        }
+        return evalScalarCall(node.name, node.args, (n) => evalRowNode(n, rowIdx, ctx));
+    }
+  };
+
+  const aggregateExprForRows = (
+    targetNode: PivotAstNode,
+    aggFn: PivotAggFn,
+    rowIndices: number[],
+    ctx: PivotRowFilterContext,
+  ): number | null => {
+    if (targetNode.type === 'field') {
+      if (rowIndices.length === 0) {
+        return aggFn === 'sum' || aggFn === 'count' || aggFn === 'counta' || aggFn === 'distinct'
+          ? 0
+          : null;
+      }
+      const res = ctx.aggregateMatching(targetNode.name, aggFn, rowIndices);
+      if (res === null && aggFn === 'sum') return 0;
+      return res;
+    }
+    if (rowIndices.length === 0) {
+      return aggFn === 'sum' ? 0 : null;
+    }
+    const nums: number[] = [];
+    for (const ri of rowIndices) {
+      const v = evalRowNode(targetNode, ri, ctx);
+      if (v === null || v === undefined || v === '') continue;
+      nums.push(toNum(v));
+    }
+    if (nums.length === 0) return aggFn === 'sum' ? 0 : null;
+    if (aggFn === 'sum') return nums.reduce((s, x) => s + x, 0);
+    if (aggFn === 'average') return nums.reduce((s, x) => s + x, 0) / nums.length;
+    if (aggFn === 'min') return Math.min(...nums);
+    if (aggFn === 'max') return Math.max(...nums);
+    return null;
+  };
+
+  const filterRowsByPairs = (
+    pairs: { field: string; criteria: RuntimeVal }[],
+    ctx: PivotRowFilterContext,
+  ): number[] => {
+    const matched: number[] = [];
+    for (let ri = 0; ri < ctx.rowCount; ri++) {
+      let ok = true;
+      for (const p of pairs) {
+        if (!matchesPivotCriteria(ctx.getCell(ri, p.field), p.criteria)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) matched.push(ri);
+    }
+    return matched;
+  };
+
+  const filterRowsByCondition = (
+    condNode: PivotAstNode,
+    ctx: PivotRowFilterContext,
+  ): number[] => {
+    const matched: number[] = [];
+    for (let ri = 0; ri < ctx.rowCount; ri++) {
+      let ok = false;
+      try {
+        ok = toBool(evalRowNode(condNode, ri, ctx));
+      } catch {
+        ok = false;
+      }
+      if (ok) matched.push(ri);
+    }
+    return matched;
+  };
+
   const evalNode = (node: PivotAstNode): RuntimeVal => {
     switch (node.type) {
       case 'number':
@@ -610,49 +1087,8 @@ export function evaluatePivotFormula(
         const val = toNum(evalNode(node.expr));
         return node.op === '-' ? -val : val;
       }
-      case 'binary': {
-        if (
-          node.op === '=' ||
-          node.op === '<>' ||
-          node.op === '!=' ||
-          node.op === '<' ||
-          node.op === '<=' ||
-          node.op === '>' ||
-          node.op === '>='
-        ) {
-          const lv = evalNode(node.left);
-          const rv = evalNode(node.right);
-          if (node.op === '=' || node.op === '<>' || node.op === '!=') {
-            let eq: boolean;
-            if (typeof lv === 'string' && typeof rv === 'string') {
-              eq = lv.toLowerCase() === rv.toLowerCase();
-            } else {
-              eq = toNum(lv) === toNum(rv);
-            }
-            return node.op === '=' ? eq : !eq;
-          }
-          const ln = toNum(lv);
-          const rn = toNum(rv);
-          if (node.op === '<') return ln < rn;
-          if (node.op === '<=') return ln <= rn;
-          if (node.op === '>') return ln > rn;
-          return ln >= rn;
-        }
-        const ln = toNum(evalNode(node.left));
-        const rn = toNum(evalNode(node.right));
-        let res: number;
-        if (node.op === '+') res = ln + rn;
-        else if (node.op === '-') res = ln - rn;
-        else if (node.op === '*') res = ln * rn;
-        else if (node.op === '/') {
-          if (rn === 0) throw new EvalError('Division by zero');
-          res = ln / rn;
-        } else {
-          res = Math.pow(ln, rn);
-        }
-        if (!Number.isFinite(res)) throw new EvalError('Result is not a finite number');
-        return res;
-      }
+      case 'binary':
+        return evalBinaryOp(node.op, evalNode(node.left), evalNode(node.right));
       case 'call': {
         const fn = node.name;
         const aggFn = AGG_FN_MAP[fn];
@@ -673,91 +1109,87 @@ export function evaluatePivotFormula(
           return null;
         }
 
-        switch (fn) {
-          case 'IF': {
-            const cond = toBool(evalNode(node.args[0]));
-            if (cond) return evalNode(node.args[1]);
-            return node.args.length >= 3 ? evalNode(node.args[2]) : false;
+        if (fn in ROW_FILTER_TARGET_IFS_MAP) {
+          if (!rowContext) {
+            throw new EvalError(`${fn}() requires row-level data context`);
           }
-          case 'IFERROR': {
-            try {
-              const v = evalNode(node.args[0]);
-              if (typeof v === 'number' && !Number.isFinite(v)) {
-                return evalNode(node.args[1]);
-              }
-              return v;
-            } catch {
-              return evalNode(node.args[1]);
+          const aggFn = ROW_FILTER_TARGET_IFS_MAP[fn];
+          const pairs: { field: string; criteria: RuntimeVal }[] = [];
+          for (let i = 1; i < node.args.length; i += 2) {
+            const fieldArg = node.args[i];
+            if (fieldArg.type !== 'field') {
+              throw new EvalError(`${fn}() filter field must be wrapped in [brackets]`);
             }
+            pairs.push({ field: fieldArg.name, criteria: evalNode(node.args[i + 1]) });
           }
-          case 'COALESCE': {
-            for (const arg of node.args) {
-              try {
-                const v = evalNode(arg);
-                if (v !== null && v !== undefined && v !== '') return v;
-              } catch {
-                // try next argument
-              }
-            }
-            return null;
-          }
-          case 'AND':
-            for (const arg of node.args) {
-              if (!toBool(evalNode(arg))) return false;
-            }
-            return true;
-          case 'OR':
-            for (const arg of node.args) {
-              if (toBool(evalNode(arg))) return true;
-            }
-            return false;
-          case 'NOT':
-            return !toBool(evalNode(node.args[0]));
-          case 'ABS':
-            return Math.abs(toNum(evalNode(node.args[0])));
-          case 'ROUND': {
-            const x = toNum(evalNode(node.args[0]));
-            const d = node.args.length >= 2 ? toNum(evalNode(node.args[1])) : 0;
-            return roundTo(x, d, 'round');
-          }
-          case 'ROUNDUP': {
-            const x = toNum(evalNode(node.args[0]));
-            const d = node.args.length >= 2 ? toNum(evalNode(node.args[1])) : 0;
-            return roundTo(x, d, 'up');
-          }
-          case 'ROUNDDOWN': {
-            const x = toNum(evalNode(node.args[0]));
-            const d = node.args.length >= 2 ? toNum(evalNode(node.args[1])) : 0;
-            return roundTo(x, d, 'down');
-          }
-          case 'INT':
-            return Math.floor(toNum(evalNode(node.args[0])));
-          case 'FLOOR':
-            return Math.floor(toNum(evalNode(node.args[0])));
-          case 'CEIL':
-          case 'CEILING':
-            return Math.ceil(toNum(evalNode(node.args[0])));
-          case 'MOD': {
-            const a = toNum(evalNode(node.args[0]));
-            const b = toNum(evalNode(node.args[1]));
-            if (b === 0) throw new EvalError('Division by zero');
-            return a % b;
-          }
-          case 'SQRT': {
-            const a = toNum(evalNode(node.args[0]));
-            if (a < 0) throw new EvalError('Square root of negative number');
-            return Math.sqrt(a);
-          }
-          case 'POW': {
-            const a = toNum(evalNode(node.args[0]));
-            const b = toNum(evalNode(node.args[1]));
-            const r = Math.pow(a, b);
-            if (!Number.isFinite(r)) throw new EvalError('Result is not a finite number');
-            return r;
-          }
-          default:
-            throw new EvalError(`Unknown function "${fn}"`);
+          const matched = filterRowsByPairs(pairs, rowContext);
+          return aggregateExprForRows(node.args[0], aggFn, matched, rowContext);
         }
+
+        if (fn in ROW_FILTER_SINGLE_IF_MAP) {
+          if (!rowContext) {
+            throw new EvalError(`${fn}() requires row-level data context`);
+          }
+          const aggFn = ROW_FILTER_SINGLE_IF_MAP[fn];
+          if (node.args.length === 2 && isRowConditionExpr(node.args[1])) {
+            const matched = filterRowsByCondition(node.args[1], rowContext);
+            return aggregateExprForRows(node.args[0], aggFn, matched, rowContext);
+          }
+          const targetArg = node.args[0];
+          if (targetArg.type !== 'field') {
+            throw new EvalError(`${fn}() target must be a [Field]`);
+          }
+          if (node.args.length === 2) {
+            const matched = filterRowsByPairs(
+              [{ field: targetArg.name, criteria: evalNode(node.args[1]) }],
+              rowContext,
+            );
+            return aggregateExprForRows(targetArg, aggFn, matched, rowContext);
+          }
+          const critFieldArg = node.args[1];
+          if (critFieldArg.type !== 'field') {
+            throw new EvalError(`${fn}() filter field must be wrapped in [brackets]`);
+          }
+          const matched = filterRowsByPairs(
+            [{ field: critFieldArg.name, criteria: evalNode(node.args[2]) }],
+            rowContext,
+          );
+          return aggregateExprForRows(targetArg, aggFn, matched, rowContext);
+        }
+
+        if (fn === 'COUNTIFS') {
+          if (!rowContext) {
+            throw new EvalError('COUNTIFS() requires row-level data context');
+          }
+          const pairs: { field: string; criteria: RuntimeVal }[] = [];
+          for (let i = 0; i < node.args.length; i += 2) {
+            const fieldArg = node.args[i];
+            if (fieldArg.type !== 'field') {
+              throw new EvalError('COUNTIFS() filter field must be wrapped in [brackets]');
+            }
+            pairs.push({ field: fieldArg.name, criteria: evalNode(node.args[i + 1]) });
+          }
+          return filterRowsByPairs(pairs, rowContext).length;
+        }
+
+        if (fn === 'COUNTIF') {
+          if (!rowContext) {
+            throw new EvalError('COUNTIF() requires row-level data context');
+          }
+          if (node.args.length === 1) {
+            return filterRowsByCondition(node.args[0], rowContext).length;
+          }
+          const critFieldArg = node.args[0];
+          if (critFieldArg.type !== 'field') {
+            throw new EvalError('COUNTIF() filter field must be wrapped in [brackets]');
+          }
+          return filterRowsByPairs(
+            [{ field: critFieldArg.name, criteria: evalNode(node.args[1]) }],
+            rowContext,
+          ).length;
+        }
+
+        return evalScalarCall(fn, node.args, evalNode);
       }
     }
   };

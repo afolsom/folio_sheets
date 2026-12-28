@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronDownSquare, Filter, Plus } from 'lucide-react';
+import { ChevronDown, ChevronDownSquare, Filter, GripVertical, Plus } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_COL_WIDTH,
@@ -16,6 +16,11 @@ import {
   rangesOverlap,
 } from '../spreadsheet/mergeUtils';
 import { findNamedRangeByName } from '../spreadsheet/namedRangeUtils';
+import {
+  checkPivotDestinationOverlap,
+  findPivotAt,
+  getPivotBounds,
+} from '../spreadsheet/pivotTableUtils';
 import {
   findTableByName,
   getTableColumnDropdown,
@@ -41,6 +46,7 @@ import type {
   SelectionRange,
   SheetAutoFilter,
   SheetData,
+  SheetPivotTable,
   SpillRangeInfo,
   WorkbookData,
 } from '../spreadsheet/types';
@@ -321,6 +327,8 @@ interface SpreadsheetGridProps {
   onResizeCol: (col: number, width: number) => void;
   onResizeRow?: (row: number, height: number) => void;
   onFillRange: (source: NormalizedRange, target: NormalizedRange) => void;
+  onMoveRange?: (source: NormalizedRange, destAnchor: CellAddress) => void;
+  onMovePivot?: (pivotId: string, anchor: CellAddress) => void;
   onRequestExpandRows: () => void;
   onRequestExpandCols: () => void;
   autoFilter?: SheetAutoFilter;
@@ -419,6 +427,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onResizeCol,
   onResizeRow,
   onFillRange,
+  onMoveRange,
+  onMovePivot,
   onRequestExpandRows,
   onRequestExpandCols,
   autoFilter,
@@ -468,6 +478,24 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   const [draggingFormulaRef, setDraggingFormulaRef] = useState(false);
   const [fillTarget, setFillTarget] = useState<NormalizedRange | null>(null);
   const [isDraggingFill, setIsDraggingFill] = useState(false);
+  const [moveDrag, setMoveDrag] = useState<{
+    kind: 'cells' | 'pivot';
+    source: NormalizedRange;
+    grabOffsetRow: number;
+    grabOffsetCol: number;
+    destAnchor: CellAddress;
+    pivotId?: string;
+    pivotName?: string;
+  } | null>(null);
+  const moveDragRef = useRef<{
+    kind: 'cells' | 'pivot';
+    source: NormalizedRange;
+    grabOffsetRow: number;
+    grabOffsetCol: number;
+    destAnchor: CellAddress;
+    pivotId?: string;
+    pivotName?: string;
+  } | null>(null);
   const [isTouchSelecting, setIsTouchSelecting] = useState(false);
   const [isTouch, setIsTouch] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -732,8 +760,126 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     }
   }, [selection.end.row, selection.end.col, sheet.merges]);
 
+  const activePivotObj = useMemo<SheetPivotTable | null>(() => {
+    if (!selectedPivotRange || !sheet.pivots || sheet.pivots.length === 0) return null;
+    const exact = sheet.pivots.find((p) => {
+      const b = getPivotBounds(p);
+      return (
+        b.minRow === selectedPivotRange.minRow &&
+        b.minCol === selectedPivotRange.minCol &&
+        b.maxRow === selectedPivotRange.maxRow &&
+        b.maxCol === selectedPivotRange.maxCol
+      );
+    });
+    return exact ?? findPivotAt(sheet.pivots, selectedPivotRange.minRow, selectedPivotRange.minCol) ?? null;
+  }, [selectedPivotRange, sheet.pivots]);
+
+  const movePreview = useMemo(() => {
+    if (!moveDrag) return null;
+    const h = moveDrag.source.maxRow - moveDrag.source.minRow + 1;
+    const w = moveDrag.source.maxCol - moveDrag.source.minCol + 1;
+    const maxAnchorRow = Math.max(0, sheet.rowCount - h);
+    const maxAnchorCol = Math.max(0, sheet.colCount - w);
+    const minRow = Math.max(0, Math.min(maxAnchorRow, moveDrag.destAnchor.row));
+    const minCol = Math.max(0, Math.min(maxAnchorCol, moveDrag.destAnchor.col));
+    const destRange: NormalizedRange = {
+      minRow,
+      maxRow: minRow + h - 1,
+      minCol,
+      maxCol: minCol + w - 1,
+    };
+    const isSameSpot =
+      destRange.minRow === moveDrag.source.minRow &&
+      destRange.minCol === moveDrag.source.minCol;
+
+    let blockedReason: string | null = null;
+    let willOverwrite = false;
+
+    if (!isSameSpot) {
+      if (moveDrag.kind === 'pivot' && moveDrag.pivotId) {
+        const chk = checkPivotDestinationOverlap(
+          sheet,
+          { row: minRow, col: minCol },
+          moveDrag.pivotId,
+          destRange,
+        );
+        if (chk.overlapsPivot) {
+          blockedReason = `Overlaps "${chk.overlapsPivot.name}"`;
+        } else if (chk.hasExistingData) {
+          willOverwrite = true;
+        }
+      } else if (moveDrag.kind === 'cells' && sheet.pivots && sheet.pivots.length > 0) {
+        const hit = sheet.pivots.find((p) => rangesOverlap(destRange, getPivotBounds(p)));
+        if (hit) {
+          blockedReason = `Blocked: pivot "${hit.name}"`;
+        }
+      }
+    }
+
+    const startRef = `${colIndexToLetter(destRange.minCol)}${destRange.minRow + 1}`;
+    const endRef = `${colIndexToLetter(destRange.maxCol)}${destRange.maxRow + 1}`;
+    const rangeLabel = h === 1 && w === 1 ? startRef : `${startRef}:${endRef}`;
+    const badgeText = blockedReason
+      ? blockedReason
+      : isSameSpot
+        ? moveDrag.kind === 'pivot'
+          ? `Drag to move "${moveDrag.pivotName || 'Pivot'}"`
+          : rangeLabel
+        : moveDrag.kind === 'pivot'
+          ? willOverwrite
+            ? `Move → ${startRef} (overwrites data)`
+            : `Move pivot → ${startRef}`
+          : `Move → ${rangeLabel}`;
+
+    return {
+      destRange,
+      isSameSpot,
+      blockedReason,
+      willOverwrite,
+      badgeText,
+    };
+  }, [moveDrag, sheet]);
+
+  const updateMoveTargetCell = (r: number, c: number) => {
+    const cur = moveDragRef.current;
+    if (!cur) return;
+    const h = cur.source.maxRow - cur.source.minRow + 1;
+    const w = cur.source.maxCol - cur.source.minCol + 1;
+    const maxAnchorRow = Math.max(0, sheet.rowCount - h);
+    const maxAnchorCol = Math.max(0, sheet.colCount - w);
+    const nextRow = Math.max(0, Math.min(maxAnchorRow, r - cur.grabOffsetRow));
+    const nextCol = Math.max(0, Math.min(maxAnchorCol, c - cur.grabOffsetCol));
+    if (nextRow === cur.destAnchor.row && nextCol === cur.destAnchor.col) return;
+    const updated = { ...cur, destAnchor: { row: nextRow, col: nextCol } };
+    moveDragRef.current = updated;
+    setMoveDrag(updated);
+  };
+
   useEffect(() => {
     const handlePointerUp = () => {
+      const pendingMove = moveDragRef.current;
+      if (pendingMove) {
+        moveDragRef.current = null;
+        setMoveDrag(null);
+        const h = pendingMove.source.maxRow - pendingMove.source.minRow + 1;
+        const w = pendingMove.source.maxCol - pendingMove.source.minCol + 1;
+        const maxAnchorRow = Math.max(0, sheet.rowCount - h);
+        const maxAnchorCol = Math.max(0, sheet.colCount - w);
+        const destAnchor: CellAddress = {
+          row: Math.max(0, Math.min(maxAnchorRow, pendingMove.destAnchor.row)),
+          col: Math.max(0, Math.min(maxAnchorCol, pendingMove.destAnchor.col)),
+        };
+        const moved =
+          destAnchor.row !== pendingMove.source.minRow ||
+          destAnchor.col !== pendingMove.source.minCol;
+        if (moved) {
+          if (pendingMove.kind === 'pivot' && pendingMove.pivotId && onMovePivot) {
+            onMovePivot(pendingMove.pivotId, destAnchor);
+          } else if (pendingMove.kind === 'cells' && onMoveRange) {
+            onMoveRange(pendingMove.source, destAnchor);
+          }
+        }
+      }
       if (isDraggingFill && fillTarget) {
         onFillRange(norm, fillTarget);
       }
@@ -765,24 +911,51 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         const delta = e.clientY - resizingRowRef.current.startY;
         const nextH = Math.max(20, Math.min(240, Math.round(resizingRowRef.current.startH + delta)));
         onResizeRow(resizingRowRef.current.row, nextH);
+      } else if (moveDragRef.current && containerRef.current) {
+        // Gentle edge auto-scroll while dragging cells or a pivot table
+        const rect = containerRef.current.getBoundingClientRect();
+        const edge = 36;
+        const step = 18;
+        if (e.clientY > rect.bottom - edge) containerRef.current.scrollTop += step;
+        else if (e.clientY < rect.top + edge + headerH) containerRef.current.scrollTop -= step;
+        if (e.clientX > rect.right - edge) containerRef.current.scrollLeft += step;
+        else if (e.clientX < rect.left + edge + ROW_HEADER_WIDTH) {
+          containerRef.current.scrollLeft -= step;
+        }
+      }
+    };
+
+    const handleDragEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && moveDragRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        moveDragRef.current = null;
+        setMoveDrag(null);
       }
     };
 
     window.addEventListener('mouseup', handlePointerUp);
     window.addEventListener('mousemove', handlePointerMove);
+    window.addEventListener('keydown', handleDragEscape, true);
     return () => {
       window.removeEventListener('mouseup', handlePointerUp);
       window.removeEventListener('mousemove', handlePointerMove);
+      window.removeEventListener('keydown', handleDragEscape, true);
     };
   }, [
     isDraggingFill,
     fillTarget,
     norm,
+    sheet.rowCount,
+    sheet.colCount,
     draggingFormulaRef,
     onFillRange,
+    onMoveRange,
+    onMovePivot,
     onResizeCol,
     onResizeRow,
     onFormulaCellPointerEnd,
+    headerH,
   ]);
 
   // Global touch move/end/cancel handlers: zero-layout coordinate hit-testing + unified rAF loop for 60/120fps responsiveness
@@ -1188,8 +1361,83 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     }
   };
 
+  const startMoveFromSelection = (e: React.MouseEvent, grabR: number, grabC: number) => {
+    if (e.button !== 0 || isTouch || isPickingRange || isFormulaMode) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (editingCell) {
+      onCommitEdit('stay');
+    }
+    if (selectedChartId && onSelectChart) {
+      onSelectChart(null);
+    }
+    // If the selection overlaps a pivot table, move the entire pivot table safely
+    const pivotAtSel =
+      activePivotObj ??
+      findPivotAt(sheet.pivots, grabR, grabC) ??
+      findPivotAt(sheet.pivots, norm.minRow, norm.minCol);
+    if (pivotAtSel && onMovePivot) {
+      const pb = getPivotBounds(pivotAtSel);
+      if (rangesOverlap(norm, pb)) {
+        const next = {
+          kind: 'pivot' as const,
+          source: pb,
+          grabOffsetRow: Math.max(0, Math.min(pb.maxRow - pb.minRow, grabR - pb.minRow)),
+          grabOffsetCol: Math.max(0, Math.min(pb.maxCol - pb.minCol, grabC - pb.minCol)),
+          destAnchor: { row: pb.minRow, col: pb.minCol },
+          pivotId: pivotAtSel.id,
+          pivotName: pivotAtSel.name,
+        };
+        moveDragRef.current = next;
+        setMoveDrag(next);
+        return;
+      }
+    }
+    if (!onMoveRange) return;
+    const next = {
+      kind: 'cells' as const,
+      source: norm,
+      grabOffsetRow: Math.max(0, Math.min(norm.maxRow - norm.minRow, grabR - norm.minRow)),
+      grabOffsetCol: Math.max(0, Math.min(norm.maxCol - norm.minCol, grabC - norm.minCol)),
+      destAnchor: { row: norm.minRow, col: norm.minCol },
+    };
+    moveDragRef.current = next;
+    setMoveDrag(next);
+  };
+
+  const startMovePivot = (
+    e: React.MouseEvent,
+    pivot: SheetPivotTable,
+    grabR: number,
+    grabC: number,
+  ) => {
+    if (e.button !== 0 || isTouch || isPickingRange || isFormulaMode || !onMovePivot) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (editingCell) {
+      onCommitEdit('stay');
+    }
+    if (selectedChartId && onSelectChart) {
+      onSelectChart(null);
+    }
+    const pb = getPivotBounds(pivot);
+    const next = {
+      kind: 'pivot' as const,
+      source: pb,
+      grabOffsetRow: Math.max(0, Math.min(pb.maxRow - pb.minRow, grabR - pb.minRow)),
+      grabOffsetCol: Math.max(0, Math.min(pb.maxCol - pb.minCol, grabC - pb.minCol)),
+      destAnchor: { row: pb.minRow, col: pb.minCol },
+      pivotId: pivot.id,
+      pivotName: pivot.name,
+    };
+    moveDragRef.current = next;
+    setMoveDrag(next);
+  };
+
   const handleCellMouseEnter = (r: number, c: number) => {
-    if (draggingFormulaRef) {
+    if (moveDragRef.current) {
+      updateMoveTargetCell(r, c);
+    } else if (draggingFormulaRef) {
       onFormulaCellPointerDrag({ row: r, col: c });
     } else if (draggingSelect) {
       onSelect({ start: selection.start, end: { row: r, col: c } });
@@ -1222,7 +1470,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   return (
     <div
       ref={containerRef}
-      className="relative flex-1 overflow-auto bg-white grid-scroll select-none"
+      className={`relative flex-1 overflow-auto bg-white grid-scroll select-none ${
+        moveDrag ? 'cursor-grabbing' : ''
+      }`}
     >
       <table
         className="border-separate border-spacing-0 table-fixed"
@@ -2415,6 +2665,47 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                             {selBottom && <span className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[#0D6E52] z-10" />}
                             {selLeft && <span className="pointer-events-none absolute inset-y-0 left-0 w-[2px] bg-[#0D6E52] z-10" />}
                             {selRight && <span className="pointer-events-none absolute inset-y-0 right-0 w-[2px] bg-[#0D6E52] z-10" />}
+                            {!isTouch &&
+                              !isFormulaMode &&
+                              !moveDrag &&
+                              !selectedColSet &&
+                              !selectedRowSet &&
+                              (onMoveRange || onMovePivot) && (
+                                <>
+                                  {selTop && (
+                                    <span
+                                      onMouseDown={(e) => startMoveFromSelection(e, r, c)}
+                                      className="absolute inset-x-[4px] -top-[3px] h-[6px] cursor-grab active:cursor-grabbing z-[15]"
+                                      title="Drag border to move"
+                                    />
+                                  )}
+                                  {selBottom && (
+                                    <span
+                                      onMouseDown={(e) => startMoveFromSelection(e, mergeEndRow, c)}
+                                      className={`absolute -bottom-[3px] left-[4px] ${
+                                        isRangeCorner ? 'right-[10px]' : 'right-[4px]'
+                                      } h-[6px] cursor-grab active:cursor-grabbing z-[15]`}
+                                      title="Drag border to move"
+                                    />
+                                  )}
+                                  {selLeft && (
+                                    <span
+                                      onMouseDown={(e) => startMoveFromSelection(e, r, c)}
+                                      className="absolute inset-y-[4px] -left-[3px] w-[6px] cursor-grab active:cursor-grabbing z-[15]"
+                                      title="Drag border to move"
+                                    />
+                                  )}
+                                  {selRight && (
+                                    <span
+                                      onMouseDown={(e) => startMoveFromSelection(e, r, mergeEndCol)}
+                                      className={`absolute top-[4px] ${
+                                        isRangeCorner ? 'bottom-[10px]' : 'bottom-[4px]'
+                                      } -right-[3px] w-[5px] cursor-grab active:cursor-grabbing z-[15]`}
+                                      title="Drag border to move"
+                                    />
+                                  )}
+                                </>
+                              )}
                           </>
                         )
                       )}
@@ -2445,30 +2736,153 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         />
                       )}
 
-                      {/* Active Pivot Table Range Outline */}
+                      {/* Active Pivot Table Range Outline + Drag-to-Move Handle & Edges */}
                       {inSelectedPivotRange && selectedPivotRange && !matchedRef && !inSelectedChartRange && (
-                        <span
-                          className="pointer-events-none absolute inset-0 z-[10]"
-                          style={{
-                            borderTop:
-                              r === selectedPivotRange.minRow
-                                ? '1.5px dashed rgba(13, 110, 82, 0.65)'
-                                : undefined,
-                            borderBottom:
-                              mergeEndRow === selectedPivotRange.maxRow
-                                ? '1.5px dashed rgba(13, 110, 82, 0.65)'
-                                : undefined,
-                            borderLeft:
-                              c === selectedPivotRange.minCol
-                                ? '1.5px dashed rgba(13, 110, 82, 0.65)'
-                                : undefined,
-                            borderRight:
-                              mergeEndCol === selectedPivotRange.maxCol
-                                ? '1.5px dashed rgba(13, 110, 82, 0.65)'
-                                : undefined,
-                          }}
-                        />
+                        <>
+                          <span
+                            className="pointer-events-none absolute inset-0 z-[10]"
+                            style={{
+                              borderTop:
+                                r === selectedPivotRange.minRow
+                                  ? '1.5px dashed rgba(13, 110, 82, 0.65)'
+                                  : undefined,
+                              borderBottom:
+                                mergeEndRow === selectedPivotRange.maxRow
+                                  ? '1.5px dashed rgba(13, 110, 82, 0.65)'
+                                  : undefined,
+                              borderLeft:
+                                c === selectedPivotRange.minCol
+                                  ? '1.5px dashed rgba(13, 110, 82, 0.65)'
+                                  : undefined,
+                              borderRight:
+                                mergeEndCol === selectedPivotRange.maxCol
+                                  ? '1.5px dashed rgba(13, 110, 82, 0.65)'
+                                  : undefined,
+                            }}
+                          />
+                          {!isTouch &&
+                            !isPickingRange &&
+                            !isFormulaMode &&
+                            !editingCell &&
+                            !moveDrag &&
+                            activePivotObj &&
+                            onMovePivot && (
+                              <>
+                                {r === selectedPivotRange.minRow && (
+                                  <span
+                                    onMouseDown={(e) => startMovePivot(e, activePivotObj, r, c)}
+                                    className="absolute inset-x-0 -top-[3px] h-[6px] cursor-grab active:cursor-grabbing z-[14]"
+                                    title={`Drag to move "${activePivotObj.name}"`}
+                                  />
+                                )}
+                                {mergeEndRow === selectedPivotRange.maxRow && (
+                                  <span
+                                    onMouseDown={(e) =>
+                                      startMovePivot(e, activePivotObj, mergeEndRow, c)
+                                    }
+                                    className="absolute inset-x-0 -bottom-[3px] h-[6px] cursor-grab active:cursor-grabbing z-[14]"
+                                    title={`Drag to move "${activePivotObj.name}"`}
+                                  />
+                                )}
+                                {c === selectedPivotRange.minCol && (
+                                  <span
+                                    onMouseDown={(e) => startMovePivot(e, activePivotObj, r, c)}
+                                    className="absolute inset-y-0 -left-[3px] w-[6px] cursor-grab active:cursor-grabbing z-[14]"
+                                    title={`Drag to move "${activePivotObj.name}"`}
+                                  />
+                                )}
+                                {mergeEndCol === selectedPivotRange.maxCol && (
+                                  <span
+                                    onMouseDown={(e) =>
+                                      startMovePivot(e, activePivotObj, r, mergeEndCol)
+                                    }
+                                    className="absolute inset-y-0 -right-[3px] w-[6px] cursor-grab active:cursor-grabbing z-[14]"
+                                    title={`Drag to move "${activePivotObj.name}"`}
+                                  />
+                                )}
+                                {r === selectedPivotRange.minRow &&
+                                  c === selectedPivotRange.minCol && (
+                                    <span
+                                      onMouseDown={(e) => startMovePivot(e, activePivotObj, r, c)}
+                                      className={`absolute left-0 z-[22] inline-flex h-[18px] items-center gap-0.5 bg-[#0D6E52] px-1.5 text-[10px] font-semibold text-white shadow-sm cursor-grab active:cursor-grabbing select-none whitespace-nowrap hover:bg-[#0A5842] ${
+                                        r === 0 || isFrozenRow
+                                          ? 'top-0 rounded-br-md opacity-95'
+                                          : '-top-[19px] rounded-t-md'
+                                      }`}
+                                      title={`Drag to move pivot table "${activePivotObj.name}"`}
+                                      aria-label={`Drag to move pivot table ${activePivotObj.name}`}
+                                    >
+                                      <GripVertical className="h-3 w-3 shrink-0 opacity-85" />
+                                      Move
+                                    </span>
+                                  )}
+                              </>
+                            )}
+                        </>
                       )}
+
+                      {/* Move Source Dim Overlay */}
+                      {moveDrag &&
+                        movePreview &&
+                        !movePreview.isSameSpot &&
+                        r <= moveDrag.source.maxRow &&
+                        mergeEndRow >= moveDrag.source.minRow &&
+                        c <= moveDrag.source.maxCol &&
+                        mergeEndCol >= moveDrag.source.minCol &&
+                        !(
+                          r <= movePreview.destRange.maxRow &&
+                          mergeEndRow >= movePreview.destRange.minRow &&
+                          c <= movePreview.destRange.maxCol &&
+                          mergeEndCol >= movePreview.destRange.minCol
+                        ) && (
+                          <span className="pointer-events-none absolute inset-0 bg-slate-500/15 z-[13]" />
+                        )}
+
+                      {/* Move Destination Ghost Outline + Live Badge */}
+                      {moveDrag &&
+                        movePreview &&
+                        r <= movePreview.destRange.maxRow &&
+                        mergeEndRow >= movePreview.destRange.minRow &&
+                        c <= movePreview.destRange.maxCol &&
+                        mergeEndCol >= movePreview.destRange.minCol && (() => {
+                          const dr = movePreview.destRange;
+                          const color = movePreview.blockedReason
+                            ? '#DC2626'
+                            : movePreview.willOverwrite
+                              ? '#D97706'
+                              : '#0D6E52';
+                          const tint = movePreview.blockedReason
+                            ? 'rgba(220, 38, 38, 0.12)'
+                            : movePreview.willOverwrite
+                              ? 'rgba(217, 119, 6, 0.12)'
+                              : 'rgba(13, 110, 82, 0.12)';
+                          return (
+                            <>
+                              <span
+                                className="pointer-events-none absolute inset-0 z-[21]"
+                                style={{
+                                  backgroundColor: tint,
+                                  borderTop: r === dr.minRow ? `2px dashed ${color}` : undefined,
+                                  borderBottom:
+                                    mergeEndRow === dr.maxRow ? `2px dashed ${color}` : undefined,
+                                  borderLeft: c === dr.minCol ? `2px dashed ${color}` : undefined,
+                                  borderRight:
+                                    mergeEndCol === dr.maxCol ? `2px dashed ${color}` : undefined,
+                                }}
+                              />
+                              {r === dr.minRow && c === dr.minCol && (
+                                <span
+                                  className={`pointer-events-none absolute left-0 z-[28] inline-flex h-[18px] items-center rounded px-1.5 text-[10px] font-semibold text-white shadow-md whitespace-nowrap ${
+                                    r === 0 || isFrozenRow ? 'top-[2px] left-[2px]' : '-top-[21px]'
+                                  }`}
+                                  style={{ backgroundColor: color }}
+                                >
+                                  {movePreview.badgeText}
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
 
                       {/* Formula Reference Highlight Overlay */}
                       {matchedRef && (
