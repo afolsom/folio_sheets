@@ -32,6 +32,7 @@ import type {
 interface DashboardTextBoxCardProps {
   textBox: DashboardTextBox;
   isEditing: boolean;
+  readOnly?: boolean;
   onStartEdit: () => void;
   onStopEdit: () => void;
   onChange: (next: DashboardTextBox) => void;
@@ -569,7 +570,7 @@ function renderBlocksReact(textBox: DashboardTextBox): React.ReactNode {
 }
 
 export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
-  ({ textBox, isEditing, onStartEdit, onStopEdit, onChange }) => {
+  ({ textBox, isEditing, readOnly = false, onStartEdit, onStopEdit, onChange }) => {
     const editorRef = useRef<HTMLDivElement>(null);
     const [openPopover, setOpenPopover] = useState<'textColor' | 'bgColor' | null>(null);
     const popoverContainerRef = useRef<HTMLDivElement>(null);
@@ -1100,11 +1101,13 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
         {/* Text Area */}
         <div
           onClick={() => {
-            if (!isEditing) onStartEdit();
+            if (!readOnly && !isEditing) onStartEdit();
           }}
-          className={`flex flex-1 min-h-0 flex-col overflow-y-auto p-3 sm:p-4 grid-scroll cursor-text ${valignClass}`}
+          className={`flex flex-1 min-h-0 flex-col overflow-y-auto p-3 sm:p-4 grid-scroll ${
+            readOnly ? 'cursor-default' : 'cursor-text'
+          } ${valignClass}`}
         >
-          {isEditing ? (
+          {isEditing && !readOnly ? (
             <div
               key="editor"
               ref={editorRef}
@@ -1146,7 +1149,7 @@ export const DashboardTextBoxCard = React.memo<DashboardTextBoxCardProps>(
             >
               {renderBlocksReact(textBox)}
             </div>
-          ) : (
+          ) : readOnly ? null : (
             <div
               key="empty"
               className="flex flex-1 flex-col items-center justify-center text-center text-xs text-slate-400 select-none"

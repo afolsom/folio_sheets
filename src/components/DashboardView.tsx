@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
   BarChart3,
+  ChevronLeft,
+  ChevronRight,
   Columns2,
   Download,
   ExternalLink,
@@ -11,10 +13,13 @@ import {
   GripVertical,
   LayoutDashboard,
   LayoutGrid,
+  Maximize2,
+  Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Plus,
+  Presentation,
   Rows2,
   SlidersHorizontal,
   TableProperties,
@@ -568,6 +573,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [presenting, setPresenting] = useState(false);
+  const [showPresentationFilters, setShowPresentationFilters] = useState(false);
+  const [isBrowserFullscreen, setIsBrowserFullscreen] = useState(false);
+  const presentationRootRef = useRef<HTMLDivElement>(null);
+  const didEnterFullscreenRef = useRef(false);
   const [dragOverSlot, setDragOverSlot] = useState<number | null>(null);
   const [draggingFromSlot, setDraggingFromSlot] = useState<number | null>(null);
   const [pickerSlotIndex, setPickerSlotIndex] = useState<number | null>(null);
@@ -701,7 +711,149 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   useEffect(() => {
     setExportModalOpen(false);
+    setPresenting(false);
+    setShowPresentationFilters(false);
   }, [sheet.id]);
+
+  // Keep fullscreen button state in sync with browser fullscreen transitions
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const fsEl = document.fullscreenElement;
+      const active = Boolean(fsEl && fsEl === presentationRootRef.current);
+      setIsBrowserFullscreen(active);
+      if (active) {
+        didEnterFullscreenRef.current = true;
+      } else if (didEnterFullscreenRef.current) {
+        didEnterFullscreenRef.current = false;
+        setPresenting(false);
+        setShowPresentationFilters(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  // Let responsive charts re-measure cleanly after switching between edit and fullscreen views
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [presenting, isBrowserFullscreen, activeInsightId]);
+
+  const enterPresentation = () => {
+    setChartModal(null);
+    setPivotModal(null);
+    setCellRangeModal(null);
+    setKpiModal(null);
+    setExportModalOpen(false);
+    setEditingInlinePivotId(null);
+    setEditingTextBoxId(null);
+    setPickerSlotIndex(null);
+    setDragOverSlot(null);
+    setDraggingFromSlot(null);
+    setShowPresentationFilters(false);
+    setPresenting(true);
+    didEnterFullscreenRef.current = false;
+    window.requestAnimationFrame(() => {
+      const el = presentationRootRef.current;
+      if (el && typeof el.requestFullscreen === 'function' && document.fullscreenEnabled) {
+        el.requestFullscreen().catch(() => {
+          // Silently stay in full-viewport overlay if browser/iframe blocks fullscreen
+        });
+      }
+    });
+  };
+
+  const exitPresentation = () => {
+    didEnterFullscreenRef.current = false;
+    setPresenting(false);
+    setShowPresentationFilters(false);
+    if (document.fullscreenElement === presentationRootRef.current) {
+      document.exitFullscreen().catch(() => {});
+    }
+  };
+
+  const toggleBrowserFullscreen = () => {
+    const el = presentationRootRef.current;
+    if (!el) return;
+    if (document.fullscreenElement === el) {
+      didEnterFullscreenRef.current = false;
+      document.exitFullscreen().catch(() => {});
+    } else if (typeof el.requestFullscreen === 'function' && document.fullscreenEnabled) {
+      el.requestFullscreen().catch(() => {});
+    }
+  };
+
+  // Slide keyboard navigation while presenting
+  useEffect(() => {
+    if (!presenting) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const isEditable =
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(target?.isContentEditable);
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        exitPresentation();
+        return;
+      }
+      if (isEditable) return;
+
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        if (activeInsightIdx < insights.length - 1) {
+          e.preventDefault();
+          const next = insights[activeInsightIdx + 1];
+          onUpdateDashboard((prev) => {
+            const normalized = normalizeDashboardInsights(prev);
+            return buildNextDashboardConfig(normalized.insights, next.id, prev.filters);
+          });
+        }
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        if (activeInsightIdx > 0) {
+          e.preventDefault();
+          const prevIns = insights[activeInsightIdx - 1];
+          onUpdateDashboard((prev) => {
+            const normalized = normalizeDashboardInsights(prev);
+            return buildNextDashboardConfig(normalized.insights, prevIns.id, prev.filters);
+          });
+        }
+      } else if (e.key === ' ' && tag !== 'button') {
+        if (activeInsightIdx < insights.length - 1) {
+          e.preventDefault();
+          const next = insights[activeInsightIdx + 1];
+          onUpdateDashboard((prev) => {
+            const normalized = normalizeDashboardInsights(prev);
+            return buildNextDashboardConfig(normalized.insights, next.id, prev.filters);
+          });
+        }
+      } else if (e.key === 'Home') {
+        if (activeInsightIdx > 0) {
+          e.preventDefault();
+          const first = insights[0];
+          onUpdateDashboard((prev) => {
+            const normalized = normalizeDashboardInsights(prev);
+            return buildNextDashboardConfig(normalized.insights, first.id, prev.filters);
+          });
+        }
+      } else if (e.key === 'End') {
+        if (activeInsightIdx < insights.length - 1) {
+          e.preventDefault();
+          const last = insights[insights.length - 1];
+          onUpdateDashboard((prev) => {
+            const normalized = normalizeDashboardInsights(prev);
+            return buildNextDashboardConfig(normalized.insights, last.id, prev.filters);
+          });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [presenting, activeInsightIdx, insights, onUpdateDashboard]);
 
   useEffect(() => {
     if (pickerSlotIndex === null) return;
@@ -1626,195 +1778,308 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const filledCount = visibleSlots.filter(Boolean).length;
   const fallbackDataSheet = dataSheets[0] ?? sheet;
 
+  const canPrevSlide = activeInsightIdx > 0;
+  const canNextSlide = activeInsightIdx < insights.length - 1;
+  const narrowedFilterCount = dashboardFilters.filter((f) => f.allowedValues !== null).length;
+  const canUseBrowserFullscreen =
+    typeof document !== 'undefined' && Boolean(document.fullscreenEnabled);
+
   return (
-    <div className="flex flex-1 min-h-0 flex-col bg-slate-50 overflow-hidden">
-      {/* Dashboard Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-2 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => setLibraryOpen((o) => !o)}
-            className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer shrink-0"
-            title={libraryOpen ? 'Hide object library' : 'Show object library'}
-            aria-label={libraryOpen ? 'Hide object library' : 'Show object library'}
-          >
-            {libraryOpen ? (
-              <PanelLeftClose className="h-3.5 w-3.5" />
-            ) : (
-              <PanelLeftOpen className="h-3.5 w-3.5" />
-            )}
-          </button>
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#ECFDF5] text-[#065F46]">
-            <LayoutDashboard className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold text-slate-900 leading-tight">
-              {sheet.name}
-            </h2>
-            <p className="truncate text-[10px] text-slate-500 leading-tight">
-              {filledCount} of {visibleCount} grid spaces filled · Insight {activeInsightIdx + 1} of{' '}
-              {insights.length} · auto-updates live
-            </p>
-          </div>
-        </div>
+    <div
+      ref={presentationRootRef}
+      className={
+        presenting
+          ? 'fixed inset-0 z-50 flex flex-col bg-slate-100 overflow-hidden'
+          : 'flex flex-1 min-h-0 flex-col bg-slate-50 overflow-hidden'
+      }
+    >
+      {presenting ? (
+        <>
+          {/* Minimal Presentation Slide Header */}
+          <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 shadow-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#ECFDF5] text-[#065F46]">
+                <Presentation className="h-4 w-4" />
+              </div>
+              <div className="flex items-baseline gap-2 min-w-0">
+                <span className="truncate text-sm font-semibold text-slate-900">
+                  {activeInsight.name}
+                </span>
+                <span className="hidden sm:inline truncate text-xs text-slate-400">
+                  {sheet.name}
+                </span>
+              </div>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
-          {/* Direct Create Actions */}
-          <div className="inline-flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => openCreateChart(null)}
-              disabled={dataSheets.length === 0}
-              className="inline-flex h-7 items-center gap-1 rounded-md bg-[#0D6E52] px-2.5 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-              title="Create a new chart directly on this dashboard"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <BarChart3 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Chart</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreatePivot(null)}
-              disabled={dataSheets.length === 0}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#0D6E52] bg-[#ECFDF5] px-2.5 text-xs font-semibold text-[#065F46] hover:bg-[#D1FAE5] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-              title="Create a new pivot table directly on this dashboard"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <TableProperties className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Pivot</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreateKpi(null)}
-              disabled={dataSheets.length === 0}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#0D6E52] bg-white px-2.5 text-xs font-semibold text-[#065F46] hover:bg-[#ECFDF5] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-              title="Create a KPI metric card from a cell range or structured table"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <Gauge className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">KPI</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreateCellRange(null)}
-              disabled={dataSheets.length === 0}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-              title="Display a formatted cell range from any worksheet"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <Grid3x3 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Range</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreateTextBox(null)}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
-              title="Add a formatted text box to this dashboard"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <Type className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Text box</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleAddInsight}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
-              title="Add a new Insight page to this dashboard tab"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <FilePlus2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Insight</span>
-            </button>
-            {dashboardFilters.length === 0 && (
-              <DashboardAddFilterButton
-                allTables={allTables}
-                usedTableIds={usedTableIds}
-                existingFilters={dashboardFilters}
-                evalCache={evalCache}
-                label="Filter"
-                align="right"
-                onAddFilter={handleAddDashboardFilter}
-              />
-            )}
-          </div>
-
-          <span className="hidden sm:inline-block h-5 w-px bg-slate-200" aria-hidden="true" />
-
-          {/* Layout Mode Switcher */}
-          <div
-            className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0"
-            role="group"
-            aria-label="Dashboard grid layout"
-          >
-            {(
-              [
-                { id: '2-vertical', label: '2 Vertical', Icon: Columns2 },
-                { id: '2-horizontal', label: '2 Horizontal', Icon: Rows2 },
-                { id: '2x2', label: '2×2 Grid', Icon: LayoutGrid },
-              ] as const
-            ).map(({ id, label, Icon }) => {
-              const active = activeInsight.layout === id;
-              return (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {dashboardFilters.length > 0 && (
                 <button
-                  key={id}
                   type="button"
-                  onClick={() => setLayout(id)}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-white text-[#065F46] shadow-sm border border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                  onClick={() => setShowPresentationFilters((v) => !v)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                    showPresentationFilters || narrowedFilterCount > 0
+                      ? 'border-[#0D6E52]/50 bg-[#ECFDF5] text-[#065F46]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46]'
                   }`}
-                  aria-pressed={active}
-                  title={`Switch layout to ${label}`}
+                  title="Show or hide dashboard filters"
+                  aria-pressed={showPresentationFilters}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{label}</span>
+                  <Filter className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Filters</span>
+                  {narrowedFilterCount > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#0D6E52] px-1 text-[10px] font-bold text-white tabular-nums">
+                      {narrowedFilterCount}
+                    </span>
+                  )}
                 </button>
-              );
-            })}
+              )}
+
+              {canUseBrowserFullscreen && (
+                <button
+                  type="button"
+                  onClick={toggleBrowserFullscreen}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                  title={isBrowserFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                  aria-label={isBrowserFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                >
+                  {isBrowserFullscreen ? (
+                    <Minimize2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={exitPresentation}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                title="Exit presentation mode (Esc)"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Exit</span>
+              </button>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setExportModalOpen(true)}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
-            title="Export selected Insight pages to PDF or images"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Export</span>
-          </button>
-        </div>
-      </div>
+          {/* Optional Read-Only Filter Bar during Presentation */}
+          {showPresentationFilters && dashboardFilters.length > 0 && (
+            <DashboardFilterBar
+              filters={dashboardFilters}
+              allTables={allTables}
+              usedTableIds={usedTableIds}
+              workbook={workbook}
+              evalCache={evalCache}
+              justAddedKey={null}
+              readOnly
+              onChangeFilter={handleChangeDashboardFilter}
+              onRemoveFilter={handleRemoveDashboardFilter}
+              onAddFilter={handleAddDashboardFilter}
+              onResetAll={handleResetAllDashboardFilters}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          {/* Dashboard Top Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-2 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setLibraryOpen((o) => !o)}
+                className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer shrink-0"
+                title={libraryOpen ? 'Hide object library' : 'Show object library'}
+                aria-label={libraryOpen ? 'Hide object library' : 'Show object library'}
+              >
+                {libraryOpen ? (
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                ) : (
+                  <PanelLeftOpen className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#ECFDF5] text-[#065F46]">
+                <LayoutDashboard className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="truncate text-sm font-semibold text-slate-900 leading-tight">
+                  {sheet.name}
+                </h2>
+                <p className="truncate text-[10px] text-slate-500 leading-tight">
+                  {filledCount} of {visibleCount} grid spaces filled · Insight {activeInsightIdx + 1} of{' '}
+                  {insights.length} · auto-updates live
+                </p>
+              </div>
+            </div>
 
-      {/* Insight Pager Bar */}
-      <DashboardInsightPager
-        insights={insights}
-        activeInsightId={activeInsightId}
-        onSelectInsight={handleSelectInsight}
-        onAddInsight={handleAddInsight}
-        onRenameInsight={handleRenameInsight}
-        onReorderInsight={handleReorderInsight}
-        onDuplicateInsight={handleDuplicateInsight}
-        onDeleteInsight={handleDeleteInsight}
-      />
+            <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
+              {/* Direct Create Actions */}
+              <div className="inline-flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => openCreateChart(null)}
+                  disabled={dataSheets.length === 0}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-[#0D6E52] px-2.5 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                  title="Create a new chart directly on this dashboard"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <BarChart3 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Chart</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCreatePivot(null)}
+                  disabled={dataSheets.length === 0}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-[#0D6E52] bg-[#ECFDF5] px-2.5 text-xs font-semibold text-[#065F46] hover:bg-[#D1FAE5] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                  title="Create a new pivot table directly on this dashboard"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <TableProperties className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Pivot</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCreateKpi(null)}
+                  disabled={dataSheets.length === 0}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-[#0D6E52] bg-white px-2.5 text-xs font-semibold text-[#065F46] hover:bg-[#ECFDF5] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                  title="Create a KPI metric card from a cell range or structured table"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <Gauge className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">KPI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCreateCellRange(null)}
+                  disabled={dataSheets.length === 0}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                  title="Display a formatted cell range from any worksheet"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <Grid3x3 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Range</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCreateTextBox(null)}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
+                  title="Add a formatted text box to this dashboard"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <Type className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Text box</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddInsight}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
+                  title="Add a new Insight page to this dashboard tab"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <FilePlus2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Insight</span>
+                </button>
+                {dashboardFilters.length === 0 && (
+                  <DashboardAddFilterButton
+                    allTables={allTables}
+                    usedTableIds={usedTableIds}
+                    existingFilters={dashboardFilters}
+                    evalCache={evalCache}
+                    label="Filter"
+                    align="right"
+                    onAddFilter={handleAddDashboardFilter}
+                  />
+                )}
+              </div>
 
-      {/* Dashboard-wide Table Filter Bar (visible once at least one filter is added) */}
-      <DashboardFilterBar
-        filters={dashboardFilters}
-        allTables={allTables}
-        usedTableIds={usedTableIds}
-        workbook={workbook}
-        evalCache={evalCache}
-        justAddedKey={justAddedFilterKey}
-        onChangeFilter={handleChangeDashboardFilter}
-        onRemoveFilter={handleRemoveDashboardFilter}
-        onAddFilter={handleAddDashboardFilter}
-        onResetAll={handleResetAllDashboardFilters}
-      />
+              <span className="hidden sm:inline-block h-5 w-px bg-slate-200" aria-hidden="true" />
+
+              {/* Layout Mode Switcher */}
+              <div
+                className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0"
+                role="group"
+                aria-label="Dashboard grid layout"
+              >
+                {(
+                  [
+                    { id: '2-vertical', label: '2 Vertical', Icon: Columns2 },
+                    { id: '2-horizontal', label: '2 Horizontal', Icon: Rows2 },
+                    { id: '2x2', label: '2×2 Grid', Icon: LayoutGrid },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = activeInsight.layout === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setLayout(id)}
+                      className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-white text-[#065F46] shadow-sm border border-slate-200'
+                          : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                      }`}
+                      aria-pressed={active}
+                      title={`Switch layout to ${label}`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={enterPresentation}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#0D6E52] px-2.5 text-xs font-semibold text-white hover:bg-[#0A5842] cursor-pointer whitespace-nowrap"
+                title="Present dashboard pages full screen as slides"
+              >
+                <Presentation className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Present</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setExportModalOpen(true)}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
+                title="Export selected Insight pages to PDF or images"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Export</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Insight Pager Bar */}
+          <DashboardInsightPager
+            insights={insights}
+            activeInsightId={activeInsightId}
+            onSelectInsight={handleSelectInsight}
+            onAddInsight={handleAddInsight}
+            onRenameInsight={handleRenameInsight}
+            onReorderInsight={handleReorderInsight}
+            onDuplicateInsight={handleDuplicateInsight}
+            onDeleteInsight={handleDeleteInsight}
+          />
+
+          {/* Dashboard-wide Table Filter Bar (visible once at least one filter is added) */}
+          <DashboardFilterBar
+            filters={dashboardFilters}
+            allTables={allTables}
+            usedTableIds={usedTableIds}
+            workbook={workbook}
+            evalCache={evalCache}
+            justAddedKey={justAddedFilterKey}
+            onChangeFilter={handleChangeDashboardFilter}
+            onRemoveFilter={handleRemoveDashboardFilter}
+            onAddFilter={handleAddDashboardFilter}
+            onResetAll={handleResetAllDashboardFilters}
+          />
+        </>
+      )}
 
       {/* Main Split: Object Library + Snap Grid + Optional Inline Pivot Editor */}
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
-        {libraryOpen && (
+        {!presenting && libraryOpen && (
           <aside className="w-64 max-w-[85vw] shrink-0 border-r border-slate-200 bg-white flex flex-col min-h-0 overflow-hidden absolute inset-y-0 left-0 z-20 shadow-xl md:static md:shadow-none">
             <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5 shrink-0">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
@@ -1974,12 +2239,55 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
 
         {/* Snap Grid Canvas */}
-        <div className={`grid flex-1 min-h-0 min-w-0 gap-3 p-3 overflow-auto ${gridClass}`}>
+        {presenting && insights.length > 1 && (
+          <>
+            <button
+              type="button"
+              disabled={!canPrevSlide}
+              onClick={() => canPrevSlide && handleSelectInsight(insights[activeInsightIdx - 1].id)}
+              aria-label="Previous slide"
+              title="Previous slide (←)"
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-700 shadow-md backdrop-blur-xs transition-all hover:bg-white hover:border-[#0D6E52] hover:text-[#065F46] hover:scale-105 disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              disabled={!canNextSlide}
+              onClick={() => canNextSlide && handleSelectInsight(insights[activeInsightIdx + 1].id)}
+              aria-label="Next slide"
+              title="Next slide (→)"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 z-20 inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-700 shadow-md backdrop-blur-xs transition-all hover:bg-white hover:border-[#0D6E52] hover:text-[#065F46] hover:scale-105 disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
+            >
+              <ChevronRight className="h-5 w-5" />
+            </button>
+          </>
+        )}
+
+        {presenting && filledCount === 0 ? (
+          <div className="flex flex-1 min-h-0 flex-col items-center justify-center p-10 text-center">
+            <Presentation className="h-10 w-10 text-slate-300 mb-3" />
+            <p className="text-base font-semibold text-slate-700">{activeInsight.name}</p>
+            <p className="text-xs text-slate-500 mt-1">
+              This insight page has no cards yet.
+            </p>
+          </div>
+        ) : (
+        <div
+          className={`grid flex-1 min-h-0 min-w-0 overflow-auto ${
+            presenting
+              ? `gap-4 py-4 ${insights.length > 1 ? 'px-14 md:px-16' : 'px-5 md:px-6'}`
+              : 'gap-3 p-3'
+          } ${gridClass}`}
+        >
           {visibleSlots.map((slotRef, idx) => {
             const isOver = dragOverSlot === idx;
             const isDragging = draggingFromSlot === idx;
 
             if (!slotRef) {
+              if (presenting) {
+                return <div key={`${activeInsightId}:empty-slide:${idx}`} aria-hidden="true" />;
+              }
               return (
                 <div
                   key={`${activeInsightId}:empty:${idx}`}
@@ -2101,11 +2409,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
             const resolved = resolveWidget(slotRef);
             const isEditingThisPivot =
+              !presenting &&
               resolved.ok &&
               resolved.kind === 'pivot' &&
               resolved.isInline &&
               resolved.inlineId === editingInlinePivotId;
             const isEditingThisTextBox =
+              !presenting &&
               resolved.ok &&
               resolved.kind === 'text-box' &&
               resolved.inlineId === editingTextBoxId;
@@ -2113,9 +2423,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             return (
               <div
                 key={`${activeInsightId}:${widgetRefKey(slotRef)}:${idx}`}
-                draggable={!isEditingThisTextBox}
+                draggable={!presenting && !isEditingThisTextBox}
                 onDragStart={(e) => {
-                  if (isEditingThisTextBox) {
+                  if (presenting || isEditingThisTextBox) {
                     e.preventDefault();
                     return;
                   }
@@ -2125,27 +2435,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   setDraggingFromSlot(null);
                   setDragOverSlot(null);
                 }}
-                onDragOver={(e) => handleSlotDragOver(e, idx)}
-                onDragLeave={() => {
-                  if (dragOverSlot === idx) setDragOverSlot(null);
+                onDragOver={(e) => {
+                  if (!presenting) handleSlotDragOver(e, idx);
                 }}
-                onDrop={(e) => handleSlotDrop(e, idx)}
+                onDragLeave={() => {
+                  if (!presenting && dragOverSlot === idx) setDragOverSlot(null);
+                }}
+                onDrop={(e) => {
+                  if (!presenting) handleSlotDrop(e, idx);
+                }}
                 className={`flex min-h-[220px] flex-col rounded-xl border bg-white shadow-sm overflow-hidden transition-all ${
-                  isOver
+                  isOver && !presenting
                     ? 'border-[#0D6E52] ring-4 ring-[#0D6E52]/20'
                     : isEditingThisPivot || isEditingThisTextBox
                       ? 'border-[#0D6E52] ring-2 ring-[#0D6E52]/25'
                       : 'border-slate-200'
-                } ${isDragging ? 'opacity-50' : ''}`}
+                } ${isDragging && !presenting ? 'opacity-50' : ''}`}
               >
-                {/* Widget Card Header (drag handle to swap slots) */}
+                {/* Widget Card Header */}
                 <div
                   className={`flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 shrink-0 ${
-                    isEditingThisTextBox ? '' : 'cursor-grab active:cursor-grabbing'
+                    presenting || isEditingThisTextBox ? '' : 'cursor-grab active:cursor-grabbing'
                   }`}
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <GripVertical className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    {!presenting && (
+                      <GripVertical className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    )}
                     {slotRef.kind === 'chart' || slotRef.kind === 'inline-chart' ? (
                       <BarChart3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
                     ) : slotRef.kind === 'text-box' ? (
@@ -2170,7 +2486,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 : resolved.pivot.name
                         : 'Missing object'}
                     </span>
-                    {resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
+                    {!presenting && resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
                       <span
                         className={`hidden sm:inline-block rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
                           resolved.isInline
@@ -2200,6 +2516,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </span>
                       )}
                   </div>
+                  {!presenting && (
                   <div className="flex items-center gap-1 shrink-0">
                     {resolved.ok &&
                       resolved.isInline &&
@@ -2305,6 +2622,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
+                  )}
                 </div>
 
                 {/* Live Widget Card Body */}
@@ -2322,18 +2640,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-slate-500">
                       <AlertTriangle className="h-6 w-6 text-amber-400 mb-1.5" />
                       <p className="font-medium text-slate-700">{resolved.label}</p>
-                      <button
-                        type="button"
-                        onClick={() => clearSlot(idx)}
-                        className="mt-2 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                      >
-                        Clear slot
-                      </button>
+                      {!presenting && (
+                        <button
+                          type="button"
+                          onClick={() => clearSlot(idx)}
+                          className="mt-2 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Clear slot
+                        </button>
+                      )}
                     </div>
                   ) : resolved.kind === 'text-box' ? (
                     <DashboardTextBoxCard
                       textBox={resolved.textBox}
                       isEditing={isEditingThisTextBox}
+                      readOnly={presenting}
                       onStartEdit={() => setEditingTextBoxId(resolved.inlineId)}
                       onStopEdit={() =>
                         setEditingTextBoxId((cur) => (cur === resolved.inlineId ? null : cur))
@@ -2368,7 +2689,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       evalCache={evalCache}
                       isInline={resolved.isInline}
                       onConfigure={
-                        resolved.isInline && slotRef.kind === 'inline-pivot'
+                        !presenting && resolved.isInline && slotRef.kind === 'inline-pivot'
                           ? () => setEditingInlinePivotId(slotRef.id)
                           : undefined
                       }
@@ -2379,9 +2700,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             );
           })}
         </div>
+        )}
 
         {/* Right-side Pivot Editor Drawer for dashboard-owned pivot tables */}
-        {activeInlinePivotEntry && (
+        {!presenting && activeInlinePivotEntry && (
           <PivotEditorDrawer
             pivot={activeInlinePivotEntry.ref.pivot}
             ownerSheet={sheet}
@@ -2405,6 +2727,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           />
         )}
       </div>
+
+      {/* Bottom Slide Navigation Bar in Presentation Mode */}
+      {presenting && (
+        <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-t border-slate-200 bg-white px-4">
+          <button
+            type="button"
+            disabled={!canPrevSlide}
+            onClick={() => canPrevSlide && handleSelectInsight(insights[activeInsightIdx - 1].id)}
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-35 disabled:pointer-events-none cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Previous</span>
+          </button>
+
+          <div
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full px-1"
+            role="tablist"
+            aria-label="Presentation slides"
+          >
+            {insights.map((ins, idx) => {
+              const active = ins.id === activeInsightId;
+              return (
+                <button
+                  key={ins.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSelectInsight(ins.id)}
+                  title={`${idx + 1}. ${ins.name}`}
+                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors cursor-pointer whitespace-nowrap max-w-[180px] ${
+                    active
+                      ? 'border-[#0D6E52] bg-[#0D6E52] font-semibold text-white'
+                      : 'border-slate-200 bg-slate-50 font-medium text-slate-600 hover:border-[#0D6E52]/50 hover:bg-[#ECFDF5] hover:text-[#065F46]'
+                  }`}
+                >
+                  <span className={`tabular-nums text-[10px] ${active ? 'text-emerald-100' : 'text-slate-400'}`}>
+                    {idx + 1}
+                  </span>
+                  <span className="truncate">{ins.name}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden md:inline text-xs font-medium text-slate-500 tabular-nums whitespace-nowrap">
+              Slide {activeInsightIdx + 1} of {insights.length}
+            </span>
+            <button
+              type="button"
+              disabled={!canNextSlide}
+              onClick={() => canNextSlide && handleSelectInsight(insights[activeInsightIdx + 1].id)}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#065F46] disabled:opacity-35 disabled:pointer-events-none cursor-pointer whitespace-nowrap"
+            >
+              <span className="hidden sm:inline">Next</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Dashboard-owned Chart Modal */}
       <DashboardChartModal

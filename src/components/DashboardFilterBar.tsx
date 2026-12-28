@@ -33,6 +33,7 @@ interface DashboardFilterChipProps {
   missingTable: boolean;
   missingField: boolean;
   defaultOpen?: boolean;
+  readOnly?: boolean;
   onChange: (allowedValues: string[] | null) => void;
   onRemove: () => void;
 }
@@ -43,6 +44,7 @@ const DashboardFilterChip: React.FC<DashboardFilterChipProps> = ({
   missingTable,
   missingField,
   defaultOpen = false,
+  readOnly = false,
   onChange,
   onRemove,
 }) => {
@@ -107,11 +109,13 @@ const DashboardFilterChip: React.FC<DashboardFilterChipProps> = ({
               : 'border-slate-300 bg-white text-slate-700 hover:border-[#0D6E52]/60'
         }`}
       >
-        <button
+          <button
           type="button"
           onClick={() => !isMissing && setOpen((o) => !o)}
           disabled={isMissing}
-          className={`inline-flex h-full items-center gap-1.5 pl-2 pr-1.5 min-w-0 max-w-[260px] whitespace-nowrap ${
+          className={`inline-flex h-full items-center gap-1.5 pl-2 ${
+            readOnly ? 'pr-2' : 'pr-1.5'
+          } min-w-0 max-w-[260px] whitespace-nowrap ${
             isMissing ? 'cursor-default' : 'cursor-pointer'
           }`}
           title={`${filter.tableName} · ${filter.field}: ${summaryText}`}
@@ -131,21 +135,23 @@ const DashboardFilterChip: React.FC<DashboardFilterChipProps> = ({
           </span>
           {!isMissing && <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />}
         </button>
-        <button
-          type="button"
-          onClick={onRemove}
-          className={`inline-flex h-full items-center justify-center rounded-r-md px-1.5 border-l cursor-pointer ${
-            isMissing
-              ? 'border-amber-200 text-amber-700 hover:bg-amber-100'
-              : isNarrowed
-                ? 'border-[#0D6E52]/20 text-[#065F46]/70 hover:bg-[#D1FAE5] hover:text-red-700'
-                : 'border-slate-200 text-slate-400 hover:bg-slate-100 hover:text-red-600'
-          }`}
-          aria-label={`Remove dashboard filter ${filter.tableName} ${filter.field}`}
-          title="Remove filter"
-        >
-          <X className="h-3 w-3" />
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={onRemove}
+            className={`inline-flex h-full items-center justify-center rounded-r-md px-1.5 border-l cursor-pointer ${
+              isMissing
+                ? 'border-amber-200 text-amber-700 hover:bg-amber-100'
+                : isNarrowed
+                  ? 'border-[#0D6E52]/20 text-[#065F46]/70 hover:bg-[#D1FAE5] hover:text-red-700'
+                  : 'border-slate-200 text-slate-400 hover:bg-slate-100 hover:text-red-600'
+            }`}
+            aria-label={`Remove dashboard filter ${filter.tableName} ${filter.field}`}
+            title="Remove filter"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
       </div>
 
       {open && !isMissing && (
@@ -464,6 +470,7 @@ interface DashboardFilterBarProps {
   workbook: WorkbookData;
   evalCache: Map<string, Record<string, EvalValue>>;
   justAddedKey: string | null;
+  readOnly?: boolean;
   onChangeFilter: (index: number, allowedValues: string[] | null) => void;
   onRemoveFilter: (index: number) => void;
   onAddFilter: (entry: { tableId: string; tableSheetId: string; tableName: string; field: string }) => void;
@@ -477,6 +484,7 @@ export const DashboardFilterBar: React.FC<DashboardFilterBarProps> = ({
   workbook,
   evalCache,
   justAddedKey,
+  readOnly = false,
   onChangeFilter,
   onRemoveFilter,
   onAddFilter,
@@ -568,23 +576,26 @@ export const DashboardFilterBar: React.FC<DashboardFilterBarProps> = ({
               options={meta.options}
               missingTable={meta.missingTable}
               missingField={meta.missingField}
-              defaultOpen={justAddedKey === key}
+              defaultOpen={!readOnly && justAddedKey === key}
+              readOnly={readOnly}
               onChange={(next) => onChangeFilter(idx, next)}
               onRemove={() => onRemoveFilter(idx)}
             />
           );
         })}
 
-        <DashboardAddFilterButton
-          allTables={allTables}
-          usedTableIds={usedTableIds}
-          existingFilters={filters}
-          evalCache={evalCache}
-          label="Add filter"
-          align="left"
-          buttonClassName="inline-flex h-7 items-center gap-1 rounded-md border border-dashed border-slate-300 bg-slate-50/70 px-2 text-[11px] font-medium text-slate-600 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
-          onAddFilter={onAddFilter}
-        />
+        {!readOnly && (
+          <DashboardAddFilterButton
+            allTables={allTables}
+            usedTableIds={usedTableIds}
+            existingFilters={filters}
+            evalCache={evalCache}
+            label="Add filter"
+            align="left"
+            buttonClassName="inline-flex h-7 items-center gap-1 rounded-md border border-dashed border-slate-300 bg-slate-50/70 px-2 text-[11px] font-medium text-slate-600 hover:border-[#0D6E52] hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer whitespace-nowrap"
+            onAddFilter={onAddFilter}
+          />
+        )}
       </div>
 
       {hasNarrowedFilter && (
