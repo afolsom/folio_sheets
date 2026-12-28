@@ -18,7 +18,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CF_OPERATOR_OPTIONS,
   CF_STYLE_PRESETS,
@@ -27,10 +27,13 @@ import {
   createConditionalFormatId,
   formatCellRefWithLocks,
   getCompareCellPreviewHint,
-  parseCellRefWithLocks,
+  parseCompareRefInput,
   summarizeConditionalRule,
 } from '../spreadsheet/conditionalFormatUtils';
-import type { ConditionalFormatDraftSnapshot } from '../spreadsheet/rangePicker';
+import {
+  type ConditionalFormatDraftSnapshot,
+  formatSheetRefPrefix,
+} from '../spreadsheet/rangePicker';
 import { formatRangeA1, parseA1RangeInput } from '../spreadsheet/tableUtils';
 import type {
   ConditionalCellOperator,
@@ -39,11 +42,13 @@ import type {
   ConditionalRuleKind,
   NormalizedRange,
   SheetData,
+  WorkbookData,
 } from '../spreadsheet/types';
 
 interface ConditionalFormatModalProps {
   open: boolean;
   sheet: SheetData;
+  workbook?: WorkbookData;
   selectionRange: NormalizedRange;
   restoreDraft: ConditionalFormatDraftSnapshot | null;
   onClearRestoreDraft: () => void;
@@ -171,6 +176,7 @@ function RuleSwatch({ rule }: { rule: ConditionalFormatRule }) {
 export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
   open,
   sheet,
+  workbook,
   selectionRange,
   restoreDraft,
   onClearRestoreDraft,
@@ -187,9 +193,12 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
   const [refText, setRefText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const prevOpenRef = useRef(false);
 
-  // Restore snapshot after interactive range/cell pick
+  // Restore snapshot after interactive range/cell pick; only reset to list on closed->open transition
   useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
     if (!open) return;
     if (restoreDraft) {
       setEditorMode(restoreDraft.mode);
@@ -199,7 +208,7 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
       setRefText(restoreDraft.refText);
       setError(null);
       onClearRestoreDraft();
-    } else {
+    } else if (!wasOpen) {
       setEditorMode('list');
       setEditingId(null);
       setError(null);
@@ -260,11 +269,28 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
           },
     });
     setRangeText(formatRangeA1(rule.range));
-    setRefText(
-      rule.refCell
-        ? formatCellRefWithLocks(rule.refCell, rule.refLockRow, rule.refLockCol)
-        : formatCellRefWithLocks({ row: rule.range.minRow, col: Math.min(sheet.colCount - 1, rule.range.maxCol + 1) }, false, false),
-    );
+    if (rule.refNamedRange) {
+      setRefText(rule.refNamedRange);
+    } else if (rule.refCell) {
+      const crossPrefix =
+        rule.refSheetId && rule.refSheetId !== sheet.id
+          ? (() => {
+              const refSheet = workbook?.sheets.find((s) => s.id === rule.refSheetId);
+              return refSheet ? formatSheetRefPrefix(refSheet.name) : '';
+            })()
+          : '';
+      setRefText(
+        `${crossPrefix}${formatCellRefWithLocks(rule.refCell, rule.refLockRow, rule.refLockCol)}`,
+      );
+    } else {
+      setRefText(
+        formatCellRefWithLocks(
+          { row: rule.range.minRow, col: Math.min(sheet.colCount - 1, rule.range.maxCol + 1) },
+          false,
+          false,
+        ),
+      );
+    }
     setEditingId(rule.id);
     setError(null);
     setEditorMode('edit');
@@ -277,13 +303,16 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
     }));
   };
 
-  const buildSnapshot = (overrideRange?: NormalizedRange): ConditionalFormatDraftSnapshot => ({
-    mode: editorMode === 'edit' ? 'edit' : 'create',
-    editingId,
-    rule: overrideRange ? { ...draft, range: overrideRange } : draft,
-    rangeText,
-    refText,
-  });
+  const buildSnapshot = (overrideRange?: NormalizedRange): ConditionalFormatDraftSnapshot => {
+    const syncedRange = overrideRange ?? parseA1RangeInput(rangeText) ?? draft.range;
+    return {
+      mode: editorMode === 'edit' ? 'edit' : 'create',
+      editingId,
+      rule: { ...draft, range: syncedRange },
+      rangeText,
+      refText,
+    };
+  };
 
   const handleSave = () => {
     const parsedRange = parseA1RangeInput(rangeText);
@@ -321,15 +350,20 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
       if (opDef?.needsValue2) nextRule.value2 = (draft.value2 ?? '').trim();
       nextRule.style = draft.style;
     } else if (draft.kind === 'compare-cell') {
-      const parsedRef = parseCellRefWithLocks(refText);
+      const parsedRef = parseCompareRefInput(refText, sheet, workbook);
       if (!parsedRef) {
-        setError('Enter or pick a valid reference cell (e.g. C2 or $C$2).');
+        setError('Enter or pick a valid reference cell (e.g. C2, $C$2) or named cell.');
         return;
       }
       nextRule.operator = draft.operator ?? 'gt';
-      nextRule.refCell = parsedRef.addr;
-      nextRule.refLockRow = draft.refLockRow ?? parsedRef.lockRow;
-      nextRule.refLockCol = draft.refLockCol ?? parsedRef.lockCol;
+      if (parsedRef.kind === 'named') {
+        nextRule.refNamedRange = parsedRef.name;
+      } else {
+        nextRule.refCell = parsedRef.addr;
+        nextRule.refLockRow = draft.refLockRow ?? parsedRef.lockRow;
+        nextRule.refLockCol = draft.refLockCol ?? parsedRef.lockCol;
+        if (parsedRef.sheetId) nextRule.refSheetId = parsedRef.sheetId;
+      }
       nextRule.style = draft.style;
     } else if (
       draft.kind === 'duplicate-rows' ||
@@ -394,16 +428,38 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
   const needsHighlightStyle =
     draft.kind !== 'color-scale' && draft.kind !== 'data-bar';
 
-  const liveRefParsed = parseCellRefWithLocks(refText);
+  const liveCompareParsed =
+    draft.kind === 'compare-cell' ? parseCompareRefInput(refText, sheet, workbook) : null;
+  const liveRefParsed = liveCompareParsed?.kind === 'cell' ? liveCompareParsed : null;
+  const activeNamedRef = liveCompareParsed?.kind === 'named' ? liveCompareParsed : null;
+  const namedRanges = workbook?.namedRanges ?? [];
   const liveComparePreview =
-    draft.kind === 'compare-cell' && liveRefParsed
-      ? getCompareCellPreviewHint({
-          ...draft,
-          range: parseA1RangeInput(rangeText) ?? draft.range,
-          refCell: liveRefParsed.addr,
-          refLockRow: draft.refLockRow,
-          refLockCol: draft.refLockCol,
-        })
+    draft.kind === 'compare-cell' && liveCompareParsed
+      ? liveCompareParsed.kind === 'named'
+        ? getCompareCellPreviewHint(
+            {
+              ...draft,
+              range: parseA1RangeInput(rangeText) ?? draft.range,
+              refNamedRange: liveCompareParsed.name,
+              refCell: undefined,
+              refSheetId: undefined,
+            },
+            workbook,
+            sheet.id,
+          )
+        : getCompareCellPreviewHint(
+            {
+              ...draft,
+              range: parseA1RangeInput(rangeText) ?? draft.range,
+              refNamedRange: undefined,
+              refCell: liveCompareParsed.addr,
+              refSheetId: liveCompareParsed.sheetId,
+              refLockRow: draft.refLockRow ?? liveCompareParsed.lockRow,
+              refLockCol: draft.refLockCol ?? liveCompareParsed.lockCol,
+            },
+            workbook,
+            sheet.id,
+          )
       : null;
 
   return (
@@ -532,7 +588,7 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
                         </p>
                         {rule.kind === 'compare-cell' && (
                           <p className="truncate text-[10px] text-slate-500">
-                            {getCompareCellPreviewHint(rule)}
+                            {getCompareCellPreviewHint(rule, workbook, sheet.id)}
                           </p>
                         )}
                       </div>
@@ -749,7 +805,7 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
                     </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                        Compare to cell
+                        Compare to cell or name
                       </label>
                       <div className="flex items-center gap-1.5">
                         <input
@@ -758,18 +814,27 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
                           onChange={(e) => {
                             const val = e.target.value;
                             setRefText(val);
-                            const parsed = parseCellRefWithLocks(val);
-                            if (parsed) {
+                            const parsed = parseCompareRefInput(val, sheet, workbook);
+                            if (parsed?.kind === 'named') {
                               setDraft((prev) => ({
                                 ...prev,
+                                refNamedRange: parsed.name,
+                                refCell: undefined,
+                                refSheetId: undefined,
+                              }));
+                            } else if (parsed?.kind === 'cell') {
+                              setDraft((prev) => ({
+                                ...prev,
+                                refNamedRange: undefined,
                                 refCell: parsed.addr,
+                                refSheetId: parsed.sheetId,
                                 refLockRow: parsed.lockRow,
                                 refLockCol: parsed.lockCol,
                               }));
                             }
                             if (error) setError(null);
                           }}
-                          placeholder="e.g. C2"
+                          placeholder="e.g. C2, $C$2, or Target"
                           className="h-8 flex-1 min-w-0 rounded-md border border-slate-300 bg-white px-2.5 font-mono text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none"
                         />
                         <button
@@ -784,57 +849,114 @@ export const ConditionalFormatModal: React.FC<ConditionalFormatModalProps> = ({
                       </div>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextLock = !draft.refLockRow;
-                          setDraft((prev) => ({ ...prev, refLockRow: nextLock }));
-                          if (liveRefParsed) {
-                            setRefText(
-                              formatCellRefWithLocks(
-                                liveRefParsed.addr,
-                                nextLock,
-                                draft.refLockCol,
-                              ),
-                            );
-                          }
-                        }}
-                        className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[10px] font-medium cursor-pointer ${
-                          draft.refLockRow
-                            ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46]'
-                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
-                        }`}
-                      >
-                        {draft.refLockRow ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                        {draft.refLockRow ? 'Row locked ($)' : 'Carries down rows'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextLock = !draft.refLockCol;
-                          setDraft((prev) => ({ ...prev, refLockCol: nextLock }));
-                          if (liveRefParsed) {
-                            setRefText(
-                              formatCellRefWithLocks(
-                                liveRefParsed.addr,
-                                draft.refLockRow,
-                                nextLock,
-                              ),
-                            );
-                          }
-                        }}
-                        className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[10px] font-medium cursor-pointer ${
-                          draft.refLockCol
-                            ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46]'
-                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
-                        }`}
-                      >
-                        {draft.refLockCol ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                        {draft.refLockCol ? 'Column locked ($)' : 'Carries across cols'}
-                      </button>
+                  {namedRanges.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-medium text-slate-500">Named cells:</span>
+                      {namedRanges.map((nr) => {
+                        const isActive =
+                          activeNamedRef?.name.toLowerCase() === nr.name.toLowerCase();
+                        return (
+                          <button
+                            key={nr.id}
+                            type="button"
+                            onClick={() => {
+                              setRefText(nr.name);
+                              setDraft((prev) => ({
+                                ...prev,
+                                refNamedRange: nr.name,
+                                refCell: undefined,
+                                refSheetId: undefined,
+                              }));
+                              if (error) setError(null);
+                            }}
+                            className={`rounded border px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
+                              isActive
+                                ? 'border-[#0D6E52] bg-[#D1FAE5] font-semibold text-[#065F46]'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52]'
+                            }`}
+                            title={`Use named range ${nr.name}`}
+                          >
+                            {nr.name}
+                          </button>
+                        );
+                      })}
                     </div>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    {activeNamedRef ? (
+                      <span className="inline-flex h-6 items-center rounded border border-[#0D6E52]/30 bg-[#ECFDF5] px-2 text-[10px] font-medium text-[#065F46]">
+                        Named range
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextLock = !draft.refLockRow;
+                            setDraft((prev) => ({ ...prev, refLockRow: nextLock }));
+                            if (liveRefParsed) {
+                              const prefix =
+                                liveRefParsed.sheetId && liveRefParsed.sheetId !== sheet.id
+                                  ? (() => {
+                                      const s = workbook?.sheets.find(
+                                        (sh) => sh.id === liveRefParsed.sheetId,
+                                      );
+                                      return s ? formatSheetRefPrefix(s.name) : '';
+                                    })()
+                                  : '';
+                              setRefText(
+                                `${prefix}${formatCellRefWithLocks(
+                                  liveRefParsed.addr,
+                                  nextLock,
+                                  draft.refLockCol,
+                                )}`,
+                              );
+                            }
+                          }}
+                          className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[10px] font-medium cursor-pointer ${
+                            draft.refLockRow
+                              ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46]'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {draft.refLockRow ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                          {draft.refLockRow ? 'Row locked ($)' : 'Carries down rows'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextLock = !draft.refLockCol;
+                            setDraft((prev) => ({ ...prev, refLockCol: nextLock }));
+                            if (liveRefParsed) {
+                              const prefix =
+                                liveRefParsed.sheetId && liveRefParsed.sheetId !== sheet.id
+                                  ? (() => {
+                                      const s = workbook?.sheets.find(
+                                        (sh) => sh.id === liveRefParsed.sheetId,
+                                      );
+                                      return s ? formatSheetRefPrefix(s.name) : '';
+                                    })()
+                                  : '';
+                              setRefText(
+                                `${prefix}${formatCellRefWithLocks(
+                                  liveRefParsed.addr,
+                                  draft.refLockRow,
+                                  nextLock,
+                                )}`,
+                              );
+                            }
+                          }}
+                          className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[10px] font-medium cursor-pointer ${
+                            draft.refLockCol
+                              ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46]'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {draft.refLockCol ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                          {draft.refLockCol ? 'Column locked ($)' : 'Carries across cols'}
+                        </button>
+                      </div>
+                    )}
                     {liveComparePreview && (
                       <span className="font-mono text-[10px] text-[#065F46]">
                         {liveComparePreview}

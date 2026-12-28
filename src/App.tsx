@@ -99,6 +99,7 @@ import {
 } from './spreadsheet/formulaDocs';
 import {
   createNamedRangeId,
+  findNamedRangeByName,
   renameNamedRangeInFormula,
   shiftNamedRangesOnDeleteCol,
   shiftNamedRangesOnDeleteRow,
@@ -113,6 +114,7 @@ import {
   type RangePickKind,
   type RangePickSession,
   type SheetChartDraftSnapshot,
+  formatSheetRefPrefix,
   normalizePickedRange,
 } from './spreadsheet/rangePicker';
 
@@ -813,6 +815,17 @@ export default function App() {
       for (const c of activeSheet.charts) {
         for (const sid of collectChartReferencedSheetIds(c, doc?.workbook, activeSheet.id)) {
           neededIds.add(sid);
+        }
+      }
+    }
+    if (activeSheet.conditionalFormats?.length) {
+      for (const rule of activeSheet.conditionalFormats) {
+        if (!rule.enabled || rule.kind !== 'compare-cell') continue;
+        if (rule.refNamedRange) {
+          const named = findNamedRangeByName(rule.refNamedRange, doc?.workbook);
+          if (named && named.sheetId !== activeSheet.id) neededIds.add(named.sheetId);
+        } else if (rule.refSheetId && rule.refSheetId !== activeSheet.id) {
+          neededIds.add(rule.refSheetId);
         }
       }
     }
@@ -9115,18 +9128,22 @@ export default function App() {
     } else if (session.snapshot.target === 'conditional-format-ref') {
       const data = session.snapshot.data;
       const addr = { row: norm.minRow, col: norm.minCol };
+      const isCrossSheet = session.pickedSheetId !== session.originSheetId;
+      const prefix = isCrossSheet ? formatSheetRefPrefix(pickedSheetName) : '';
       updatedSnapshot = {
         target: 'conditional-format-ref',
         data: {
           ...data,
-          refText: formatCellRefWithLocks(
+          refText: `${prefix}${formatCellRefWithLocks(
             addr,
             data.rule.refLockRow,
             data.rule.refLockCol,
-          ),
+          )}`,
           rule: {
             ...data.rule,
             refCell: addr,
+            refNamedRange: undefined,
+            refSheetId: isCrossSheet ? session.pickedSheetId : undefined,
           },
         },
       };
@@ -9154,6 +9171,10 @@ export default function App() {
   const handleOpenConditionalFormatting = useCallback(() => {
     setPendingConditionalDraft(null);
     setConditionalFormatOpen(true);
+  }, []);
+
+  const handleClearPendingConditionalDraft = useCallback(() => {
+    setPendingConditionalDraft(null);
   }, []);
 
   const handleUpdateConditionalFormats = useCallback(
@@ -9283,11 +9304,26 @@ export default function App() {
                 tablesChanged = true;
                 return { ...t, calculatedFields: nextCF };
               });
-              if (!sheetChanged && !tablesChanged) return s;
+              let cfRulesChanged = false;
+              const nextConditionalFormats = s.conditionalFormats?.map((rule) => {
+                if (
+                  rule.kind === 'compare-cell' &&
+                  rule.refNamedRange &&
+                  rule.refNamedRange.toLowerCase() === oldName.toLowerCase()
+                ) {
+                  cfRulesChanged = true;
+                  return { ...rule, refNamedRange: payload.name };
+                }
+                return rule;
+              });
+              if (!sheetChanged && !tablesChanged && !cfRulesChanged) return s;
               return {
                 ...s,
                 ...(sheetChanged ? { cells: nextCells } : {}),
                 ...(tablesChanged && nextTables ? { tables: nextTables } : {}),
+                ...(cfRulesChanged && nextConditionalFormats
+                  ? { conditionalFormats: nextConditionalFormats }
+                  : {}),
               };
             })
           : wb.sheets;
@@ -11833,9 +11869,10 @@ export default function App() {
         <ConditionalFormatModal
           open={conditionalFormatOpen}
           sheet={activeSheet}
+          workbook={doc?.workbook}
           selectionRange={normalizeRange(selection)}
           restoreDraft={pendingConditionalDraft}
-          onClearRestoreDraft={() => setPendingConditionalDraft(null)}
+          onClearRestoreDraft={handleClearPendingConditionalDraft}
           onUpdateRules={handleUpdateConditionalFormats}
           onClose={() => {
             setConditionalFormatOpen(false);
@@ -11856,15 +11893,25 @@ export default function App() {
           onStartPickRefCell={(snapshot) => {
             setConditionalFormatOpen(false);
             setPendingConditionalDraft(null);
-            const refAddr = snapshot.rule.refCell ?? {
-              row: snapshot.rule.range.minRow,
-              col: Math.min(activeSheet.colCount - 1, snapshot.rule.range.maxCol + 1),
-            };
+            const namedRef = snapshot.rule.refNamedRange
+              ? findNamedRangeByName(snapshot.rule.refNamedRange, doc?.workbook)
+              : null;
+            const initialSheetId =
+              namedRef?.sheetId ?? snapshot.rule.refSheetId ?? activeSheet.id;
+            const refAddr = namedRef
+              ? {
+                  row: Math.min(namedRef.range.minRow, namedRef.range.maxRow),
+                  col: Math.min(namedRef.range.minCol, namedRef.range.maxCol),
+                }
+              : snapshot.rule.refCell ?? {
+                  row: snapshot.rule.range.minRow,
+                  col: Math.min(activeSheet.colCount - 1, snapshot.rule.range.maxCol + 1),
+                };
             startRangePick({
               target: 'conditional-format-ref',
               kind: 'cell',
               label: 'Pick comparison cell (carries down with range)',
-              initialSheetId: activeSheet.id,
+              initialSheetId,
               initialRange: {
                 minRow: refAddr.row,
                 maxRow: refAddr.row,

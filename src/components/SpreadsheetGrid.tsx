@@ -578,8 +578,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   const rows = useMemo(() => Array.from({ length: sheet.rowCount }, (_, i) => i), [sheet.rowCount]);
   const mergeLookup = useMemo(() => buildMergeLookup(sheet.merges), [sheet.merges]);
   const conditionalFormatMap = useMemo(
-    () => evaluateConditionalFormats(sheet, evaluated),
-    [sheet, evaluated],
+    () => evaluateConditionalFormats(sheet, evaluated, workbook, evalCache),
+    [sheet, evaluated, workbook, evalCache],
   );
 
   const headerH = isTouch ? 34 : 28;

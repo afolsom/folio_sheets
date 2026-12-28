@@ -1,4 +1,6 @@
 import { cellKey, colIndexToLetter, parseCellRef } from './formulaEngine';
+import { findNamedRangeByName, normalizeRangeBounds } from './namedRangeUtils';
+import { formatSheetRefPrefix } from './rangePicker';
 import { formatRangeA1 } from './tableUtils';
 import type {
   CellAddress,
@@ -9,6 +11,7 @@ import type {
   EvalValue,
   NormalizedRange,
   SheetData,
+  WorkbookData,
 } from './types';
 
 export interface ComputedDataBar {
@@ -175,9 +178,11 @@ export function summarizeConditionalRule(rule: ConditionalFormatRule): string {
     case 'compare-cell': {
       const opLabel =
         CF_OPERATOR_OPTIONS.find((o) => o.value === (rule.operator ?? 'gt'))?.label ?? 'Compare';
-      const refStr = rule.refCell
-        ? formatCellRefWithLocks(rule.refCell, rule.refLockRow, rule.refLockCol)
-        : '?';
+      const refStr = rule.refNamedRange?.trim()
+        ? rule.refNamedRange.trim()
+        : rule.refCell
+          ? formatCellRefWithLocks(rule.refCell, rule.refLockRow, rule.refLockCol)
+          : '?';
       return `${rangeLabel} · ${opLabel} ${refStr}`;
     }
     case 'cell-value': {
@@ -193,40 +198,129 @@ export function summarizeConditionalRule(rule: ConditionalFormatRule): string {
   }
 }
 
-export function getCompareCellPreviewHint(rule: ConditionalFormatRule): string | null {
-  if (rule.kind !== 'compare-cell' || !rule.refCell) return null;
+export function parseCompareRefInput(
+  raw: string,
+  currentSheet: SheetData,
+  workbook?: WorkbookData,
+):
+  | { kind: 'named'; name: string; sheetId: string; range: NormalizedRange }
+  | { kind: 'cell'; addr: CellAddress; lockRow: boolean; lockCol: boolean; sheetId?: string }
+  | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // 1. Check workbook named ranges/cells first (case-insensitive)
+  const named = findNamedRangeByName(trimmed, workbook);
+  if (named) {
+    return {
+      kind: 'named',
+      name: named.name,
+      sheetId: named.sheetId,
+      range: normalizeRangeBounds(named.range),
+    };
+  }
+
+  // 2. Check optional Sheet! prefix (e.g., Sheet2!$C$2 or 'My Sheet'!C2)
+  let sheetPrefix: string | null = null;
+  let cellPart = trimmed;
+  const bangIdx = trimmed.lastIndexOf('!');
+  if (bangIdx !== -1) {
+    sheetPrefix = trimmed.slice(0, bangIdx).trim();
+    if (sheetPrefix.startsWith("'") && sheetPrefix.endsWith("'")) {
+      sheetPrefix = sheetPrefix.slice(1, -1).replace(/''/g, "'");
+    }
+    cellPart = trimmed.slice(bangIdx + 1).trim();
+  }
+
+  const parsed = parseCellRef(cellPart);
+  if (!parsed) return null;
+
+  let refSheetId: string | undefined;
+  if (sheetPrefix) {
+    const matchedSheet = workbook?.sheets.find(
+      (s) => !s.dashboard && s.name.toLowerCase() === sheetPrefix!.toLowerCase(),
+    );
+    if (!matchedSheet) return null;
+    if (matchedSheet.id !== currentSheet.id) {
+      refSheetId = matchedSheet.id;
+    }
+  }
+
+  return {
+    kind: 'cell',
+    addr: { row: parsed.row, col: parsed.col },
+    lockRow: parsed.absRow,
+    lockCol: parsed.absCol,
+    ...(refSheetId ? { sheetId: refSheetId } : {}),
+  };
+}
+
+export function getCompareCellPreviewHint(
+  rule: ConditionalFormatRule,
+  workbook?: WorkbookData,
+  ownerSheetId?: string,
+): string | null {
+  if (rule.kind !== 'compare-cell') return null;
   const startCell = formatCellRefWithLocks(
     { row: rule.range.minRow, col: rule.range.minCol },
     false,
     false,
   );
-  const startRef = formatCellRefWithLocks(rule.refCell, rule.refLockRow, rule.refLockCol);
   const hasMultipleRows = rule.range.maxRow > rule.range.minRow;
   const hasMultipleCols = rule.range.maxCol > rule.range.minCol;
+
+  if (rule.refNamedRange) {
+    const named = findNamedRangeByName(rule.refNamedRange, workbook);
+    if (!named) return `${startCell} → ${rule.refNamedRange} (missing name)`;
+    const nr = normalizeRangeBounds(named.range);
+    const isSingle = nr.minRow === nr.maxRow && nr.minCol === nr.maxCol;
+    if (isSingle) {
+      return `${startCell} → ${named.name} (${formatRangeA1(nr)})`;
+    }
+    const parts = [`${startCell} → ${named.name} (${formatCellRefWithLocks({ row: nr.minRow, col: nr.minCol }, false, false)})`];
+    if (hasMultipleRows && nr.maxRow > nr.minRow) {
+      const nextCell = formatCellRefWithLocks({ row: rule.range.minRow + 1, col: rule.range.minCol }, false, false);
+      parts.push(`${nextCell} → ${formatCellRefWithLocks({ row: nr.minRow + 1, col: nr.minCol }, false, false)}`);
+    } else if (hasMultipleCols && nr.maxCol > nr.minCol) {
+      const nextCell = formatCellRefWithLocks({ row: rule.range.minRow, col: rule.range.minCol + 1 }, false, false);
+      parts.push(`${nextCell} → ${formatCellRefWithLocks({ row: nr.minRow, col: nr.minCol + 1 }, false, false)}`);
+    }
+    return parts.join(', ');
+  }
+
+  if (!rule.refCell) return null;
+  const crossPrefix =
+    rule.refSheetId && rule.refSheetId !== ownerSheetId
+      ? (() => {
+          const s = workbook?.sheets.find((sh) => sh.id === rule.refSheetId);
+          return s ? formatSheetRefPrefix(s.name) : '';
+        })()
+      : '';
+  const startRef = `${crossPrefix}${formatCellRefWithLocks(rule.refCell, rule.refLockRow, rule.refLockCol)}`;
   const parts = [`${startCell} → ${startRef}`];
   if (hasMultipleRows) {
     const nextR = rule.range.minRow + 1;
     const nextCell = formatCellRefWithLocks({ row: nextR, col: rule.range.minCol }, false, false);
-    const nextRef = formatCellRefWithLocks(
+    const nextRef = `${crossPrefix}${formatCellRefWithLocks(
       {
         row: rule.refLockRow ? rule.refCell.row : rule.refCell.row + 1,
         col: rule.refCell.col,
       },
       false,
       false,
-    );
+    )}`;
     parts.push(`${nextCell} → ${nextRef}`);
   } else if (hasMultipleCols) {
     const nextC = rule.range.minCol + 1;
     const nextCell = formatCellRefWithLocks({ row: rule.range.minRow, col: nextC }, false, false);
-    const nextRef = formatCellRefWithLocks(
+    const nextRef = `${crossPrefix}${formatCellRefWithLocks(
       {
         row: rule.refCell.row,
         col: rule.refLockCol ? rule.refCell.col : rule.refCell.col + 1,
       },
       false,
       false,
-    );
+    )}`;
     parts.push(`${nextCell} → ${nextRef}`);
   }
   return parts.join(', ');
@@ -378,6 +472,8 @@ function applyStyleIfEmpty(
 export function evaluateConditionalFormats(
   sheet: SheetData,
   evaluated: Record<string, EvalValue>,
+  workbook?: WorkbookData,
+  evalCache?: Map<string, Record<string, EvalValue>>,
 ): Map<string, ComputedConditionalCellFormat> {
   const result = new Map<string, ComputedConditionalCellFormat>();
   const rules = sheet.conditionalFormats;
@@ -416,8 +512,57 @@ export function evaluateConditionalFormats(
     }
 
     if (rule.kind === 'compare-cell') {
-      if (!rule.refCell) continue;
       const op = rule.operator ?? 'gt';
+      if (rule.refNamedRange) {
+        const named = findNamedRangeByName(rule.refNamedRange, workbook);
+        if (!named) continue;
+        const targetSheet =
+          named.sheetId === sheet.id
+            ? sheet
+            : workbook?.sheets.find((s) => s.id === named.sheetId);
+        if (!targetSheet) continue;
+        const targetEval =
+          targetSheet.id === sheet.id
+            ? evaluated
+            : evalCache?.get(targetSheet.id) ?? {};
+        const nr = normalizeRangeBounds(named.range);
+        const nrMaxR = Math.max(0, targetSheet.rowCount - 1);
+        const nrMaxC = Math.max(0, targetSheet.colCount - 1);
+        const isSingleRow = nr.minRow === nr.maxRow;
+        const isSingleCol = nr.minCol === nr.maxCol;
+
+        for (let r = minR; r <= maxR; r++) {
+          for (let c = minC; c <= maxC; c++) {
+            const targetR = isSingleRow ? nr.minRow : nr.minRow + (r - rule.range.minRow);
+            const targetC = isSingleCol ? nr.minCol : nr.minCol + (c - rule.range.minCol);
+            if (targetR < 0 || targetR > nrMaxR || targetC < 0 || targetC > nrMaxC) {
+              continue;
+            }
+            if (!isSingleRow && targetR > nr.maxRow) continue;
+            if (!isSingleCol && targetC > nr.maxCol) continue;
+            const cellVal = readCellEval(sheet, evaluated, r, c);
+            const refVal = readCellEval(targetSheet, targetEval, targetR, targetC);
+            if (matchesComparison(cellVal, op, refVal)) {
+              applyStyleIfEmpty(ensureEntry(cellKey(r, c)), rule.style);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (!rule.refCell) continue;
+      const targetSheet =
+        !rule.refSheetId || rule.refSheetId === sheet.id
+          ? sheet
+          : workbook?.sheets.find((s) => s.id === rule.refSheetId);
+      if (!targetSheet) continue;
+      const targetEval =
+        targetSheet.id === sheet.id
+          ? evaluated
+          : evalCache?.get(targetSheet.id) ?? {};
+      const targetMaxRowIdx = Math.max(0, targetSheet.rowCount - 1);
+      const targetMaxColIdx = Math.max(0, targetSheet.colCount - 1);
+
       for (let r = minR; r <= maxR; r++) {
         for (let c = minC; c <= maxC; c++) {
           const targetR = rule.refLockRow
@@ -426,11 +571,16 @@ export function evaluateConditionalFormats(
           const targetC = rule.refLockCol
             ? rule.refCell.col
             : rule.refCell.col + (c - rule.range.minCol);
-          if (targetR < 0 || targetR > maxRowIdx || targetC < 0 || targetC > maxColIdx) {
+          if (
+            targetR < 0 ||
+            targetR > targetMaxRowIdx ||
+            targetC < 0 ||
+            targetC > targetMaxColIdx
+          ) {
             continue;
           }
           const cellVal = readCellEval(sheet, evaluated, r, c);
-          const refVal = readCellEval(sheet, evaluated, targetR, targetC);
+          const refVal = readCellEval(targetSheet, targetEval, targetR, targetC);
           if (matchesComparison(cellVal, op, refVal)) {
             applyStyleIfEmpty(ensureEntry(cellKey(r, c)), rule.style);
           }
@@ -605,8 +755,9 @@ export function shiftConditionalFormatsOnInsertRow(
       minRow: insertAt <= r.minRow ? r.minRow + 1 : r.minRow,
       maxRow: insertAt <= r.maxRow ? r.maxRow + 1 : r.maxRow,
     };
+    const shouldShiftRef = !rule.refNamedRange && !rule.refSheetId && rule.refCell;
     const nextRef =
-      rule.refCell && insertAt <= rule.refCell.row
+      shouldShiftRef && rule.refCell && insertAt <= rule.refCell.row
         ? { row: rule.refCell.row + 1, col: rule.refCell.col }
         : rule.refCell;
     return { ...rule, range: nextRange, ...(nextRef ? { refCell: nextRef } : {}) };
@@ -624,12 +775,13 @@ export function shiftConditionalFormatsOnDeleteRow(
     const minRow = delAt < r.minRow ? r.minRow - 1 : r.minRow;
     const maxRow = delAt <= r.maxRow ? r.maxRow - 1 : r.maxRow;
     if (maxRow < minRow) continue;
-    const nextRef = rule.refCell
+    const shouldShiftRef = !rule.refNamedRange && !rule.refSheetId && rule.refCell;
+    const nextRef = shouldShiftRef && rule.refCell
       ? {
           row: Math.max(0, delAt < rule.refCell.row ? rule.refCell.row - 1 : rule.refCell.row),
           col: rule.refCell.col,
         }
-      : undefined;
+      : rule.refCell;
     next.push({
       ...rule,
       range: { ...r, minRow, maxRow },
@@ -651,8 +803,9 @@ export function shiftConditionalFormatsOnInsertCol(
       minCol: insertAt <= r.minCol ? r.minCol + 1 : r.minCol,
       maxCol: insertAt <= r.maxCol ? r.maxCol + 1 : r.maxCol,
     };
+    const shouldShiftRef = !rule.refNamedRange && !rule.refSheetId && rule.refCell;
     const nextRef =
-      rule.refCell && insertAt <= rule.refCell.col
+      shouldShiftRef && rule.refCell && insertAt <= rule.refCell.col
         ? { row: rule.refCell.row, col: rule.refCell.col + 1 }
         : rule.refCell;
     return { ...rule, range: nextRange, ...(nextRef ? { refCell: nextRef } : {}) };
@@ -670,12 +823,13 @@ export function shiftConditionalFormatsOnDeleteCol(
     const minCol = delAt < r.minCol ? r.minCol - 1 : r.minCol;
     const maxCol = delAt <= r.maxCol ? r.maxCol - 1 : r.maxCol;
     if (maxCol < minCol) continue;
-    const nextRef = rule.refCell
+    const shouldShiftRef = !rule.refNamedRange && !rule.refSheetId && rule.refCell;
+    const nextRef = shouldShiftRef && rule.refCell
       ? {
           row: rule.refCell.row,
           col: Math.max(0, delAt < rule.refCell.col ? rule.refCell.col - 1 : rule.refCell.col),
         }
-      : undefined;
+      : rule.refCell;
     next.push({
       ...rule,
       range: { ...r, minCol, maxCol },

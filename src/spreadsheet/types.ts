@@ -161,6 +161,8 @@ export interface SheetChart {
   switchRowsCols?: boolean;
   /** When true, include points whose X-axis label cell is blank or evaluates to "". Defaults to false. */
   includeBlankX?: boolean;
+  /** When true, include series whose header cell is blank or evaluates to "". Defaults to false. */
+  includeBlankSeries?: boolean;
   /** 'range' (single range), 'series' (custom X/Y ranges), or 'table-aggregate' (pivot-style calculated table chart) */
   dataMode?: 'range' | 'series' | 'table-aggregate';
   /** Optional custom X-axis label range (used in 'series' mode) */
@@ -544,6 +546,10 @@ export interface ConditionalFormatRule {
   value2?: string;
   /** Reference cell anchor for 'compare-cell' rules (offsets carry down/across from range top-left) */
   refCell?: CellAddress;
+  /** Optional sheet ID when refCell lives on a different sheet than the formatted range */
+  refSheetId?: string;
+  /** Optional workbook named range/cell name used for 'compare-cell' rules */
+  refNamedRange?: string;
   refLockRow?: boolean;
   refLockCol?: boolean;
   style?: ConditionalFormatStyle;

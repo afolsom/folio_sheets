@@ -636,11 +636,18 @@ export function extractChartDataset(
     const rows = agg.topN && agg.topN > 0 ? baseRows.slice(0, agg.topN) : baseRows;
     const categories = rows.map((row) => row.rowValues[0] || '(Blank)');
 
+    const includeBlankSeries = Boolean(chart.includeBlankSeries);
     const hasSplit = Boolean(agg.seriesField);
     const multipleValues = result.activeValues.length > 1;
     const nonTotalIndices: number[] = [];
     for (let i = 0; i < result.colDescriptors.length; i++) {
-      if (!result.colDescriptors[i].isTotalCol) nonTotalIndices.push(i);
+      const cd = result.colDescriptors[i];
+      if (cd.isTotalCol) continue;
+      if (hasSplit && !includeBlankSeries && cd.colValues.length > 0) {
+        const splitLbl = formatPivotLabel(cd.colValues[0]).trim();
+        if (splitLbl === '' || splitLbl === '(Blank)') continue;
+      }
+      nonTotalIndices.push(i);
     }
     const paletteColors = getPaletteColors(
       chart.palette,
@@ -715,12 +722,14 @@ export function extractChartDataset(
       chart.seriesConfigs.length,
     );
 
+    const includeBlankSeries = Boolean(chart.includeBlankSeries);
     const series: ChartSeries[] = [];
     let maxLen = rawLabels.length;
 
     for (let sIdx = 0; sIdx < chart.seriesConfigs.length; sIdx++) {
       const cfg = chart.seriesConfigs[sIdx];
       let headerText = '';
+      let skipHeader = false;
       const values: Array<number | null> = [];
       if (cfg.range) {
         const sRes = resolveSheetAndEval(
@@ -732,7 +741,7 @@ export function extractChartDataset(
         );
         if (sRes.sheet) {
           const coords = extract1DRangeCoords(cfg.range, sRes.sheet);
-          const skipHeader = Boolean(cfg.hasHeader) && coords.length >= 2;
+          skipHeader = Boolean(cfg.hasHeader) && coords.length >= 2;
           if (skipHeader) {
             const { r, c } = coords[0];
             const k = cellKey(r, c);
@@ -747,13 +756,17 @@ export function extractChartDataset(
           }
         }
       }
+      if (skipHeader && !includeBlankSeries && !cfg.name?.trim() && headerText === '') {
+        continue;
+      }
       if (values.length > maxLen) maxLen = values.length;
+      const visibleIdx = series.length;
       series.push({
         id: cfg.id,
         name: cfg.name?.trim() || headerText || `Series ${sIdx + 1}`,
         values,
-        color: cfg.color || paletteColors[sIdx % paletteColors.length],
-        renderType: cfg.renderType ?? defaultSeriesRenderType(chart.type, sIdx),
+        color: cfg.color || paletteColors[visibleIdx % paletteColors.length],
+        renderType: cfg.renderType ?? defaultSeriesRenderType(chart.type, visibleIdx),
         yAxis: cfg.yAxis ?? 'left',
       });
     }
@@ -797,6 +810,7 @@ export function extractChartDataset(
   );
 
   const includeBlankX = Boolean(chart.includeBlankX);
+  const includeBlankSeries = Boolean(chart.includeBlankSeries);
   const categories: string[] = [];
   const series: ChartSeries[] = [];
 
@@ -823,18 +837,22 @@ export function extractChartDataset(
       const headerText = info.hasHeader
         ? formatDisplayValue(readCellEval(srcSheet, srcEval, info.minRow, c), srcSheet.cells[headerKey]?.style).trim()
         : '';
+      if (info.hasHeader && !includeBlankSeries && !override?.name?.trim() && headerText === '') {
+        continue;
+      }
       const name = override?.name?.trim() || headerText || `Series ${sIdx + 1} (${colIndexToLetter(c)})`;
 
       const values: Array<number | null> = [];
       for (const r of keptRows) {
         values.push(toNumericCell(readCellEval(srcSheet, srcEval, r, c)));
       }
+      const visibleIdx = series.length;
       series.push({
         id: override?.id,
         name,
         values,
-        color: override?.color || colors[sIdx % colors.length],
-        renderType: override?.renderType ?? defaultSeriesRenderType(chart.type, sIdx),
+        color: override?.color || colors[visibleIdx % colors.length],
+        renderType: override?.renderType ?? defaultSeriesRenderType(chart.type, visibleIdx),
         yAxis: override?.yAxis ?? 'left',
       });
     }
@@ -861,18 +879,22 @@ export function extractChartDataset(
       const headerText = info.hasHeader
         ? formatDisplayValue(readCellEval(srcSheet, srcEval, r, info.minCol), srcSheet.cells[headerKey]?.style).trim()
         : '';
+      if (info.hasHeader && !includeBlankSeries && !override?.name?.trim() && headerText === '') {
+        continue;
+      }
       const name = override?.name?.trim() || headerText || `Series ${sIdx + 1} (Row ${r + 1})`;
 
       const values: Array<number | null> = [];
       for (const c of keptCols) {
         values.push(toNumericCell(readCellEval(srcSheet, srcEval, r, c)));
       }
+      const visibleIdx = series.length;
       series.push({
         id: override?.id,
         name,
         values,
-        color: override?.color || colors[sIdx % colors.length],
-        renderType: override?.renderType ?? defaultSeriesRenderType(chart.type, sIdx),
+        color: override?.color || colors[visibleIdx % colors.length],
+        renderType: override?.renderType ?? defaultSeriesRenderType(chart.type, visibleIdx),
         yAxis: override?.yAxis ?? 'left',
       });
     }
