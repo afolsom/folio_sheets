@@ -713,6 +713,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setExportModalOpen(false);
     setPresenting(false);
     setShowPresentationFilters(false);
+    didEnterFullscreenRef.current = false;
+    if (document.fullscreenElement && document.fullscreenElement === presentationRootRef.current) {
+      document.exitFullscreen().catch(() => {});
+    }
   }, [sheet.id]);
 
   // Keep fullscreen button state in sync with browser fullscreen transitions

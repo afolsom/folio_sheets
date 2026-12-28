@@ -1,4 +1,4 @@
-import { Download, Folder, FileSpreadsheet, FileText, HardDrive, X } from 'lucide-react';
+import { Download, FileCode2, Folder, FileSpreadsheet, FileText, HardDrive, X } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import type { FileKind, WorkspaceEntry } from '../spreadsheet/types';
 import {
@@ -29,7 +29,7 @@ interface WorkspaceModalsProps {
   modal: ModalState;
   entries: WorkspaceEntry[];
   onClose: () => void;
-  onCreateFile: (parentDir: string, name: string, fileType: 'workbook' | 'csv') => void;
+  onCreateFile: (parentDir: string, name: string, fileType: 'workbook' | 'csv' | 'sql') => void;
   onCreateFolder: (parentDir: string, name: string) => void;
   onMoveEntry: (entry: WorkspaceEntry, destDir: string) => void;
   onRenameEntry: (entry: WorkspaceEntry, newName: string) => void;
@@ -70,7 +70,7 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
   onImportCsvChoice,
 }) => {
   const [name, setName] = useState('');
-  const [fileType, setFileType] = useState<'workbook' | 'csv'>('workbook');
+  const [fileType, setFileType] = useState<'workbook' | 'csv' | 'sql'>('workbook');
   const [destDir, setDestDir] = useState('');
   const [saveDest, setSaveDest] = useState<'workspace' | 'device'>('workspace');
   const [findQuery, setFindQuery] = useState('');
@@ -141,7 +141,7 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
             }}
           >
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-semibold text-slate-900">New spreadsheet</h3>
+              <h3 className="text-base font-semibold text-slate-900">New file</h3>
               <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-100 text-slate-400 cursor-pointer">
                 <X className="h-4 w-4" />
               </button>
@@ -159,11 +159,11 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1.5">Format</label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setFileType('workbook')}
-                    className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                    className={`flex items-start gap-2 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
                       fileType === 'workbook'
                         ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
                         : 'border-slate-200 hover:border-slate-300 text-slate-700'
@@ -178,7 +178,7 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
                   <button
                     type="button"
                     onClick={() => setFileType('csv')}
-                    className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                    className={`flex items-start gap-2 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
                       fileType === 'csv'
                         ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
                         : 'border-slate-200 hover:border-slate-300 text-slate-700'
@@ -188,6 +188,21 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
                     <div>
                       <div className="text-xs font-semibold">CSV file</div>
                       <div className="text-[11px] opacity-80">Plain universal table</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFileType('sql')}
+                    className={`flex items-start gap-2 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
+                      fileType === 'sql'
+                        ? 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
+                        : 'border-slate-200 hover:border-slate-300 text-slate-700'
+                    }`}
+                  >
+                    <FileCode2 className="h-4 w-4 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-xs font-semibold">SQL query</div>
+                      <div className="text-[11px] opacity-80">SQLite IDE (.sql)</div>
                     </div>
                   </button>
                 </div>
@@ -447,7 +462,7 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
 
         {/* SAVE AS */}
         {modal.type === 'save-as' && (() => {
-          const resolvedName = resolveSaveAsFileName(name, fileType);
+          const resolvedName = resolveSaveAsFileName(name, fileType === 'csv' ? 'csv' : 'workbook');
           const targetPath = resolvedName ? joinPath(destDir, resolvedName) : '';
           const willOverwrite =
             saveDest === 'workspace' &&
@@ -467,7 +482,7 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
                   destination: saveDest,
                   parentDir: destDir,
                   fileName: resolvedName,
-                  fileType,
+                  fileType: fileType === 'csv' ? 'csv' : 'workbook',
                 });
                 onClose();
               }}

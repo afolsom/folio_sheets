@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronDownSquare,
   Eraser,
+  FileCode2,
   Filter,
   Grid,
   Italic,
@@ -86,6 +87,7 @@ interface FormatToolbarProps {
   onOpenNameManager?: () => void;
   conditionalFormatCount?: number;
   onOpenConditionalFormatting?: () => void;
+  onOpenSqlFileModal?: () => void;
   onOpenFunctionDocs: () => void;
 }
 
@@ -446,6 +448,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   onOpenNameManager,
   conditionalFormatCount = 0,
   onOpenConditionalFormatting,
+  onOpenSqlFileModal,
   onOpenFunctionDocs,
 }) => {
   const [openMenu, setOpenMenu] = useState<
@@ -948,6 +951,18 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
                 ? `Conditional (${conditionalFormatCount})`
                 : 'Conditional'}
             </span>
+          </button>
+        )}
+        {onOpenSqlFileModal && (
+          <button
+            type="button"
+            onClick={onOpenSqlFileModal}
+            className="inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50 whitespace-nowrap transition-colors cursor-pointer"
+            title="Run or link a .sql query file into this workbook"
+            aria-label="Run .sql file"
+          >
+            <FileCode2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">SQL</span>
           </button>
         )}
 

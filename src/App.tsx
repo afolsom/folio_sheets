@@ -15,6 +15,7 @@ import {
   Copy,
   Database,
   Eraser,
+  FileCode2,
   Filter,
   FolderOpen,
   FunctionSquare,
@@ -181,6 +182,20 @@ const SqlQueryInspectorModal = lazyWithRetry(
     })),
   'SqlQueryInspectorModal',
 );
+const SqlIdeWorkspace = lazyWithRetry(
+  () =>
+    import('./components/SqlIdeWorkspace').then((m) => ({
+      default: m.SqlIdeWorkspace,
+    })),
+  'SqlIdeWorkspace',
+);
+const SqlFileLinkModal = lazyWithRetry(
+  () =>
+    import('./components/SqlFileLinkModal').then((m) => ({
+      default: m.SqlFileLinkModal,
+    })),
+  'SqlFileLinkModal',
+);
 const TableModal = lazyWithRetry(
   () => import('./components/TableModal').then((m) => ({ default: m.TableModal })),
   'TableModal',
@@ -332,6 +347,7 @@ import {
   clearSavedRootHandle,
   createWorkspaceFolder,
   createWorkspaceSpreadsheet,
+  createWorkspaceSqlFile,
   createWorkspaceSqliteFile,
   deleteWorkspaceEntry,
   getActiveRootFolderId,
@@ -593,6 +609,28 @@ export default function App() {
   } | null>(null);
   const sqliteSessionRef = useRef<SqliteSession | null>(null);
   sqliteSessionRef.current = sqliteSession;
+
+  const [activeSqlDoc, setActiveSqlDoc] = useState<{
+    path: string;
+    name: string;
+    content: string;
+    isDirty: boolean;
+    saving: boolean;
+    backend: StorageBackend;
+  } | null>(null);
+  const activeSqlDocRef = useRef(activeSqlDoc);
+  activeSqlDocRef.current = activeSqlDoc;
+
+  const [sqlFileModalState, setSqlFileModalState] = useState<{
+    open: boolean;
+    mode: 'insert' | 'link';
+    sheetId?: string;
+    tableId?: string | null;
+    targetLabel?: string;
+    initialSqlFilePath?: string | null;
+    initialDbSourcePath?: string | null;
+    initialDbFileName?: string | null;
+  } | null>(null);
 
   const csvInputRef = useRef<HTMLInputElement>(null);
   const sqlRefreshInputRef = useRef<HTMLInputElement>(null);
@@ -1067,10 +1105,16 @@ export default function App() {
   }, []);
 
   const workspaceDbFiles = useMemo(() => findAllSqliteFiles(entries), [entries]);
+  const workspaceSqlFiles = useMemo(() => findAllSqlFiles(entries), [entries]);
 
   const openSqliteFromBytes = useCallback(
-    async (bytes: ArrayBuffer, fileName: string, sourcePath: string | null) => {
-      setSqliteOpen(true);
+    async (
+      bytes: ArrayBuffer,
+      fileName: string,
+      sourcePath: string | null,
+      showModal = true,
+    ) => {
+      if (showModal) setSqliteOpen(true);
       setSqliteLoading(true);
       setSqliteError(null);
       try {
@@ -1080,15 +1124,66 @@ export default function App() {
         setSqliteSession(nextSession);
         setSqliteTables(tables);
         setSqliteDirty(false);
+        if (!showModal) {
+          showToast(`Connected database “${fileName}”`);
+        }
       } catch (err) {
-        setSqliteError(
-          err instanceof Error ? err.message : 'Could not open SQLite database file.',
-        );
+        const msg = err instanceof Error ? err.message : 'Could not open SQLite database file.';
+        setSqliteError(msg);
+        if (!showModal) showToast(msg, 'err');
       } finally {
         setSqliteLoading(false);
       }
     },
-    [],
+    [showToast],
+  );
+
+  const handleSelectWorkspaceDbForIde = useCallback(
+    async (entry: WorkspaceEntry) => {
+      try {
+        const bytes = await readWorkspaceFileBinary(backend, localRoot, entry.path);
+        await openSqliteFromBytes(bytes, entry.name, entry.path, false);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : `Could not open ${entry.name}`, 'err');
+      }
+    },
+    [backend, localRoot, openSqliteFromBytes, showToast],
+  );
+
+  const handlePickLocalDbFileForIde = useCallback(
+    async (file: File) => {
+      const buf = await file.arrayBuffer();
+      await openSqliteFromBytes(buf, file.name, null, false);
+    },
+    [openSqliteFromBytes],
+  );
+
+  const handleSaveSqlDoc = useCallback(
+    async (target?: { path: string; name: string; content: string; backend: StorageBackend }) => {
+      const sqlDoc = target ?? activeSqlDocRef.current;
+      if (!sqlDoc) return;
+      for (const deleted of deletedPathsRef.current) {
+        if (sqlDoc.path === deleted || sqlDoc.path.startsWith(`${deleted}/`)) return;
+      }
+      setActiveSqlDoc((prev) =>
+        prev && prev.path === sqlDoc.path ? { ...prev, saving: true } : prev,
+      );
+      try {
+        await writeWorkspaceFile(sqlDoc.backend, localRoot, sqlDoc.path, sqlDoc.content);
+        setActiveSqlDoc((prev) =>
+          prev && prev.path === sqlDoc.path
+            ? { ...prev, isDirty: false, saving: false }
+            : prev,
+        );
+        if (!target) showToast(`Saved ${sqlDoc.name}`);
+      } catch (err) {
+        setActiveSqlDoc((prev) =>
+          prev && prev.path === sqlDoc.path ? { ...prev, saving: false } : prev,
+        );
+        showToast(err instanceof Error ? err.message : `Could not save ${sqlDoc.name}`, 'err');
+      }
+    },
+    [localRoot, showToast],
   );
 
   const handlePickLocalDbFile = useCallback(
@@ -1226,13 +1321,43 @@ export default function App() {
           await openSqliteFromBytes(bytes, name, entryPath);
           return;
         }
+        if (kind === 'sql') {
+          const prevSql = activeSqlDocRef.current;
+          if (prevSql && prevSql.isDirty && prevSql.path !== entryPath) {
+            await handleSaveSqlDoc(prevSql);
+          }
+          const prevDoc = docRef.current;
+          if (prevDoc && prevDoc.isDirty && !prevDoc.isPreview) {
+            await saveDocumentRef.current?.(prevDoc);
+          }
+          const content = await readWorkspaceFile(useBackend, handle, entryPath);
+          setEditingCell(null);
+          setOpenFilterMenu(null);
+          setOpenTableFormatMenu(null);
+          setCellDropdownPopover(null);
+          setSqliteOpen(false);
+          setShowHome(false);
+          setActiveSqlDoc({
+            path: entryPath,
+            name,
+            content,
+            isDirty: false,
+            saving: false,
+            backend: useBackend,
+          });
+          return;
+        }
         if (kind === 'text') {
-          showToast('Only .lgrid.json, .csv, .tsv, and SQLite .db files can be opened', 'err');
+          showToast('Only .lgrid.json, .csv, .tsv, .sql, and SQLite .db files can be opened', 'err');
           return;
         }
         if (autoSaveTimerRef.current !== null) {
           window.clearTimeout(autoSaveTimerRef.current);
           autoSaveTimerRef.current = null;
+        }
+        const prevSql = activeSqlDocRef.current;
+        if (prevSql && prevSql.isDirty) {
+          await handleSaveSqlDoc(prevSql);
         }
         const prevDoc = docRef.current;
         if (prevDoc && prevDoc.isDirty && !prevDoc.isPreview) {
@@ -1256,6 +1381,7 @@ export default function App() {
               activeTargetSheet.colCount,
             )) || { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } };
 
+        setActiveSqlDoc(null);
         setDoc({
           path: entryPath,
           name,
@@ -1287,7 +1413,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : 'Could not open file', 'err');
       }
     },
-    [backend, localRoot, showToast, openSqliteFromBytes],
+    [backend, localRoot, showToast, openSqliteFromBytes, handleSaveSqlDoc],
   );
 
   const openSplitFile = useCallback(
@@ -1676,6 +1802,10 @@ export default function App() {
   // Flush pending dirty document immediately when the tab is hidden or closing
   useEffect(() => {
     const flushOnExit = () => {
+      const sqlDoc = activeSqlDocRef.current;
+      if (sqlDoc && sqlDoc.isDirty) {
+        void handleSaveSqlDoc(sqlDoc);
+      }
       const current = docRef.current;
       if (!current || !current.isDirty || current.isPreview) return;
       if (autoSaveTimerRef.current !== null) {
@@ -1693,7 +1823,7 @@ export default function App() {
       window.removeEventListener('pagehide', flushOnExit);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, []);
+  }, [handleSaveSqlDoc]);
 
   // --- PWA launchQueue listener for installed desktop/mobile app link launches ---
   useEffect(() => {
@@ -1873,6 +2003,12 @@ export default function App() {
     if (autoSaveTimerRef.current !== null) {
       window.clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
+    }
+    if (activeSqlDocRef.current?.isDirty) {
+      await handleSaveSqlDoc(activeSqlDocRef.current);
+    }
+    if (activeSqlDocRef.current) {
+      setActiveSqlDoc(null);
     }
     if (doc?.isDirty) {
       await saveDocument();
@@ -4385,10 +4521,28 @@ export default function App() {
         : undefined;
     const source = activeTbl?.sqlSource ?? activeSheet.sqlSource;
     if (!source) return;
-    const effectiveSource: SheetSqlSource = activeTbl
+    let effectiveSource: SheetSqlSource = activeTbl
       ? { ...source, tableId: activeTbl.id, tableName: activeTbl.name }
       : source;
     const targetSheetId = activeSheet.id;
+
+    // Read the latest saved text from a linked .sql file before executing
+    if (effectiveSource.sqlFilePath) {
+      try {
+        const liveSql = (await readWorkspaceFile(backend, localRoot, effectiveSource.sqlFilePath)).trim();
+        if (!liveSql) {
+          showToast(`Linked SQL file “${effectiveSource.sqlFileName || effectiveSource.sqlFilePath}” is empty`, 'err');
+          return;
+        }
+        effectiveSource = { ...effectiveSource, query: liveSql };
+      } catch {
+        showToast(
+          `Could not read linked SQL file “${effectiveSource.sqlFileName || effectiveSource.sqlFilePath}”`,
+          'err',
+        );
+        return;
+      }
+    }
 
     if (effectiveSource.sourcePath) {
       setSqlRefreshing(true);
@@ -4524,6 +4678,10 @@ export default function App() {
       targetLabel: string;
       source: SheetSqlSource;
     }) => {
+      if (target.source.sqlFilePath) {
+        void openFile(target.source.sqlFilePath);
+        return;
+      }
       setEditingSqlTarget(target);
       setSqliteOpen(true);
       const curSession = sqliteSessionRef.current;
@@ -4537,6 +4695,210 @@ export default function App() {
       }
     },
     [openFile],
+  );
+
+  const handleInsertSqlQueryResult = useCallback(
+    (
+      result: SqliteQueryResult,
+      tabName: string,
+      mode: 'new-sheet' | 'replace-sheet',
+      query: string,
+      options?: {
+        createAsTable?: boolean;
+        tableName?: string;
+        sqlFilePath?: string | null;
+        sqlFileName?: string;
+        dbFileName?: string;
+        dbSourcePath?: string | null;
+      },
+    ) => {
+      const createAsTable = options?.createAsTable ?? true;
+      const rawTableLabel = options?.tableName?.trim() || tabName;
+      const excludeSheetId = mode === 'replace-sheet' ? activeSheet?.id : undefined;
+      const resolvedTableName = createAsTable
+        ? suggestTableNameFromLabel(rawTableLabel, doc?.workbook, excludeSheetId)
+        : undefined;
+
+      const resolvedDbName = options?.dbFileName || sqliteSession?.fileName || '';
+      const resolvedDbPath =
+        options?.dbSourcePath !== undefined
+          ? options.dbSourcePath
+          : (sqliteSession?.sourcePath ?? null);
+
+      const sqlSource: SheetSqlSource | undefined = resolvedDbName
+        ? {
+            query,
+            fileName: resolvedDbName,
+            sourcePath: resolvedDbPath,
+            ...(options?.sqlFilePath ? { sqlFilePath: options.sqlFilePath } : {}),
+            ...(options?.sqlFileName ? { sqlFileName: options.sqlFileName } : {}),
+            lastRefreshedAt: new Date().toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          }
+        : undefined;
+
+      const built = buildSheetFromQueryResult(
+        result,
+        tabName,
+        sqlSource,
+        resolvedTableName,
+        createAsTable,
+      );
+
+      if (!doc) {
+        void (async () => {
+          try {
+            const wb = createEmptyWorkbook(tabName);
+            wb.sheets = [built];
+            wb.activeSheetId = built.id;
+            const targetPath = await createWorkspaceSpreadsheet(
+              backend,
+              localRoot,
+              '',
+              tabName,
+              'workbook',
+            );
+            await writeWorkspaceFile(
+              backend,
+              localRoot,
+              targetPath,
+              JSON.stringify(wb, null, 2),
+            );
+            await refreshTree();
+            await openFile(targetPath);
+            showToast(
+              resolvedTableName
+                ? result.rowCount === 0
+                  ? `Created table “${resolvedTableName}” with headers and a blank row`
+                  : `Created table “${resolvedTableName}” (${result.rowCount} rows)`
+                : result.rowCount === 0
+                  ? `Inserted headers into “${tabName}”`
+                  : `Inserted ${result.rowCount} rows into “${tabName}”`,
+            );
+          } catch (err) {
+            showToast(
+              err instanceof Error ? err.message : 'Failed to create workbook from query',
+              'err',
+            );
+          }
+        })();
+        return;
+      }
+
+      if (mode === 'new-sheet') {
+        updateWorkbook((wb) => ({
+          ...wb,
+          sheets: [...wb.sheets, built],
+          activeSheetId: built.id,
+        }));
+      } else {
+        updateActiveSheet((cur) => ({ ...built, id: cur.id, name: cur.name }));
+      }
+      setActiveSqlDoc(null);
+      setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+      const destLabel = mode === 'new-sheet' ? tabName : activeSheet?.name || tabName;
+      showToast(
+        resolvedTableName
+          ? result.rowCount === 0
+            ? `Created table “${resolvedTableName}” on “${destLabel}” (headers + blank row)`
+            : `Created table “${resolvedTableName}” on “${destLabel}” (${result.rowCount} rows)`
+          : result.rowCount === 0
+            ? `Inserted headers into “${destLabel}”`
+            : `Inserted ${result.rowCount} rows into “${destLabel}”`,
+      );
+    },
+    [
+      activeSheet,
+      doc,
+      sqliteSession,
+      backend,
+      localRoot,
+      refreshTree,
+      openFile,
+      showToast,
+      updateWorkbook,
+      updateActiveSheet,
+    ],
+  );
+
+  const handleLinkSqlFileToTarget = useCallback(
+    async (params: {
+      sqlFilePath: string | null;
+      sqlFileName: string;
+      dbFileName: string;
+      dbSourcePath: string | null;
+      query: string;
+      alsoRefresh: boolean;
+    }) => {
+      const target = sqlFileModalState;
+      if (!target || target.mode !== 'link' || !target.sheetId) return;
+
+      const targetSheet = docRef.current?.workbook.sheets.find((s) => s.id === target.sheetId);
+      const targetTable = target.tableId
+        ? targetSheet?.tables?.find((t) => t.id === target.tableId)
+        : undefined;
+      const existingSource = targetTable?.sqlSource ?? targetSheet?.sqlSource;
+
+      const nextSource: SheetSqlSource = {
+        query: params.query,
+        fileName: params.dbFileName || existingSource?.fileName || 'database.db',
+        sourcePath: params.dbSourcePath ?? existingSource?.sourcePath ?? null,
+        sqlFilePath: params.sqlFilePath,
+        sqlFileName: params.sqlFileName,
+        lastRefreshedAt: existingSource?.lastRefreshedAt || '—',
+        ...(targetTable ? { tableId: targetTable.id, tableName: targetTable.name } : {}),
+      };
+
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== target.sheetId) return s;
+          if (targetTable) {
+            const syncSheetSql = Boolean(
+              s.sqlSource &&
+                (s.sqlSource.tableId === targetTable.id ||
+                  (!s.sqlSource.tableId &&
+                    s.sqlSource.tableName?.toLowerCase() === targetTable.name.toLowerCase())),
+            );
+            return {
+              ...s,
+              ...(syncSheetSql ? { sqlSource: nextSource } : {}),
+              tables: (s.tables ?? []).map((t) =>
+                t.id === targetTable.id ? { ...t, sqlSource: nextSource } : t,
+              ),
+            };
+          }
+          return { ...s, sqlSource: nextSource };
+        }),
+      }));
+
+      if (!params.alsoRefresh) {
+        showToast(`Linked ${params.sqlFileName} to ${target.targetLabel || 'table'}`);
+        return;
+      }
+
+      setSqlRefreshing(true);
+      let tempSession: SqliteSession | null = null;
+      try {
+        if (nextSource.sourcePath) {
+          const bytes = await readWorkspaceFileBinary(backend, localRoot, nextSource.sourcePath);
+          tempSession = await SqliteSession.open(bytes, nextSource.fileName, nextSource.sourcePath);
+          applySqlRefreshFromSession(tempSession, target.sheetId, nextSource);
+        } else if (sqliteSessionRef.current) {
+          applySqlRefreshFromSession(sqliteSessionRef.current, target.sheetId, nextSource);
+        } else {
+          showToast(`Linked ${params.sqlFileName} — connect ${nextSource.fileName} to refresh`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not refresh linked SQL query', 'err');
+      } finally {
+        tempSession?.close();
+        setSqlRefreshing(false);
+      }
+    },
+    [sqlFileModalState, updateWorkbook, backend, localRoot, applySqlRefreshFromSession, showToast],
   );
 
   const handleSaveLinkedSqlQuery = useCallback(
@@ -7424,12 +7786,18 @@ export default function App() {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
+        if (activeSqlDocRef.current) {
+          if (!e.shiftKey) void handleSaveSqlDoc();
+          return;
+        }
         if (e.shiftKey) openSaveAsModal();
         else void saveDocument();
         return;
       }
 
       if (
+        activeSqlDocRef.current ||
+        target?.closest?.('[data-sql-ide="true"]') ||
         functionDocsState.open ||
         chartsOpen ||
         showHome ||
@@ -7939,9 +8307,16 @@ export default function App() {
   );
 
   // --- File Explorer Operations ---
-  const handleCreateFile = async (parentDir: string, name: string, fileType: 'workbook' | 'csv') => {
+  const handleCreateFile = async (
+    parentDir: string,
+    name: string,
+    fileType: 'workbook' | 'csv' | 'sql',
+  ) => {
     try {
-      const fullPath = await createWorkspaceSpreadsheet(backend, localRoot, parentDir, name, fileType);
+      const fullPath =
+        fileType === 'sql'
+          ? await createWorkspaceSqlFile(backend, localRoot, parentDir, name)
+          : await createWorkspaceSpreadsheet(backend, localRoot, parentDir, name, fileType);
       await refreshTree();
       await openFile(fullPath);
       showToast(`Created ${baseNameOf(fullPath)}`);
@@ -7992,6 +8367,17 @@ export default function App() {
         });
         setSplitFilePath(updatedSplit);
       }
+      const sqlCur = activeSqlDocRef.current;
+      if (sqlCur) {
+        if (sqlCur.path === entry.path) {
+          setActiveSqlDoc((prev) =>
+            prev ? { ...prev, path: nextPath, name: baseNameOf(nextPath) } : null,
+          );
+        } else if (sqlCur.path.startsWith(`${entry.path}/`)) {
+          const updatedSql = `${nextPath}${sqlCur.path.slice(entry.path.length)}`;
+          setActiveSqlDoc((prev) => (prev ? { ...prev, path: updatedSql } : null));
+        }
+      }
       showToast(`Moved “${entry.name}”`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Move failed', 'err');
@@ -8028,6 +8414,17 @@ export default function App() {
             seq: splitRenameSeqRef.current,
           });
           setSplitFilePath(updatedSplit);
+        }
+        const sqlCur = activeSqlDocRef.current;
+        if (sqlCur) {
+          if (sqlCur.path === srcPath) {
+            setActiveSqlDoc((prev) =>
+              prev ? { ...prev, path: nextPath, name: baseNameOf(nextPath) } : null,
+            );
+          } else if (sqlCur.path.startsWith(`${srcPath}/`)) {
+            const updatedSql = `${nextPath}${sqlCur.path.slice(srcPath.length)}`;
+            setActiveSqlDoc((prev) => (prev ? { ...prev, path: updatedSql } : null));
+          }
         }
         showToast(`Moved to ${destDir || 'root folder'}`);
       } catch (err) {
@@ -8071,6 +8468,17 @@ export default function App() {
         });
         setSplitFilePath(updatedSplit);
       }
+      const sqlCur = activeSqlDocRef.current;
+      if (sqlCur) {
+        if (sqlCur.path === entry.path) {
+          setActiveSqlDoc((prev) =>
+            prev ? { ...prev, path: nextPath, name: baseNameOf(nextPath) } : null,
+          );
+        } else if (sqlCur.path.startsWith(`${entry.path}/`)) {
+          const updatedSql = `${nextPath}${sqlCur.path.slice(entry.path.length)}`;
+          setActiveSqlDoc((prev) => (prev ? { ...prev, path: updatedSql } : null));
+        }
+      }
       showToast(`Renamed to “${newName}”`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Rename failed', 'err');
@@ -8081,6 +8489,10 @@ export default function App() {
     const isCurrentDocAffected =
       doc !== null &&
       (doc.path === entry.path || doc.path.startsWith(`${entry.path}/`));
+    const isSqlDocAffected =
+      activeSqlDocRef.current !== null &&
+      (activeSqlDocRef.current.path === entry.path ||
+        activeSqlDocRef.current.path.startsWith(`${entry.path}/`));
     const isSplitDocAffected =
       splitFilePathRef.current !== null &&
       (splitFilePathRef.current === entry.path ||
@@ -8097,6 +8509,9 @@ export default function App() {
       await deleteWorkspaceEntry(backend, localRoot, entry.path, entry.type);
       if (isSplitDocAffected) {
         setSplitFilePath(null);
+      }
+      if (isSqlDocAffected) {
+        setActiveSqlDoc(null);
       }
       if (isCurrentDocAffected) {
         setDoc(null);
@@ -9331,9 +9746,13 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
+              if (activeSqlDocRef.current?.isDirty) {
+                void handleSaveSqlDoc(activeSqlDocRef.current);
+              }
               if (docRef.current?.isDirty && !docRef.current.isPreview) {
                 void saveDocumentRef.current?.(docRef.current);
               }
+              setActiveSqlDoc(null);
               setEditingCell(null);
               setOpenFilterMenu(null);
               setOpenTableFormatMenu(null);
@@ -9466,6 +9885,41 @@ export default function App() {
                       <Code2 className="h-3.5 w-3.5 text-slate-500" />
                       <span>Inspect saved query…</span>
                     </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setSqlMenuOpen(false);
+                        setSqlFileModalState({
+                          open: true,
+                          mode: 'link',
+                          sheetId: activeSheet.id,
+                          tableId: linkedSqlTable?.id ?? null,
+                          targetLabel,
+                          initialSqlFilePath: activeSqlSource.sqlFilePath ?? null,
+                          initialDbSourcePath: activeSqlSource.sourcePath ?? null,
+                          initialDbFileName: activeSqlSource.fileName,
+                        });
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5 text-slate-500" />
+                      <span>Choose .sql file…</span>
+                    </button>
+                    {activeSqlSource.sqlFilePath && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSqlMenuOpen(false);
+                          void openFile(activeSqlSource.sqlFilePath!);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                      >
+                        <FileCode2 className="h-3.5 w-3.5 text-[#0D6E52]" />
+                        <span>Open .sql in IDE</span>
+                      </button>
+                    )}
                     <div className="my-1 border-t border-slate-100" />
                     <button
                       type="button"
@@ -9546,7 +10000,7 @@ export default function App() {
           savedRoots={savedRoots}
           activeRootId={activeRootId}
           entries={entries}
-          activeFilePath={doc?.isPreview ? null : doc?.path ?? null}
+          activeFilePath={activeSqlDoc ? activeSqlDoc.path : doc?.isPreview ? null : doc?.path ?? null}
           secondaryFilePath={splitFilePath}
           secondarySide={splitFilePath ? splitSide : undefined}
           pendingReconnectName={pendingHandle?.name ?? null}
@@ -9700,6 +10154,53 @@ export default function App() {
             <div className="flex flex-1 items-center justify-center text-sm text-slate-400">
               Loading workspace…
             </div>
+          ) : activeSqlDoc ? (
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center bg-slate-950 text-xs text-slate-400">
+                  Loading SQL IDE…
+                </div>
+              }
+            >
+              <SqlIdeWorkspace
+                filePath={activeSqlDoc.path}
+                fileName={activeSqlDoc.name}
+                content={activeSqlDoc.content}
+                isDirty={activeSqlDoc.isDirty}
+                saving={activeSqlDoc.saving}
+                session={sqliteSession}
+                tables={sqliteTables}
+                workspaceDbFiles={workspaceDbFiles}
+                hasActiveWorkbook={Boolean(doc)}
+                hasActiveSheet={Boolean(activeSheet)}
+                onChangeContent={(next) =>
+                  setActiveSqlDoc((prev) =>
+                    prev && prev.path === activeSqlDoc.path
+                      ? { ...prev, content: next, isDirty: true }
+                      : prev,
+                  )
+                }
+                onSaveFile={() => void handleSaveSqlDoc()}
+                onCloseIde={() => {
+                  if (activeSqlDocRef.current?.isDirty) {
+                    void handleSaveSqlDoc(activeSqlDocRef.current);
+                  }
+                  setActiveSqlDoc(null);
+                }}
+                onOpenWorkspaceDb={(entry) => void handleSelectWorkspaceDbForIde(entry)}
+                onPickLocalDbFile={(file) => void handlePickLocalDbFileForIde(file)}
+                onDatabaseChanged={handlePersistSqliteChanges}
+                onInsertResult={(result, tabName, mode, query, options) => {
+                  handleInsertSqlQueryResult(result, tabName, mode, query, {
+                    createAsTable: options.createAsTable,
+                    tableName: options.tableName,
+                    sqlFilePath: options.sqlFilePath,
+                    sqlFileName: options.sqlFileName,
+                  });
+                }}
+                onNotify={showToast}
+              />
+            </Suspense>
           ) : !doc || !activeSheet ? (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
               <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-[#ECFDF5] text-[#0D6E52]">
@@ -9709,7 +10210,7 @@ export default function App() {
                 No spreadsheet open
               </h2>
               <p className="mt-1.5 max-w-sm text-sm text-slate-500">
-                Create a new workbook or CSV file, or select any spreadsheet from the folder sidebar.
+                Create a new workbook, CSV file, or SQLite query file, or select any item from the folder sidebar.
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                 <button
@@ -9717,7 +10218,15 @@ export default function App() {
                   onClick={() => setModal({ type: 'new-file', parentDir: '' })}
                   className="rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] cursor-pointer"
                 >
-                  New spreadsheet
+                  New file
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCreateFile('', 'Query', 'sql')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] cursor-pointer"
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  New SQL query
                 </button>
                 <button
                   type="button"
@@ -9829,6 +10338,12 @@ export default function App() {
                 onOpenNameManager={handleOpenNameManager}
                 conditionalFormatCount={activeSheet.conditionalFormats?.length ?? 0}
                 onOpenConditionalFormatting={handleOpenConditionalFormatting}
+                onOpenSqlFileModal={() =>
+                  setSqlFileModalState({
+                    open: true,
+                    mode: 'insert',
+                  })
+                }
                 onOpenFunctionDocs={handleOpenDocsToolbar}
               />
               </div>
@@ -10953,9 +11468,43 @@ export default function App() {
               void handleRefreshSqlSheet(sqlInspectorState.tableId ?? undefined)
             }
             onEditInSqlEditor={() => handleEditSavedSqlQuery(sqlInspectorState)}
+            onChooseSqlFile={() =>
+              setSqlFileModalState({
+                open: true,
+                mode: 'link',
+                sheetId: sqlInspectorState.sheetId,
+                tableId: sqlInspectorState.tableId,
+                targetLabel: sqlInspectorState.targetLabel,
+                initialSqlFilePath: sqlInspectorState.source.sqlFilePath ?? null,
+                initialDbSourcePath: sqlInspectorState.source.sourcePath ?? null,
+                initialDbFileName: sqlInspectorState.source.fileName,
+              })
+            }
             onUnlink={() =>
               handleUnlinkSqlQuery(sqlInspectorState.sheetId, sqlInspectorState.tableId)
             }
+          />
+        )}
+        {sqlFileModalState?.open && (
+          <SqlFileLinkModal
+            open={sqlFileModalState.open}
+            mode={sqlFileModalState.mode}
+            targetLabel={sqlFileModalState.targetLabel}
+            initialSqlFilePath={sqlFileModalState.initialSqlFilePath ?? null}
+            initialDbSourcePath={sqlFileModalState.initialDbSourcePath ?? null}
+            initialDbFileName={sqlFileModalState.initialDbFileName ?? null}
+            workspaceSqlFiles={workspaceSqlFiles}
+            workspaceDbFiles={workspaceDbFiles}
+            session={sqliteSession}
+            backend={backend}
+            localRoot={localRoot}
+            hasActiveSheet={Boolean(activeSheet)}
+            onClose={() => setSqlFileModalState(null)}
+            onInsertResult={(result, tabName, mode, query, options) =>
+              handleInsertSqlQueryResult(result, tabName, mode, query, options)
+            }
+            onLinkSqlFile={(params) => void handleLinkSqlFileToTarget(params)}
+            onOpenSqlInIde={(entryPath) => void openFile(entryPath)}
           />
         )}
         {sqliteOpen && (
@@ -10993,103 +11542,9 @@ export default function App() {
                 range: selNorm,
               });
             }}
-            onInsertResult={(result, tabName, mode, query, options) => {
-              const createAsTable = options?.createAsTable ?? true;
-              const rawTableLabel = options?.tableName?.trim() || tabName;
-              const excludeSheetId = mode === 'replace-sheet' ? activeSheet?.id : undefined;
-              const resolvedTableName = createAsTable
-                ? suggestTableNameFromLabel(rawTableLabel, doc?.workbook, excludeSheetId)
-                : undefined;
-
-              const sqlSource: SheetSqlSource | undefined = sqliteSession
-                ? {
-                    query,
-                    fileName: sqliteSession.fileName,
-                    sourcePath: sqliteSession.sourcePath,
-                    lastRefreshedAt: new Date().toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    }),
-                  }
-                : undefined;
-              const built = buildSheetFromQueryResult(
-                result,
-                tabName,
-                sqlSource,
-                resolvedTableName,
-                createAsTable,
-              );
-
-              if (!doc) {
-                void (async () => {
-                  try {
-                    const wb = createEmptyWorkbook(tabName);
-                    wb.sheets = [built];
-                    wb.activeSheetId = built.id;
-                    const targetPath = await createWorkspaceSpreadsheet(
-                      backend,
-                      localRoot,
-                      '',
-                      tabName,
-                      'workbook',
-                    );
-                    await writeWorkspaceFile(
-                      backend,
-                      localRoot,
-                      targetPath,
-                      JSON.stringify(wb, null, 2),
-                    );
-                    await refreshTree();
-                    await openFile(targetPath);
-                    showToast(
-                      resolvedTableName
-                        ? result.rowCount === 0
-                          ? `Created table “${resolvedTableName}” with headers and a blank row`
-                          : `Created table “${resolvedTableName}” (${result.rowCount} rows)`
-                        : result.rowCount === 0
-                          ? `Inserted headers into “${tabName}”`
-                          : `Inserted ${result.rowCount} rows into “${tabName}”`,
-                    );
-                  } catch (err) {
-                    showToast(
-                      err instanceof Error ? err.message : 'Failed to create workbook from query',
-                      'err',
-                    );
-                  }
-                })();
-                return;
-              }
-
-              if (mode === 'new-sheet') {
-                updateWorkbook((wb) => ({
-                  ...wb,
-                  sheets: [...wb.sheets, built],
-                  activeSheetId: built.id,
-                }));
-                setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
-                showToast(
-                  resolvedTableName
-                    ? result.rowCount === 0
-                      ? `Created table “${resolvedTableName}” on tab “${tabName}” (headers + blank row)`
-                      : `Created table “${resolvedTableName}” on tab “${tabName}” (${result.rowCount} rows)`
-                    : result.rowCount === 0
-                      ? `Added tab “${tabName}” with headers`
-                      : `Added tab “${tabName}” (${result.rowCount} rows)`,
-                );
-              } else {
-                updateActiveSheet((cur) => ({ ...built, id: cur.id, name: cur.name }));
-                setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
-                showToast(
-                  resolvedTableName
-                    ? result.rowCount === 0
-                      ? `Created table “${resolvedTableName}” on “${activeSheet?.name || tabName}” (headers + blank row)`
-                      : `Created table “${resolvedTableName}” on “${activeSheet?.name || tabName}” (${result.rowCount} rows)`
-                    : result.rowCount === 0
-                      ? `Inserted headers into “${activeSheet?.name || tabName}”`
-                      : `Inserted ${result.rowCount} rows into “${activeSheet?.name || tabName}”`,
-                );
-              }
-            }}
+            onInsertResult={(result, tabName, mode, query, options) =>
+              handleInsertSqlQueryResult(result, tabName, mode, query, options)
+            }
           />
         )}
 
@@ -12346,6 +12801,18 @@ function findAllSqliteFiles(items: WorkspaceEntry[]): WorkspaceEntry[] {
       out.push(item);
     } else if (item.type === 'directory' && item.children) {
       out.push(...findAllSqliteFiles(item.children));
+    }
+  }
+  return out;
+}
+
+function findAllSqlFiles(items: WorkspaceEntry[]): WorkspaceEntry[] {
+  const out: WorkspaceEntry[] = [];
+  for (const item of items) {
+    if (item.type === 'file' && item.kind === 'sql') {
+      out.push(item);
+    } else if (item.type === 'directory' && item.children) {
+      out.push(...findAllSqlFiles(item.children));
     }
   }
   return out;

@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  FileCode2,
   FilePlus,
   FileSpreadsheet,
   FileText,
@@ -29,6 +30,7 @@ import {
   type SavedRootFolder,
   getSidebarDisplayName,
   isSpreadsheetFile,
+  isSqlFile,
   isSqliteFile,
   supportsLocalFolderAccess,
 } from '../storage/fileSystem';
@@ -281,7 +283,8 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
       const isActive = activeFilePath === entry.path;
       const isSecondary = !isActive && Boolean(secondaryFilePath) && secondaryFilePath === entry.path;
       const isDb = !isDir && isSqliteFile(entry.name);
-      const isSupported = isDir || isSpreadsheetFile(entry.name) || isDb;
+      const isSql = !isDir && isSqlFile(entry.name);
+      const isSupported = isDir || isSpreadsheetFile(entry.name) || isDb || isSql;
       const isMenuOpen = menuPath === entry.path;
       const isDropOver = dropTarget === entry.path;
       const displayName = getSidebarDisplayName(entry.name, entry.type);
@@ -356,6 +359,8 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
                   <span className="w-3.5 shrink-0" />
                   {isDb ? (
                     <Database className="h-4 w-4 shrink-0 text-[#0D6E52]" />
+                  ) : isSql ? (
+                    <FileCode2 className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#0D6E52]' : 'text-emerald-600'}`} />
                   ) : entry.kind === 'workbook' ? (
                     <FileSpreadsheet className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#0D6E52]' : 'text-emerald-600'}`} />
                   ) : (
@@ -892,6 +897,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
     const entry = contextMenu.entry;
     const isDir = entry.type === 'directory';
     const isDb = !isDir && isSqliteFile(entry.name);
+    const isSql = !isDir && isSqlFile(entry.name);
     const isSheet = !isDir && isSpreadsheetFile(entry.name);
     const out: ContextMenuItem[] = [
       { type: 'header', id: 'hdr', label: getSidebarDisplayName(entry.name, entry.type) },
@@ -918,11 +924,17 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
         },
         { type: 'separator', id: 'sep-dir' },
       );
-    } else if (isSheet || isDb) {
+    } else if (isSheet || isDb || isSql) {
       out.push({
         id: 'open',
-        label: 'Open',
-        icon: isDb ? <Database className="h-3.5 w-3.5" /> : <FileSpreadsheet className="h-3.5 w-3.5" />,
+        label: isSql ? 'Open in SQL IDE' : 'Open',
+        icon: isDb ? (
+          <Database className="h-3.5 w-3.5" />
+        ) : isSql ? (
+          <FileCode2 className="h-3.5 w-3.5" />
+        ) : (
+          <FileSpreadsheet className="h-3.5 w-3.5" />
+        ),
         onSelect: () => {
           onOpenFile(entry);
           if (!isDesktop) onCloseMobile();

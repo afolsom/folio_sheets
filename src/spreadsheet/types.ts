@@ -65,6 +65,10 @@ export interface SheetSqlSource {
   tableId?: string;
   /** Optional linked structured table name (fallback if ID is missing) */
   tableName?: string;
+  /** Optional workspace path to a saved .sql query file whose live contents drive refresh */
+  sqlFilePath?: string | null;
+  /** Optional display name of the linked .sql file */
+  sqlFileName?: string;
 }
 
 export interface SheetAutoFilter {
@@ -615,7 +619,7 @@ export interface SheetEvalResult {
 
 export type StorageBackend = 'local' | 'browser';
 
-export type FileKind = 'workbook' | 'csv' | 'tsv' | 'sqlite' | 'text';
+export type FileKind = 'workbook' | 'csv' | 'tsv' | 'sqlite' | 'sql' | 'text';
 
 export interface WorkspaceEntry {
   name: string;

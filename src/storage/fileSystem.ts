@@ -329,6 +329,7 @@ export function classifyFileKind(name: string): FileKind {
   ) {
     return 'sqlite';
   }
+  if (lower.endsWith('.sql')) return 'sql';
   return 'text';
 }
 
@@ -339,6 +340,10 @@ export function isSpreadsheetFile(name: string): boolean {
 
 export function isSqliteFile(name: string): boolean {
   return classifyFileKind(name) === 'sqlite';
+}
+
+export function isSqlFile(name: string): boolean {
+  return classifyFileKind(name) === 'sql';
 }
 
 export function normalizePath(p: string): string {
@@ -1143,6 +1148,21 @@ export async function createWorkspaceSqliteFile(
   const name = hasSqliteExt ? trimmed : `${trimmed}.db`;
   const fullPath = joinPath(parentDir, name);
   await writeWorkspaceFileBinary(backend, localRoot, fullPath, initialBytes);
+  return fullPath;
+}
+
+export async function createWorkspaceSqlFile(
+  backend: StorageBackend,
+  localRoot: FileSystemDirectoryHandle | null,
+  parentDir: string,
+  rawName: string,
+  initialContent = '-- SQLite Query\nSELECT\n  *\nFROM sqlite_master\nWHERE type IN (\'table\', \'view\')\n  AND name NOT LIKE \'sqlite_%\';\n',
+): Promise<string> {
+  const trimmed = rawName.trim().replace(/[\\/:*?"<>|]/g, '-');
+  if (!trimmed) throw new Error('SQL file name cannot be empty.');
+  const name = trimmed.toLowerCase().endsWith('.sql') ? trimmed : `${trimmed}.sql`;
+  const fullPath = joinPath(parentDir, name);
+  await writeWorkspaceFile(backend, localRoot, fullPath, initialContent);
   return fullPath;
 }
 

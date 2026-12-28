@@ -1,4 +1,4 @@
-import { Check, Copy, Database, Pencil, RefreshCw, Unlink2, X } from 'lucide-react';
+import { Check, Copy, Database, FileCode2, Pencil, RefreshCw, Unlink2, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import type { SheetSqlSource } from '../spreadsheet/types';
 
@@ -10,6 +10,7 @@ export interface SqlQueryInspectorModalProps {
   onClose: () => void;
   onRefresh: () => void;
   onEditInSqlEditor: () => void;
+  onChooseSqlFile?: () => void;
   onUnlink: () => void;
 }
 
@@ -21,6 +22,7 @@ export const SqlQueryInspectorModal: React.FC<SqlQueryInspectorModalProps> = ({
   onClose,
   onRefresh,
   onEditInSqlEditor,
+  onChooseSqlFile,
   onUnlink,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -115,6 +117,27 @@ export const SqlQueryInspectorModal: React.FC<SqlQueryInspectorModalProps> = ({
             </div>
           </div>
 
+          {(source.sqlFilePath || source.sqlFileName) && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileCode2 className="h-4 w-4 shrink-0 text-[#0D6E52]" />
+                <div className="min-w-0">
+                  <div className="font-semibold truncate">
+                    {source.sqlFileName || source.sqlFilePath}
+                  </div>
+                  {source.sqlFilePath && source.sqlFilePath !== source.sqlFileName && (
+                    <div className="text-[10px] opacity-80 truncate" title={source.sqlFilePath}>
+                      {source.sqlFilePath}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <span className="text-[10px] font-medium uppercase tracking-wide shrink-0">
+                Linked .sql
+              </span>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-slate-700">SQL query</span>
@@ -169,6 +192,19 @@ export const SqlQueryInspectorModal: React.FC<SqlQueryInspectorModalProps> = ({
             >
               Close
             </button>
+            {onChooseSqlFile && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onChooseSqlFile();
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] cursor-pointer"
+              >
+                <FileCode2 className="h-3.5 w-3.5" />
+                <span>Choose .sql file…</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -177,8 +213,8 @@ export const SqlQueryInspectorModal: React.FC<SqlQueryInspectorModalProps> = ({
               }}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#0D6E52]/35 bg-[#ECFDF5] px-3 text-xs font-semibold text-[#065F46] hover:border-[#0D6E52]/60 hover:bg-[#D1FAE5] cursor-pointer"
             >
-              <Pencil className="h-3.5 w-3.5" />
-              <span>Edit in SQL editor</span>
+              {source.sqlFilePath ? <FileCode2 className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
+              <span>{source.sqlFilePath ? 'Open .sql in IDE' : 'Edit in SQL editor'}</span>
             </button>
             <button
               type="button"
