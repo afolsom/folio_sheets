@@ -626,8 +626,14 @@ export function extractChartDataset(
       return emptyDataset();
     }
 
-    const rows =
-      agg.topN && agg.topN > 0 ? result.dataRows.slice(0, agg.topN) : result.dataRows;
+    const includeBlankX = Boolean(chart.includeBlankX);
+    const baseRows = includeBlankX
+      ? result.dataRows
+      : result.dataRows.filter((row) => {
+          const lbl = (row.rowValues[0] ?? '').trim();
+          return lbl !== '' && lbl !== '(Blank)';
+        });
+    const rows = agg.topN && agg.topN > 0 ? baseRows.slice(0, agg.topN) : baseRows;
     const categories = rows.map((row) => row.rowValues[0] || '(Blank)');
 
     const hasSplit = Boolean(agg.seriesField);
@@ -675,7 +681,10 @@ export function extractChartDataset(
 
   // Custom series mode: separate X-axis range + per-series Y-axis ranges (cross-sheet aware)
   if (chart.dataMode === 'series' && Array.isArray(chart.seriesConfigs) && chart.seriesConfigs.length > 0) {
-    const rawCategories: string[] = [];
+    const includeBlankX = Boolean(chart.includeBlankX);
+    const hasExplicitXAxis = Boolean(chart.xAxisRange?.range);
+    const rawLabels: string[] = [];
+    const fallbackLabels: string[] = [];
     if (chart.xAxisRange?.range) {
       const xRes = resolveSheetAndEval(
         chart.xAxisRange.sourceSheetId ?? chart.sourceSheetId,
@@ -694,7 +703,8 @@ export function extractChartDataset(
             readCellEval(xRes.sheet, xRes.evaluated, r, c),
             xRes.sheet.cells[k]?.style,
           ).trim();
-          rawCategories.push(label || `${i + 1}`);
+          rawLabels.push(label);
+          fallbackLabels.push(label || `${i + 1}`);
         }
       }
     }
@@ -706,7 +716,7 @@ export function extractChartDataset(
     );
 
     const series: ChartSeries[] = [];
-    let maxLen = rawCategories.length;
+    let maxLen = rawLabels.length;
 
     for (let sIdx = 0; sIdx < chart.seriesConfigs.length; sIdx++) {
       const cfg = chart.seriesConfigs[sIdx];
@@ -748,12 +758,16 @@ export function extractChartDataset(
       });
     }
 
+    const keptIndices: number[] = [];
     const categories: string[] = [];
     for (let i = 0; i < maxLen; i++) {
-      categories.push(rawCategories[i] ?? `${i + 1}`);
+      const rawLabel = i < rawLabels.length ? rawLabels[i] : '';
+      if (hasExplicitXAxis && !includeBlankX && rawLabel === '') continue;
+      keptIndices.push(i);
+      categories.push(i < fallbackLabels.length ? fallbackLabels[i] : `${i + 1}`);
     }
     for (const s of series) {
-      while (s.values.length < maxLen) s.values.push(null);
+      s.values = keptIndices.map((idx) => (idx < s.values.length ? s.values[idx] : null));
     }
 
     return finalizeDataset(categories, series, chart.type === 'combo');
@@ -782,17 +796,22 @@ export function extractChartDataset(
     info.seriesCount,
   );
 
+  const includeBlankX = Boolean(chart.includeBlankX);
   const categories: string[] = [];
   const series: ChartSeries[] = [];
 
   if (!info.transposed) {
     const labelCol = info.firstLineIsLabels ? info.minCol : -1;
+    const keptRows: number[] = [];
     for (let r = info.dataStartRow; r <= info.maxRow; r++) {
       if (labelCol >= 0) {
         const k = cellKey(r, labelCol);
         const label = formatDisplayValue(readCellEval(srcSheet, srcEval, r, labelCol), srcSheet.cells[k]?.style).trim();
+        if (!includeBlankX && label === '') continue;
+        keptRows.push(r);
         categories.push(label || `Row ${r + 1}`);
       } else {
+        keptRows.push(r);
         categories.push(`${r + 1}`);
       }
     }
@@ -807,7 +826,7 @@ export function extractChartDataset(
       const name = override?.name?.trim() || headerText || `Series ${sIdx + 1} (${colIndexToLetter(c)})`;
 
       const values: Array<number | null> = [];
-      for (let r = info.dataStartRow; r <= info.maxRow; r++) {
+      for (const r of keptRows) {
         values.push(toNumericCell(readCellEval(srcSheet, srcEval, r, c)));
       }
       series.push({
@@ -821,12 +840,16 @@ export function extractChartDataset(
     }
   } else {
     // Transposed: columns are categories, rows are series
+    const keptCols: number[] = [];
     for (let c = info.dataStartCol; c <= info.maxCol; c++) {
       if (info.firstLineIsLabels) {
         const k = cellKey(info.minRow, c);
         const label = formatDisplayValue(readCellEval(srcSheet, srcEval, info.minRow, c), srcSheet.cells[k]?.style).trim();
+        if (!includeBlankX && label === '') continue;
+        keptCols.push(c);
         categories.push(label || colIndexToLetter(c));
       } else {
+        keptCols.push(c);
         categories.push(colIndexToLetter(c));
       }
     }
@@ -841,7 +864,7 @@ export function extractChartDataset(
       const name = override?.name?.trim() || headerText || `Series ${sIdx + 1} (Row ${r + 1})`;
 
       const values: Array<number | null> = [];
-      for (let c = info.dataStartCol; c <= info.maxCol; c++) {
+      for (const c of keptCols) {
         values.push(toNumericCell(readCellEval(srcSheet, srcEval, r, c)));
       }
       series.push({

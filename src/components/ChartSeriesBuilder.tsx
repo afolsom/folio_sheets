@@ -759,6 +759,21 @@ export const ChartSeriesBuilder: React.FC<ChartSeriesBuilderProps> = ({
           onSaveTableMetric={onSaveTableMetric}
         />
       )}
+
+      <label className="flex items-center gap-2 pt-0.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={Boolean(draft.includeBlankX)}
+          onChange={(e) =>
+            onChange((prev) => ({
+              ...prev,
+              includeBlankX: e.target.checked,
+            }))
+          }
+          className="h-3.5 w-3.5 rounded border-slate-300 accent-[#0D6E52]"
+        />
+        <span>Include blank X-axis cells</span>
+      </label>
     </div>
   );
 };

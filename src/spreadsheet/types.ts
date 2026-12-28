@@ -159,6 +159,8 @@ export interface SheetChart {
   firstRowHeader: boolean;
   /** When true in Quick range mode, rows are plotted as series and columns as categories */
   switchRowsCols?: boolean;
+  /** When true, include points whose X-axis label cell is blank or evaluates to "". Defaults to false. */
+  includeBlankX?: boolean;
   /** 'range' (single range), 'series' (custom X/Y ranges), or 'table-aggregate' (pivot-style calculated table chart) */
   dataMode?: 'range' | 'series' | 'table-aggregate';
   /** Optional custom X-axis label range (used in 'series' mode) */
