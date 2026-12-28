@@ -318,6 +318,7 @@ import {
 } from './spreadsheet/chartUtils';
 import {
   deriveSqlDumpFileName,
+  findDuplicateQueryColumns,
   type SqliteQueryResult,
   SqliteSession,
   type SqliteTableInfo,
@@ -4345,6 +4346,13 @@ export default function App() {
         }
 
         commitSqlTableRefresh(targetSheetId, linkedTable.id, result, nextSource, []);
+        const dups = findDuplicateQueryColumns(result.columns);
+        if (dups.length > 0) {
+          showToast(
+            `Warning: duplicate field names (${dups.map((d) => `${d.name} ×${d.count}`).join(', ')}) — use SQL AS aliases`,
+            'err',
+          );
+        }
         return;
       }
 

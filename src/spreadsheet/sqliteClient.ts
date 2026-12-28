@@ -1601,3 +1601,38 @@ export function moveItemToTarget<T>(
   return next;
 }
 
+export interface DuplicateColumnInfo {
+  name: string;
+  count: number;
+  positions: number[]; // 1-based column positions
+}
+
+/**
+ * Find column names that appear more than once (case-insensitive, trimmed).
+ * Workbook tables rely on unique field names for formulas, filters, pivots, and SQL refreshes.
+ */
+export function findDuplicateQueryColumns(columns: string[]): DuplicateColumnInfo[] {
+  const groups = new Map<string, { displayName: string; positions: number[] }>();
+  columns.forEach((raw, idx) => {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    const existing = groups.get(key);
+    if (existing) {
+      existing.positions.push(idx + 1);
+    } else {
+      groups.set(key, { displayName: trimmed, positions: [idx + 1] });
+    }
+  });
+  const duplicates: DuplicateColumnInfo[] = [];
+  for (const entry of groups.values()) {
+    if (entry.positions.length > 1) {
+      duplicates.push({
+        name: entry.displayName,
+        count: entry.positions.length,
+        positions: entry.positions,
+      });
+    }
+  }
+  return duplicates;
+}

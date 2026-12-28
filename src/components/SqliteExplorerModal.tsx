@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
@@ -35,6 +36,7 @@ import {
   type SqliteTableInfo,
   buildCreateTableSql,
   escapeIdent,
+  findDuplicateQueryColumns,
   inferSheetNameFromSql,
   moveItemByOffset,
   moveItemToTarget,
@@ -225,6 +227,7 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
   const [queryTableName, setQueryTableName] = useState('');
   const [insertMode, setInsertMode] = useState<'new-sheet' | 'replace-sheet'>('new-sheet');
   const [lastExecutedSql, setLastExecutedSql] = useState('');
+  const [confirmDuplicateInsert, setConfirmDuplicateInsert] = useState<'insert' | 'refresh' | null>(null);
   const [sqlAc, setSqlAc] = useState<{
     result: SqlAutocompleteResult;
     activeIndex: number;
@@ -232,6 +235,21 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
     containerWidth: number;
   } | null>(null);
   const acBlurTimerRef = useRef<number | null>(null);
+
+  const duplicateColumns = useMemo(
+    () => (result && result.columns.length > 0 ? findDuplicateQueryColumns(result.columns) : []),
+    [result],
+  );
+  const duplicateColKeySet = useMemo(
+    () => new Set(duplicateColumns.map((d) => d.name.toLowerCase())),
+    [duplicateColumns],
+  );
+  const showDuplicateFieldWarning =
+    duplicateColumns.length > 0 && (createAsTable || Boolean(editingLink));
+
+  useEffect(() => {
+    setConfirmDuplicateInsert(null);
+  }, [result, createAsTable, open, rightMode]);
 
   useEffect(() => {
     return () => {
@@ -1784,18 +1802,65 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                             <span>Showing first 100 in preview (all rows will insert)</span>
                           )}
                         </div>
+                        {showDuplicateFieldWarning && (
+                          <div
+                            role="alert"
+                            className="flex items-start gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 shrink-0"
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 mt-0.5" />
+                            <div className="min-w-0 leading-snug">
+                              <span className="font-semibold">Duplicate table field names: </span>
+                              <span>
+                                {duplicateColumns
+                                  .map((d) => `${d.name} (×${d.count})`)
+                                  .join(', ')}
+                              </span>
+                              <span className="text-amber-800">
+                                . Formulas, filters, pivot tables, and refreshes expect unique field
+                                names—consider renaming them with SQL{' '}
+                                <code className="rounded bg-amber-100 px-1 font-mono text-[10px]">
+                                  AS
+                                </code>{' '}
+                                aliases.
+                              </span>
+                            </div>
+                          </div>
+                        )}
                         <div className="flex-1 overflow-auto grid-scroll">
                           <table className="w-full border-separate border-spacing-0 text-xs">
                             <thead className="sticky top-0 z-10 bg-slate-100">
                               <tr>
-                                {result.columns.map((col, idx) => (
-                                  <th
-                                    key={`${col}-${idx}`}
-                                    className="border-b border-r border-slate-200 px-2.5 py-1.5 text-left font-mono text-[11px] font-semibold text-slate-700 whitespace-nowrap"
-                                  >
-                                    {col}
-                                  </th>
-                                ))}
+                                {result.columns.map((col, idx) => {
+                                  const trimmed = (col ?? '').trim().toLowerCase();
+                                  const dupInfo =
+                                    showDuplicateFieldWarning && duplicateColKeySet.has(trimmed)
+                                      ? duplicateColumns.find(
+                                          (d) => d.name.toLowerCase() === trimmed,
+                                        )
+                                      : undefined;
+                                  return (
+                                    <th
+                                      key={`${col}-${idx}`}
+                                      title={
+                                        dupInfo
+                                          ? `Duplicate field name (${dupInfo.name} appears ${dupInfo.count} times at columns ${dupInfo.positions.join(', ')})`
+                                          : undefined
+                                      }
+                                      className={`border-b border-r px-2.5 py-1.5 text-left font-mono text-[11px] font-semibold whitespace-nowrap ${
+                                        dupInfo
+                                          ? 'border-amber-200 bg-amber-100/90 text-amber-900'
+                                          : 'border-slate-200 text-slate-700'
+                                      }`}
+                                    >
+                                      <span className="inline-flex items-center gap-1">
+                                        {dupInfo && (
+                                          <AlertTriangle className="h-3 w-3 shrink-0 text-amber-600" />
+                                        )}
+                                        <span>{col}</span>
+                                      </span>
+                                    </th>
+                                  );
+                                })}
                               </tr>
                             </thead>
                             <tbody>
@@ -1835,6 +1900,73 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                     )}
                   </div>
 
+                  {/* Duplicate Field Name Confirmation Notice (inline, no native confirm dialog) */}
+                  {confirmDuplicateInsert && duplicateColumns.length > 0 && (
+                    <div
+                      role="alertdialog"
+                      aria-label="Duplicate table field names warning"
+                      className="flex flex-wrap items-center justify-between gap-2.5 border-t border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950 shrink-0"
+                    >
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                        <div className="min-w-0 leading-snug">
+                          <p className="font-semibold">
+                            Insert with duplicate field names?
+                          </p>
+                          <p className="text-[11px] text-amber-900 mt-0.5">
+                            Multiple columns share the same name:{' '}
+                            <span className="font-mono font-semibold">
+                              {duplicateColumns
+                                .map((d) => `${d.name} (×${d.count})`)
+                                .join(', ')}
+                            </span>
+                            . This can affect table formulas, filters, pivot tables, and refresh
+                            matching. Rename them with <code className="font-mono">AS</code>{' '}
+                            aliases or continue anyway.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDuplicateInsert(null);
+                            sqlTextareaRef.current?.focus();
+                          }}
+                          className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
+                        >
+                          Edit SQL
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const action = confirmDuplicateInsert;
+                            setConfirmDuplicateInsert(null);
+                            if (action === 'refresh') {
+                              onSaveLinkedQuery?.(sql.trim(), true);
+                            } else if (result && result.columns.length > 0) {
+                              onInsertResult(
+                                result,
+                                tabName.trim() || 'SQL Query',
+                                insertMode,
+                                lastExecutedSql || sql.trim(),
+                                {
+                                  createAsTable,
+                                  tableName:
+                                    queryTableName.trim() || tabName.trim() || 'SQL_Query',
+                                },
+                              );
+                              onClose();
+                            }
+                          }}
+                          className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap cursor-pointer"
+                        >
+                          {confirmDuplicateInsert === 'refresh' ? 'Save & refresh anyway' : 'Insert anyway'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Insert / Save Linked Query Action Bar */}
                   {editingLink && onSaveLinkedQuery ? (
                     <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200 bg-slate-50 px-3 py-2.5 shrink-0">
@@ -1854,7 +1986,16 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                         <button
                           type="button"
                           disabled={!sql.trim()}
-                          onClick={() => onSaveLinkedQuery(sql.trim(), true)}
+                          onClick={() => {
+                            if (
+                              duplicateColumns.length > 0 &&
+                              lastExecutedSql.trim() === sql.trim()
+                            ) {
+                              setConfirmDuplicateInsert('refresh');
+                              return;
+                            }
+                            onSaveLinkedQuery(sql.trim(), true);
+                          }}
                           className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
@@ -1927,6 +2068,10 @@ export const SqliteExplorerModal: React.FC<SqliteExplorerModalProps> = ({
                         disabled={!result || result.columns.length === 0}
                         onClick={() => {
                           if (!result || result.columns.length === 0) return;
+                          if (createAsTable && duplicateColumns.length > 0) {
+                            setConfirmDuplicateInsert('insert');
+                            return;
+                          }
                           onInsertResult(
                             result,
                             tabName.trim() || 'SQL Query',
