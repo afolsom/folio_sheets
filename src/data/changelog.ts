@@ -18,6 +18,82 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'pivot-row-shift',
+    title: 'Pivot Tables Shift on Row Insert & Delete',
+    date: 'Dec 27, 2026',
+    category: 'Analysis',
+    summary:
+      'Pivot tables now move and update their bounds and range-based sources automatically when rows are inserted or deleted, matching column behavior.',
+    highlights: [
+      'Shifts pivot anchors and rendered bounds down or up when inserting or deleting rows above them.',
+      'Expands, shifts, or clamps range-based data sources—including cross-sheet references—without moving pivots on unrelated sheets.',
+      'Cleanly clears previous bounds if all previously rendered rows are deleted.',
+    ],
+  },
+  {
+    id: 'sql-ide-and-files',
+    title: 'Offline SQLite IDE & .sql Query Files',
+    date: 'Dec 27, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Write, organize, and run standalone .sql files directly in FolioSheets with a full offline SQLite IDE—no account or server required.',
+    highlights: [
+      'Syntax-highlighted SQL editor with autocomplete, query formatting (Ctrl/Cmd+Shift+F), Find & Replace, line moving, commenting, word wrap, and adjustable font size.',
+      'Includes Schema, Snippets, and History sidebar tabs plus a resizable query output viewer with search, sorting, pagination, click-to-copy field names, and CSV/JSON export.',
+      'Choose any workspace or local .sql file to insert query output into a workbook or link it as a table’s saved refresh query.',
+    ],
+  },
+  {
+    id: 'sqlite-duplicate-column-warning',
+    title: 'Duplicate Field Warnings for SQLite Table Inserts',
+    date: 'Dec 27, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Added clear warnings before inserting SQLite query output as a workbook table when multiple columns share the same name.',
+    highlights: [
+      'Detects duplicate output field names and shows counts (for example, name ×2) across SQLite Explorer, SQL IDE, and .sql file run/link dialogs.',
+      'Requires confirmation before inserting duplicate-named columns as a structured table so formulas, filters, and pivots stay reliable.',
+    ],
+  },
+  {
+    id: 'dashboard-presentation-mode',
+    title: 'Dashboard Presentation Mode',
+    date: 'Dec 27, 2026',
+    category: 'Dashboards',
+    summary:
+      'Present dashboard Insight pages full screen like slides with creation tools tucked out of the way.',
+    highlights: [
+      'Click Present in the dashboard header to enter full-screen slide mode and hide editing and creation controls.',
+      'Step smoothly between Insight pages using the bottom slide navigation bar or keyboard controls, with an optional read-only filter toggle during presentations.',
+      'Automatically exits full screen cleanly when switching away or pressing Esc.',
+    ],
+  },
+  {
+    id: 'conditional-formatting',
+    title: 'Conditional Formatting',
+    date: 'Dec 27, 2026',
+    category: 'Analysis',
+    summary:
+      'Highlight patterns, outliers, and thresholds directly on the grid with a full set of visual conditional formatting rules.',
+    highlights: [
+      'Supports Cell value rules, Compare to cell rules (relative references that carry down with each row), Color scales, and in-cell Data bars.',
+      'Includes Duplicate rows, Duplicate values, and Unique values highlighting with customizable colors and rule enable/disable, duplicate, and ordering controls.',
+      'Shows the active rule count directly on the Conditional toolbar button.',
+    ],
+  },
+  {
+    id: 'metric-row-filters-toolbar',
+    title: 'Row-Level Metric Filtering & Toolbar Layout',
+    date: 'Dec 27, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Expanded Saved Table Metrics and aggregate formulas with conditional row-level filtering and grouped key data tools on the second toolbar row.',
+    highlights: [
+      'Added SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVGIF/AVERAGEIF, AVGIFS/AVERAGEIFS, MINIFS, MAXIFS, and DISTINCTIFS/COUNTDISTINCTIFS for saved metrics and calculated fields.',
+      'Moved Filter & Sort and Docs onto the second toolbar row alongside Tables, Dropdowns, Conditional, .sql file runner, Charts, Pivots, and Names.',
+    ],
+  },
+  {
     id: 'home-hub',
     title: 'Workspace Home Page & Embedded Docs',
     date: 'Dec 26, 2026',

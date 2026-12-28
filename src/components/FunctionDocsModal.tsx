@@ -81,9 +81,10 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     title: 'Saved Table Metrics',
     category: 'Tables',
     summary:
-      'Define reusable aggregate formulas once on a structured table and use them across pivot tables, Table-mode charts, and dashboard KPI cards.',
+      'Define reusable aggregate formulas—including row-level conditional filters—once on a structured table and use them across pivot tables, Table-mode charts, and dashboard KPI cards.',
     steps: [
       'Open Table → Manage and switch to the Metrics tab, then create a metric with a name, aggregate-first formula (for example SUM([Profit])/SUM([Revenue])), number format, and optional error fallback text.',
+      'Use row-level filter functions such as SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVGIF/AVERAGEIF, AVGIFS/AVERAGEIFS, MINIFS, MAXIFS, and DISTINCTIFS/COUNTDISTINCTIFS (with criteria strings or inline conditions like [Status] = "Paid") to aggregate only matching rows.',
       'You can also save a new or edited calculated field directly as a reusable metric while configuring a pivot table, a Table-mode chart, or a dashboard KPI card.',
       'Once saved, metrics appear as one-click chips inside Pivot Editors, Chart Table builders, and KPI card modals whenever that structured table is selected.',
     ],
@@ -100,12 +101,31 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Work with real SQLite .db / .sqlite files offline right in the browser, inspect table relationships, edit schemas, and sync query results into sheets.',
     steps: [
       'Click SQLite next to Data Entry in the sidebar (or Data Entry → SQLite Editor) to connect a local database file, open one from your workspace, or create a new database.',
-      'Browse tables, edit records, run custom SQL queries, or open Edit Table to adjust table schemas and configure relational lookup fields.',
+      'Browse tables, edit records, run custom SQL queries (or click Choose .sql file… to load a saved query file), or open Edit Table to adjust table schemas and configure relational lookup fields.',
       'Switch to Relational Map to visualize tables and their foreign-key connections, and click any table to jump into editing its schema.',
       'Insert query results into the active sheet or a new sheet as a structured table so formulas, pivots, and charts can reference them.',
     ],
     tips: [
-      'Tables created from SQLite queries remember their source query so you can edit or refresh them in place later.',
+      'Tables created from SQLite queries remember their source query (or linked .sql file) so you can edit or refresh them in place later.',
+      'If a query output has duplicate field names (for example from an unaliased JOIN), FolioSheets warns you before inserting it as a structured table so formulas, filters, and pivots stay reliable.',
+    ],
+  },
+  {
+    id: 'sql-ide',
+    title: 'SQLite IDE & .sql Query Files',
+    category: 'Data Entry',
+    summary:
+      'Create, edit, organize, and execute standalone .sql files in a full offline SQLite IDE, then reuse them to insert or refresh workbook tables.',
+    steps: [
+      'Create or open any .sql file from the file sidebar (or connect a local folder containing .sql files) to launch the built-in SQL IDE.',
+      'Connect a SQLite database in the IDE header, then write queries with SQLite syntax highlighting, autocomplete (Ctrl/Cmd+Space), formatting (Ctrl/Cmd+Shift+F), Find & Replace, commenting (Ctrl/Cmd+/), line moving (Alt+ArrowUp/Down), word wrap, and adjustable font size.',
+      'Use the left sidebar tabs to browse the database Schema, insert starter Snippets, or revisit recent query History.',
+      'Run the selection or statement at the cursor with Ctrl/Cmd+Enter (or run all statements with Ctrl/Cmd+Shift+Enter). Drag the divider to resize the output viewer, search or sort results, paginate large outputs, click column headers to copy field names into the editor, or export to CSV/JSON.',
+      'Inside a workbook, click the .sql button on the second toolbar row (or Choose .sql file… inside the query inspector) to run a .sql file into a sheet or link it as a table’s saved refresh query.',
+    ],
+    tips: [
+      'Everything works completely offline with no account sign-in required; .sql files save directly to your Browser Workspace or connected local folder (Ctrl/Cmd+S).',
+      'Duplicate field names in query output trigger a warning before inserting results as a structured table.',
     ],
   },
   {
@@ -141,6 +161,7 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     ],
     tips: [
       'Pivot outputs are written as real numeric cells on the sheet, so charts and formulas can reference them directly.',
+      'Pivot anchors, rendered bounds, and range-based sources (including cross-sheet references) automatically shift when rows or columns are inserted or deleted.',
       'When pasting a copy, FolioSheets automatically suggests an open location and checks the full footprint so you do not overwrite the original or neighboring pivots.',
     ],
   },
@@ -165,16 +186,17 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
   },
   {
     id: 'dashboards-insights',
-    title: 'Dashboards, Insights & Export',
+    title: 'Dashboards, Insights, Presentation & Export',
     category: 'Visuals',
     summary:
-      'Build multi-page presentation dashboards combining charts, pivot tables, rich text boxes, and live cell ranges, then export them as PDF or images.',
+      'Build multi-page presentation dashboards combining charts, pivot tables, rich text boxes, and live cell ranges, present them full screen as slides, or export them as PDF or images.',
     steps: [
       'Click + Dashboard in the bottom tab bar (next to the blue + Sheet button) to add a dashboard tab to your workbook.',
       'Choose a layout mode in the dashboard header: 2 Vertical, 2 Horizontal, or 2×2 Grid.',
       'Fill any empty slot using New chart, New pivot, KPI card, Cell range, Text box, or Add existing (to link charts and pivot tables already on your worksheets).',
       'Drag items from the dashboard library straight onto any slot, or drag filled cards between slots to swap positions.',
       'Use the Insights pager below the header to create multiple pages—click Prev/Next to step through pages, double-click an Insight tab to rename it, drag tabs to reorder them, or use the tab menu to duplicate or delete pages.',
+      'Click Present in the dashboard header to enter full-screen Presentation Mode—authoring tools hide automatically so you can click between Insight pages like slides (and optionally toggle read-only dashboard filters). Press Esc or Exit to return.',
       'Click Export to pick which Insight pages to include and download them as a single Landscape PDF (one page per Insight) or as PNG or JPG images.',
     ],
     tips: [
@@ -278,13 +300,29 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     ],
   },
   {
+    id: 'conditional-formatting',
+    title: 'Conditional Formatting',
+    category: 'Formatting',
+    summary:
+      'Visually highlight thresholds, trends, duplicates, and relative cell comparisons directly on your worksheets.',
+    steps: [
+      'Select a range and click Conditional on the second toolbar row to open the conditional formatting manager (it shows your live rule count when rules exist).',
+      'Pick a rule type: Cell value (compare to a number or text), Compare to cell (relative reference that carries down with each row), Color scale (gradient heat map), Data bars (in-cell horizontal bars), Duplicate rows (highlight full matching rows), Duplicate values, or Unique values.',
+      'Customize colors, thresholds, or the target comparison cell, then toggle rules on/off, duplicate them, or adjust the range anytime.',
+    ],
+    tips: [
+      'Compare to cell rules use relative row/column offsets so comparing B2 to C2 across B2:B20 evaluates each row against its own partner cell.',
+      'Rules automatically shift when rows or columns are inserted or deleted.',
+    ],
+  },
+  {
     id: 'filtering-sorting',
     title: 'Filter & Sort',
     category: 'Analysis',
     summary:
-      'Filter ranges and sort columns ascending or descending from one unified toolbar menu.',
+      'Filter ranges and sort columns ascending or descending from one unified menu on the second toolbar row.',
     steps: [
-      'Select a range or click inside a table, then click Filter & Sort in the toolbar.',
+      'Select a range or click inside a table, then click Filter & Sort on the second toolbar row (grouped alongside Conditional, .sql, and Docs).',
       'Toggle filtering on to add per-column filter popovers, or sort the active column A–Z or Z–A directly from the same menu.',
       'When filtering is active, the Filter & Sort button displays the active filter count without adding extra banner rows above the grid.',
     ],
@@ -347,7 +385,7 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Use the root folder switcher at the top of the sidebar to stay in the offline Browser Workspace or connect up to 5 local disk folders (Chrome and Edge), and toggle Dark/Light mode from the top bar.',
     ],
     tips: [
-      'Workbook file extensions are hidden in the sidebar for a cleaner list while remaining intact on disk so other apps can read them (.csv, .tsv, and .db extensions stay visible, and full names appear on hover).',
+      'Workbook file extensions are hidden in the sidebar for a cleaner list while remaining intact on disk so other apps can read them (.csv, .tsv, .db, and .sql extensions stay visible, and full names appear on hover).',
       'All workbooks and calculations run locally with no account required, and the app can be installed for offline use.',
     ],
   },

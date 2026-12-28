@@ -68,6 +68,21 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['Ctrl', '/'], label: 'Open shortcuts documentation' },
     ],
   },
+  {
+    title: 'SQL IDE (.sql Files)',
+    items: [
+      { keys: ['Ctrl', 'Enter'], label: 'Run selection or query at cursor' },
+      { keys: ['Ctrl', 'Shift', 'Enter'], label: 'Run all statements in script' },
+      { keys: ['Ctrl', 'Space'], label: 'Trigger SQL autocomplete' },
+      { keys: ['Ctrl', '/'], label: 'Toggle line comment' },
+      { keys: ['Ctrl', 'Shift', 'F'], label: 'Format SQL query' },
+      { keys: ['Ctrl', 'F'], label: 'Find in SQL editor' },
+      { keys: ['Ctrl', 'H'], label: 'Find and replace in SQL editor' },
+      { keys: ['Ctrl', 'D'], label: 'Duplicate current line' },
+      { keys: ['Alt', 'ArrowUp / Down'], label: 'Move current line up or down' },
+      { keys: ['Ctrl', 'S'], label: 'Save active .sql file' },
+    ],
+  },
 ];
 
 export const KeyboardShortcutsContent: React.FC = () => (

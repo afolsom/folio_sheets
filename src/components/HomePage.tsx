@@ -58,27 +58,27 @@ function formatLastUsed(timestamp: number): string {
 const CAPABILITIES = [
   {
     icon: Table2,
-    title: 'Structured Tables & Saved Metrics',
+    title: 'Tables, Metrics & Formatting',
     description:
-      'Form-based row entry, calculated fields, reusable aggregate metrics, dropdown lists, and workbook-wide named ranges.',
+      'Form-based entry, calculated fields, reusable metrics with row-level filtering, dropdowns, named ranges, and conditional formatting.',
   },
   {
     icon: TrendingUp,
     title: 'Pivot Tables & Calculated Charts',
     description:
-      'Cross-tab summaries with formulas, filters, sorting, and copy & paste—paired with Table-mode charts powered by the same engine.',
+      'Cross-tab summaries that shift cleanly with row and column edits, copy & paste, and Table-mode charts powered by the same formula engine.',
   },
   {
     icon: LayoutDashboard,
-    title: 'Dashboards, KPIs & Export',
+    title: 'Dashboards & Presentation Mode',
     description:
-      'Multi-page presentation layouts combining charts, inline pivots, KPI metric cards, live cell ranges, and PDF or image export.',
+      'Multi-page insight layouts with charts, inline pivots, KPI cards, and live ranges—present full screen as slides or export to PDF and images.',
   },
   {
     icon: Database,
-    title: 'Offline SQLite & Local Folders',
+    title: 'Offline SQLite & .sql IDE',
     description:
-      'Open and edit real SQLite databases in the browser, inspect table relationships, and sync workbooks directly to local disk folders.',
+      'Edit SQLite databases, inspect relationships, write and run .sql files in a full offline IDE, and sync workbooks to local folders.',
   },
 ];
 
@@ -265,10 +265,11 @@ export const HomePage: React.FC<HomePageProps> = ({
 
             <p className="text-[15px] sm:text-base leading-relaxed text-slate-600 dark:text-slate-400 max-w-[60ch]">
               FolioSheets is a local-first workbook app built for structured data entry,
-              reusable table metrics, pivot tables, Table-mode charts, presentation dashboards,
-              and real in-browser SQLite databases. Everything runs privately in your browser
-              with no account required, and you can connect local folders on your computer
-              for direct file sync.
+              reusable table metrics with row-level filtering, conditional formatting, pivot
+              tables, Table-mode charts, full-screen presentation dashboards, and an offline
+              SQLite explorer with a built-in .sql IDE. Everything runs privately in your
+              browser with no account required, and you can connect local folders on your
+              computer for direct file sync.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
