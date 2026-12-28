@@ -33,6 +33,7 @@ export interface SplitSqlPaneProps {
   workspaceDbFiles: WorkspaceEntry[];
   hasActiveWorkbook: boolean;
   hasActiveSheet: boolean;
+  darkMode?: boolean;
   onSwapSides: () => void;
   onPromoteToMain: (filePath: string) => void;
   onClose: () => void;
@@ -87,6 +88,7 @@ export const SplitSqlPane = forwardRef<SplitPaneHandle, SplitSqlPaneProps>(
       workspaceDbFiles,
       hasActiveWorkbook,
       hasActiveSheet,
+      darkMode = false,
       onSwapSides,
       onPromoteToMain,
       onClose,
@@ -414,6 +416,7 @@ export const SplitSqlPane = forwardRef<SplitPaneHandle, SplitSqlPaneProps>(
             hasActiveSheet={hasActiveSheet}
             defaultSidebarOpen={false}
             embeddedSplitHeader
+            darkMode={darkMode}
             onChangeContent={(next) =>
               setDoc((prev) =>
                 prev && prev.path === doc.path

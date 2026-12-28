@@ -10130,19 +10130,34 @@ export default function App() {
               <span className="hidden sm:inline">Share</span>
             </button>
           )}
-          {doc && !doc.isPreview && (
+          {(activeSqlDoc || (doc && !doc.isPreview)) && (
             <button
               type="button"
-              onClick={() => void saveDocument()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-50 whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
-              title="Save now (Ctrl+S)"
+              disabled={activeSqlDoc ? activeSqlDoc.saving : false}
+              onClick={() => {
+                if (activeSqlDoc) {
+                  void handleSaveSqlDoc();
+                } else {
+                  void saveDocument();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[34px] cursor-pointer"
+              title={activeSqlDoc ? 'Save .sql file (Ctrl+S)' : 'Save now (Ctrl+S)'}
             >
-              {saveState === 'saved' && !doc.isDirty ? (
+              {activeSqlDoc ? (
+                !activeSqlDoc.isDirty && !activeSqlDoc.saving ? (
+                  <Check className="h-3.5 w-3.5 text-[#0D6E52]" />
+                ) : (
+                  <Save className="h-3.5 w-3.5 text-slate-600" />
+                )
+              ) : saveState === 'saved' && doc && !doc.isDirty ? (
                 <Check className="h-3.5 w-3.5 text-[#0D6E52]" />
               ) : (
                 <Save className="h-3.5 w-3.5 text-slate-600" />
               )}
-              <span className="hidden sm:inline">Save</span>
+              <span className="hidden sm:inline">
+                {activeSqlDoc?.saving ? 'Saving…' : 'Save'}
+              </span>
             </button>
           )}
           {doc && (
@@ -10244,6 +10259,7 @@ export default function App() {
                       workspaceDbFiles={workspaceDbFiles}
                       hasActiveWorkbook={Boolean(doc)}
                       hasActiveSheet={Boolean(activeSheet)}
+                      darkMode={darkMode}
                       onSwapSides={handleSwapSplitSides}
                       onPromoteToMain={(p) => void handlePromoteSplitToMain(p)}
                       onClose={handleCloseSplit}
@@ -10451,7 +10467,7 @@ export default function App() {
           ) : activeSqlDoc ? (
             <Suspense
               fallback={
-                <div className="flex flex-1 items-center justify-center bg-slate-950 text-xs text-slate-400">
+                <div className="flex flex-1 items-center justify-center bg-slate-50 text-xs text-slate-400">
                   Loading SQL IDE…
                 </div>
               }
@@ -10468,6 +10484,7 @@ export default function App() {
                 hasActiveWorkbook={Boolean(doc)}
                 hasActiveSheet={Boolean(activeSheet)}
                 embeddedSplitHeader={Boolean(splitFilePath)}
+                darkMode={darkMode}
                 onChangeContent={(next) =>
                   setActiveSqlDoc((prev) =>
                     prev && prev.path === activeSqlDoc.path
@@ -11563,6 +11580,7 @@ export default function App() {
                       workspaceDbFiles={workspaceDbFiles}
                       hasActiveWorkbook={Boolean(doc)}
                       hasActiveSheet={Boolean(activeSheet)}
+                      darkMode={darkMode}
                       onSwapSides={handleSwapSplitSides}
                       onPromoteToMain={(p) => void handlePromoteSplitToMain(p)}
                       onClose={handleCloseSplit}
@@ -11840,6 +11858,7 @@ export default function App() {
             backend={backend}
             localRoot={localRoot}
             hasActiveSheet={Boolean(activeSheet)}
+            darkMode={darkMode}
             onClose={() => setSqlFileModalState(null)}
             onInsertResult={(result, tabName, mode, query, options) =>
               handleInsertSqlQueryResult(result, tabName, mode, query, options)

@@ -36,6 +36,7 @@ export interface SqlFileLinkModalProps {
   backend: StorageBackend;
   localRoot: FileSystemDirectoryHandle | null;
   hasActiveSheet: boolean;
+  darkMode?: boolean;
   onClose: () => void;
   onInsertResult: (
     result: SqliteQueryResult,
@@ -75,6 +76,7 @@ export const SqlFileLinkModal: React.FC<SqlFileLinkModalProps> = ({
   backend,
   localRoot,
   hasActiveSheet,
+  darkMode = false,
   onClose,
   onInsertResult,
   onLinkSqlFile,
@@ -513,12 +515,16 @@ export const SqlFileLinkModal: React.FC<SqlFileLinkModalProps> = ({
                 {running ? 'Running…' : 'Preview output'}
               </button>
             </div>
-            <div className="h-44 overflow-hidden rounded-lg border border-slate-300 bg-slate-950">
+            <div
+              className={`h-44 overflow-hidden rounded-lg border ${
+                darkMode ? 'border-slate-700 bg-[#020617]' : 'border-slate-300 bg-white'
+              }`}
+            >
               <SqlCodeEditor
                 value={sqlText}
                 onChange={setSqlText}
                 readOnly
-                dark
+                dark={darkMode}
                 fontSize={12}
                 wordWrap
                 placeholder="Select a .sql file above to preview its SQLite query…"

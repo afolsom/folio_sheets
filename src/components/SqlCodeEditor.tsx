@@ -586,7 +586,7 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
     return (
       <div
         className={`relative flex flex-1 min-h-0 flex-col overflow-hidden ${
-          dark ? 'bg-slate-950 text-slate-100' : 'bg-white text-slate-900'
+          dark ? 'bg-[#020617] text-slate-100' : 'bg-white text-slate-900'
         }`}
       >
         {/* Find & Replace Overlay Bar */}
@@ -594,7 +594,7 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
           <div
             className={`flex flex-wrap items-center gap-1.5 border-b px-2.5 py-1.5 text-xs shrink-0 ${
               dark
-                ? 'border-slate-800 bg-slate-900 text-slate-200'
+                ? 'border-[#1e293b] bg-[#0f172a] text-slate-200'
                 : 'border-slate-200 bg-slate-50 text-slate-700'
             }`}
           >
@@ -621,7 +621,7 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
                 placeholder="Find…"
                 className={`h-7 w-44 rounded border pl-6 pr-2 text-xs outline-none ${
                   dark
-                    ? 'border-slate-700 bg-slate-950 text-slate-100 placeholder:text-slate-500 focus:border-emerald-500'
+                    ? 'border-[#334155] bg-[#020617] text-slate-100 placeholder:text-slate-500 focus:border-emerald-500'
                     : 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-[#0D6E52]'
                 }`}
               />
@@ -633,9 +633,11 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
               title="Match case"
               className={`h-7 rounded border px-2 font-mono text-[11px] font-semibold cursor-pointer ${
                 caseSensitive
-                  ? 'border-[#0D6E52] bg-[#0D6E52]/20 text-emerald-400'
+                  ? dark
+                    ? 'border-[#0D6E52] bg-[#0D6E52]/20 text-emerald-400'
+                    : 'border-[#0D6E52] bg-[#ECFDF5] text-[#065F46]'
                   : dark
-                    ? 'border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200'
+                    ? 'border-[#334155] bg-[#1e293b] text-slate-400 hover:text-slate-200'
                     : 'border-slate-200 bg-white text-slate-500 hover:text-slate-900'
               }`}
             >
@@ -676,7 +678,11 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
                 type="button"
                 onClick={() => setShowReplace((v) => !v)}
                 className={`rounded p-1 cursor-pointer ${
-                  showReplace ? 'bg-emerald-500/20 text-emerald-400' : 'hover:bg-slate-500/20'
+                  showReplace
+                    ? dark
+                      ? 'bg-emerald-500/20 text-emerald-400'
+                      : 'bg-[#ECFDF5] text-[#065F46]'
+                    : 'hover:bg-slate-500/20'
                 }`}
                 title="Toggle replace"
                 aria-label="Toggle replace"
@@ -703,7 +709,7 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
                   placeholder="Replace with…"
                   className={`h-7 w-40 rounded border px-2 text-xs outline-none ${
                     dark
-                      ? 'border-slate-700 bg-slate-950 text-slate-100 placeholder:text-slate-500 focus:border-emerald-500'
+                      ? 'border-[#334155] bg-[#020617] text-slate-100 placeholder:text-slate-500 focus:border-emerald-500'
                       : 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-[#0D6E52]'
                   }`}
                 />
@@ -713,7 +719,7 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
                   onClick={handleReplaceCurrent}
                   className={`h-7 rounded border px-2 text-[11px] font-medium disabled:opacity-35 cursor-pointer ${
                     dark
-                      ? 'border-slate-700 bg-slate-800 hover:bg-slate-700'
+                      ? 'border-[#334155] bg-[#1e293b] hover:bg-[#334155]'
                       : 'border-slate-300 bg-white hover:bg-slate-100'
                   }`}
                 >
@@ -725,7 +731,7 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
                   onClick={handleReplaceAll}
                   className={`h-7 rounded border px-2 text-[11px] font-medium disabled:opacity-35 cursor-pointer ${
                     dark
-                      ? 'border-slate-700 bg-slate-800 hover:bg-slate-700'
+                      ? 'border-[#334155] bg-[#1e293b] hover:bg-[#334155]'
                       : 'border-slate-300 bg-white hover:bg-slate-100'
                   }`}
                 >
@@ -740,7 +746,9 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
                 setFindOpen(false);
                 textareaRef.current?.focus();
               }}
-              className="ml-auto rounded p-1 text-slate-400 hover:bg-slate-500/20 hover:text-slate-200 cursor-pointer"
+              className={`ml-auto rounded p-1 text-slate-400 hover:bg-slate-500/20 cursor-pointer ${
+                dark ? 'hover:text-slate-200' : 'hover:text-slate-700'
+              }`}
               title="Close find bar"
               aria-label="Close find bar"
             >
@@ -758,7 +766,7 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
             style={{ width: `${gutterWidth}px` }}
             className={`shrink-0 overflow-hidden border-r select-none text-right font-mono ${
               dark
-                ? 'border-slate-800 bg-slate-900/90 text-slate-500'
+                ? 'border-[#1e293b] bg-[#0b1220] text-slate-500'
                 : 'border-slate-200 bg-slate-50 text-slate-400'
             }`}
           >
@@ -780,7 +788,7 @@ export const SqlCodeEditor = forwardRef<SqlCodeEditorHandle, SqlCodeEditorProps>
                         ? 'bg-red-500/25 text-red-400 font-bold'
                         : isActive
                           ? dark
-                            ? 'bg-slate-800/80 text-emerald-400 font-semibold'
+                            ? 'bg-[#1e293b] text-emerald-400 font-semibold'
                             : 'bg-emerald-50 text-[#065F46] font-semibold'
                           : ''
                     }`}
