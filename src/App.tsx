@@ -896,6 +896,18 @@ export default function App() {
     }
     return null;
   }, [pivotEditorId, doc]);
+  const selectedCellPivotRef = useRef<SheetPivotTable | null>(null);
+  selectedCellPivotRef.current = selectedCellPivot;
+  const rangePickSessionRef = useRef<RangePickSession | null>(null);
+  rangePickSessionRef.current = rangePickSession;
+  useEffect(() => {
+    if (rangePickSessionRef.current) return;
+    const targetPivot = selectedCellPivotRef.current;
+    if (!targetPivot) return;
+    setPivotEditorId((prev) =>
+      prev !== null && prev !== targetPivot.id ? targetPivot.id : prev,
+    );
+  }, [selection.start.row, selection.start.col, activeSheet?.id]);
   const selectedPivotRange: NormalizedRange | null = useMemo(() => {
     if (selectedCellPivot) return getPivotBounds(selectedCellPivot);
     if (editorPivotLocation && activeSheet && editorPivotLocation.sheet.id === activeSheet.id) {

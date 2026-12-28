@@ -104,11 +104,20 @@ export const PivotEditorDrawer: React.FC<PivotEditorDrawerProps> = ({
   const formulaInputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
+    setEditingTitle(false);
     setTitleDraft(pivot.name);
+    setFieldSearch('');
+    setExpandedValueId(null);
     setConfirmDelete(false);
     setCalcEditorOpen(false);
     setEditingCalcId(null);
-  }, [pivot.id, pivot.name]);
+    setCalcSaveAsMetric(false);
+    setEditingMetricId(null);
+  }, [pivot.id]);
+
+  useEffect(() => {
+    setTitleDraft(pivot.name);
+  }, [pivot.name]);
 
   const result = useMemo(() => computePivotTable(pivot, workbook), [pivot, workbook]);
   const hasMissingSet = useMemo(() => new Set(result.missingFields), [result.missingFields]);

@@ -2448,6 +2448,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 onDrop={(e) => {
                   if (!presenting) handleSlotDrop(e, idx);
                 }}
+                onClick={() => {
+                  if (
+                    !presenting &&
+                    editingInlinePivotId !== null &&
+                    slotRef.kind === 'inline-pivot' &&
+                    resolved.ok &&
+                    resolved.isInline &&
+                    editingInlinePivotId !== slotRef.id
+                  ) {
+                    setEditingInlinePivotId(slotRef.id);
+                  }
+                }}
                 className={`flex min-h-[220px] flex-col rounded-xl border bg-white shadow-sm overflow-hidden transition-all ${
                   isOver && !presenting
                     ? 'border-[#0D6E52] ring-4 ring-[#0D6E52]/20'
