@@ -16,7 +16,9 @@ export type RangePickTarget =
   | 'dash-chart'
   | 'dash-cell-range'
   | 'dash-kpi'
-  | 'named-range';
+  | 'named-range'
+  | 'conditional-format-range'
+  | 'conditional-format-ref';
 
 export interface PivotModalDraftSnapshot {
   mode: 'create' | 'change-source' | 'move' | 'copy';
@@ -98,13 +100,25 @@ export interface NamedRangeDraftSnapshot {
   comment: string;
 }
 
+export interface ConditionalFormatDraftSnapshot {
+  mode: 'create' | 'edit';
+  editingId: string | null;
+  rule: import('./types').ConditionalFormatRule;
+  rangeText: string;
+  refText: string;
+}
+
 export type RangePickDraftSnapshot =
   | { target: 'pivot-source' | 'pivot-dest'; data: PivotModalDraftSnapshot }
   | { target: 'sheet-chart'; data: SheetChartDraftSnapshot }
   | { target: 'dash-chart'; data: DashChartDraftSnapshot }
   | { target: 'dash-cell-range'; data: DashCellRangeDraftSnapshot }
   | { target: 'dash-kpi'; data: DashKpiDraftSnapshot }
-  | { target: 'named-range'; data: NamedRangeDraftSnapshot };
+  | { target: 'named-range'; data: NamedRangeDraftSnapshot }
+  | {
+      target: 'conditional-format-range' | 'conditional-format-ref';
+      data: ConditionalFormatDraftSnapshot;
+    };
 
 export interface RangePickSession {
   target: RangePickTarget;

@@ -484,6 +484,76 @@ export interface SheetData {
   tables?: SheetTable[];
   pivots?: SheetPivotTable[];
   dashboard?: DashboardConfig;
+  conditionalFormats?: ConditionalFormatRule[];
+}
+
+export interface ConditionalFormatStyle {
+  bg?: string;
+  color?: string;
+  bold?: boolean;
+  italic?: boolean;
+}
+
+export type ConditionalCellOperator =
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'eq'
+  | 'neq'
+  | 'between'
+  | 'not_between'
+  | 'contains'
+  | 'not_contains'
+  | 'starts_with'
+  | 'ends_with'
+  | 'is_blank'
+  | 'is_not_blank';
+
+export type ConditionalColorScalePreset =
+  | 'green-yellow-red'
+  | 'red-yellow-green'
+  | 'white-green'
+  | 'white-blue'
+  | 'white-red'
+  | 'blue-white-red';
+
+export type ConditionalRuleKind =
+  | 'cell-value'
+  | 'compare-cell'
+  | 'duplicate-values'
+  | 'duplicate-rows'
+  | 'unique-values'
+  | 'color-scale'
+  | 'data-bar';
+
+export interface ConditionalFormatRule {
+  id: string;
+  name?: string;
+  enabled: boolean;
+  range: NormalizedRange;
+  kind: ConditionalRuleKind;
+  operator?: ConditionalCellOperator;
+  value?: string;
+  value2?: string;
+  /** Reference cell anchor for 'compare-cell' rules (offsets carry down/across from range top-left) */
+  refCell?: CellAddress;
+  refLockRow?: boolean;
+  refLockCol?: boolean;
+  style?: ConditionalFormatStyle;
+  colorScale?: {
+    preset: ConditionalColorScalePreset;
+    minColor: string;
+    midColor?: string;
+    maxColor: string;
+  };
+  dataBar?: {
+    color: string;
+    negativeColor?: string;
+    min?: number;
+    max?: number;
+    gradient?: boolean;
+  };
 }
 
 export interface NamedRange {

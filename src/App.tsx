@@ -63,6 +63,14 @@ import {
   getTableFormatMeta,
 } from './components/TableColumnFormatPopover';
 import { NameManagerModal } from './components/NameManagerModal';
+import { ConditionalFormatModal } from './components/ConditionalFormatModal';
+import {
+  formatCellRefWithLocks,
+  shiftConditionalFormatsOnDeleteCol,
+  shiftConditionalFormatsOnDeleteRow,
+  shiftConditionalFormatsOnInsertCol,
+  shiftConditionalFormatsOnInsertRow,
+} from './spreadsheet/conditionalFormatUtils';
 import {
   type DistinctValuesExtraction,
   computeDropdownUsageCounts,
@@ -97,6 +105,7 @@ import {
   shiftNamedRangesOnInsertRow,
 } from './spreadsheet/namedRangeUtils';
 import {
+  type ConditionalFormatDraftSnapshot,
   type NamedRangeDraftSnapshot,
   type PivotModalDraftSnapshot,
   type RangePickDraftSnapshot,
@@ -508,6 +517,9 @@ export default function App() {
   } | null>(null);
   const [pendingNameManagerDraft, setPendingNameManagerDraft] =
     useState<NamedRangeDraftSnapshot | null>(null);
+  const [conditionalFormatOpen, setConditionalFormatOpen] = useState(false);
+  const [pendingConditionalDraft, setPendingConditionalDraft] =
+    useState<ConditionalFormatDraftSnapshot | null>(null);
   const [dropdownFromRangeState, setDropdownFromRangeState] = useState<{
     open: boolean;
     mode: 'create' | 'add';
@@ -6869,6 +6881,10 @@ export default function App() {
             }
             const merges = shiftMergesOnInsertRow(sheet.merges, insertAt);
             const tables = shiftTablesOnInsertRow(sheet.tables, insertAt, shiftFormula);
+            const conditionalFormats = shiftConditionalFormatsOnInsertRow(
+              sheet.conditionalFormats,
+              insertAt,
+            );
             if (tables && tables.length > 0) {
               const validDropdownIds = new Set((wb.dropdowns ?? []).map((d) => d.id));
               if (validDropdownIds.size > 0) {
@@ -6892,6 +6908,9 @@ export default function App() {
               autoFilter,
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
+              ...(conditionalFormats
+                ? { conditionalFormats }
+                : { conditionalFormats: undefined }),
             };
           }),
         };
@@ -6954,6 +6973,7 @@ export default function App() {
             let autoFilter = sheet.autoFilter;
             let merges = sheet.merges;
             let tables = sheet.tables;
+            let conditionalFormats = sheet.conditionalFormats;
             for (const delAt of validDesc) {
               if (autoFilter) {
                 const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
@@ -6970,6 +6990,7 @@ export default function App() {
               }
               merges = shiftMergesOnDeleteRow(merges, delAt);
               tables = shiftTablesOnDeleteRow(tables, delAt, shiftFormula);
+              conditionalFormats = shiftConditionalFormatsOnDeleteRow(conditionalFormats, delAt);
             }
             const nextSheetRowCount = Math.max(10, sheet.rowCount - validAsc.length);
             const deletedFrozenRows = validAsc.filter((idx) => idx < sheet.frozenRows).length;
@@ -6986,6 +7007,9 @@ export default function App() {
               autoFilter,
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
+              ...(conditionalFormats
+                ? { conditionalFormats }
+                : { conditionalFormats: undefined }),
             };
           }),
         };
@@ -7056,6 +7080,10 @@ export default function App() {
             const merges = shiftMergesOnInsertCol(sheet.merges, insertAt);
             const tables = shiftTablesOnInsertCol(sheet.tables, insertAt);
             const pivots = shiftPivotsOnInsertCol(sheet.pivots, sheet.id, activeId, insertAt);
+            const conditionalFormats = shiftConditionalFormatsOnInsertCol(
+              sheet.conditionalFormats,
+              insertAt,
+            );
             return {
               ...sheet,
               colCount: sheet.colCount + 1,
@@ -7065,6 +7093,9 @@ export default function App() {
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
               ...(pivots ? { pivots } : { pivots: undefined }),
+              ...(conditionalFormats
+                ? { conditionalFormats }
+                : { conditionalFormats: undefined }),
             };
           }),
         };
@@ -7159,6 +7190,7 @@ export default function App() {
             let merges = sheet.merges;
             let tables = sheet.tables;
             let pivots = sheet.pivots;
+            let conditionalFormats = sheet.conditionalFormats;
             for (const delAt of validDesc) {
               if (autoFilter) {
                 const { minRow, maxRow, minCol, maxCol } = autoFilter.range;
@@ -7182,6 +7214,7 @@ export default function App() {
               merges = shiftMergesOnDeleteCol(merges, delAt);
               tables = shiftTablesOnDeleteCol(tables, delAt);
               pivots = shiftPivotsOnDeleteCol(pivots, sheet.id, activeId, delAt);
+              conditionalFormats = shiftConditionalFormatsOnDeleteCol(conditionalFormats, delAt);
             }
             const nextSheetColCount = Math.max(5, sheet.colCount - validAsc.length);
             const prevFrozenCols = sheet.frozenCols ?? 0;
@@ -7200,6 +7233,9 @@ export default function App() {
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
               ...(pivots ? { pivots } : { pivots: undefined }),
+              ...(conditionalFormats
+                ? { conditionalFormats }
+                : { conditionalFormats: undefined }),
             };
           }),
         };
@@ -8369,6 +8405,12 @@ export default function App() {
         setPendingNameManagerDraft(snapshot.data);
         setNameManagerCreateSeed(null);
         setNameManagerOpen(true);
+      } else if (
+        snapshot.target === 'conditional-format-range' ||
+        snapshot.target === 'conditional-format-ref'
+      ) {
+        setPendingConditionalDraft(snapshot.data);
+        setConditionalFormatOpen(true);
       }
     },
     [doc, updateWorkbook],
@@ -8574,6 +8616,37 @@ export default function App() {
           rangeText: a1,
         },
       };
+    } else if (session.snapshot.target === 'conditional-format-range') {
+      const data = session.snapshot.data;
+      updatedSnapshot = {
+        target: 'conditional-format-range',
+        data: {
+          ...data,
+          rangeText: a1,
+          rule: {
+            ...data.rule,
+            range: norm,
+          },
+        },
+      };
+    } else if (session.snapshot.target === 'conditional-format-ref') {
+      const data = session.snapshot.data;
+      const addr = { row: norm.minRow, col: norm.minCol };
+      updatedSnapshot = {
+        target: 'conditional-format-ref',
+        data: {
+          ...data,
+          refText: formatCellRefWithLocks(
+            addr,
+            data.rule.refLockRow,
+            data.rule.refLockCol,
+          ),
+          rule: {
+            ...data.rule,
+            refCell: addr,
+          },
+        },
+      };
     }
 
     setRangePickSession(null);
@@ -8593,6 +8666,22 @@ export default function App() {
     setNameManagerCreateSeed(null);
     setNameManagerOpen(true);
   }, []);
+
+  // --- Conditional Formatting ---
+  const handleOpenConditionalFormatting = useCallback(() => {
+    setPendingConditionalDraft(null);
+    setConditionalFormatOpen(true);
+  }, []);
+
+  const handleUpdateConditionalFormats = useCallback(
+    (rules: import('./spreadsheet/types').ConditionalFormatRule[]) => {
+      updateActiveSheet((sheet) => ({
+        ...sheet,
+        ...(rules.length > 0 ? { conditionalFormats: rules } : { conditionalFormats: undefined }),
+      }));
+    },
+    [updateActiveSheet],
+  );
 
   const handleOpenDefineNamedRange = useCallback(
     (range?: NormalizedRange) => {
@@ -9730,6 +9819,8 @@ export default function App() {
                 onToggleDropdownManager={handleToggleDropdownManager}
                 namedRangeCount={workbookNamedRanges.length}
                 onOpenNameManager={handleOpenNameManager}
+                conditionalFormatCount={activeSheet.conditionalFormats?.length ?? 0}
+                onOpenConditionalFormatting={handleOpenConditionalFormatting}
                 onOpenFunctionDocs={handleOpenDocsToolbar}
               />
               </div>
@@ -11223,6 +11314,54 @@ export default function App() {
             setNameManagerOpen(false);
             setPendingNameManagerDraft(null);
             setNameManagerCreateSeed(null);
+          }}
+        />
+      )}
+
+      {conditionalFormatOpen && activeSheet && !activeSheet.dashboard && (
+        <ConditionalFormatModal
+          open={conditionalFormatOpen}
+          sheet={activeSheet}
+          selectionRange={normalizeRange(selection)}
+          restoreDraft={pendingConditionalDraft}
+          onClearRestoreDraft={() => setPendingConditionalDraft(null)}
+          onUpdateRules={handleUpdateConditionalFormats}
+          onClose={() => {
+            setConditionalFormatOpen(false);
+            setPendingConditionalDraft(null);
+          }}
+          onStartPickRange={(snapshot) => {
+            setConditionalFormatOpen(false);
+            setPendingConditionalDraft(null);
+            startRangePick({
+              target: 'conditional-format-range',
+              kind: 'range',
+              label: 'Select range for conditional formatting',
+              initialSheetId: activeSheet.id,
+              initialRange: snapshot.rule.range,
+              snapshot: { target: 'conditional-format-range', data: snapshot },
+            });
+          }}
+          onStartPickRefCell={(snapshot) => {
+            setConditionalFormatOpen(false);
+            setPendingConditionalDraft(null);
+            const refAddr = snapshot.rule.refCell ?? {
+              row: snapshot.rule.range.minRow,
+              col: Math.min(activeSheet.colCount - 1, snapshot.rule.range.maxCol + 1),
+            };
+            startRangePick({
+              target: 'conditional-format-ref',
+              kind: 'cell',
+              label: 'Pick comparison cell (carries down with range)',
+              initialSheetId: activeSheet.id,
+              initialRange: {
+                minRow: refAddr.row,
+                maxRow: refAddr.row,
+                minCol: refAddr.col,
+                maxCol: refAddr.col,
+              },
+              snapshot: { target: 'conditional-format-ref', data: snapshot },
+            });
           }}
         />
       )}

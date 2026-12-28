@@ -37,6 +37,7 @@ import {
   toDateInputValue,
 } from '../spreadsheet/dateFunctions';
 import { getDropdownColorPreset } from '../spreadsheet/dropdownUtils';
+import { evaluateConditionalFormats } from '../spreadsheet/conditionalFormatUtils';
 import type {
   CellAddress,
   CellDropdown,
@@ -576,6 +577,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   const colLetters = useMemo(() => cols.map((c) => colIndexToLetter(c)), [cols]);
   const rows = useMemo(() => Array.from({ length: sheet.rowCount }, (_, i) => i), [sheet.rowCount]);
   const mergeLookup = useMemo(() => buildMergeLookup(sheet.merges), [sheet.merges]);
+  const conditionalFormatMap = useMemo(
+    () => evaluateConditionalFormats(sheet, evaluated),
+    [sheet, evaluated],
+  );
 
   const headerH = isTouch ? 34 : 28;
   const defaultRowH = isTouch ? 36 : DEFAULT_ROW_HEIGHT;
@@ -2010,13 +2015,14 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       : undefined
                     : undefined;
 
-                  const effectiveBg = style?.bg || tableDefaultBg;
+                  const cf = conditionalFormatMap.get(k);
+                  const effectiveBg = cf?.bg || style?.bg || tableDefaultBg;
                   const resolvedBg =
                     (isActive && !isMulti) || isSingleMergedSelection
                       ? effectiveBg || 'var(--fs-cell-bg, #FFFFFF)'
                       : selected && !isEditing
-                        ? style?.bg
-                          ? style.bg
+                        ? cf?.bg || style?.bg
+                          ? cf?.bg || style?.bg
                           : isTableHeaderCell && tableTheme
                             ? isTableCalcHeaderCell
                               ? tableTheme.headerBorder
@@ -2037,36 +2043,42 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     freezeShadows.push('inset -1px 0 0 var(--fs-freeze-border, #94A3B8)');
                   }
 
+                  const hasExplicitBg = Boolean(cf?.bg || style?.bg);
                   const tdStyle: React.CSSProperties = {
                     backgroundColor: resolvedBg,
                     backgroundImage:
-                      isTableCalcHeaderCell && !style?.bg
+                      isTableCalcHeaderCell && !hasExplicitBg
                         ? 'repeating-linear-gradient(-45deg, transparent, transparent 5px, rgba(255,255,255,0.09) 5px, rgba(255,255,255,0.09) 7px)'
                         : undefined,
                     boxShadow: freezeShadows.length > 0 ? freezeShadows.join(', ') : undefined,
                     color: isErr
                       ? isTableHeaderCell
                         ? '#FECACA'
-                        : style?.bg
+                        : hasExplicitBg
                           ? '#DC2626'
                           : 'var(--fs-cell-err-text, #DC2626)'
-                      : style?.color ||
+                      : cf?.color ||
+                        style?.color ||
                         tableDefaultText ||
-                        (style?.bg
+                        (hasExplicitBg
                           ? '#0F172A'
                           : isSpillChild
                             ? 'var(--fs-cell-spill-text, #334155)'
                             : 'var(--fs-cell-text, #0F172A)'),
                     textAlign: align,
                     fontWeight:
-                      style?.bold !== undefined
-                        ? style.bold
-                          ? 600
+                      cf?.bold !== undefined
+                        ? cf.bold
+                          ? 700
                           : 400
-                        : isTableHeaderCell || isTableTotalsCell
-                          ? 600
-                          : 400,
-                    fontStyle: style?.italic ? 'italic' : 'normal',
+                        : style?.bold !== undefined
+                          ? style.bold
+                            ? 600
+                            : 400
+                          : isTableHeaderCell || isTableTotalsCell
+                            ? 600
+                            : 400,
+                    fontStyle: cf?.italic ?? style?.italic ? 'italic' : 'normal',
                     textDecoration: textDecoration || undefined,
                     borderTopColor:
                       style?.borders?.top ||
@@ -2348,6 +2360,32 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         )
                       ) : (
                         <>
+                          {cf?.dataBar && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-[2px] z-0 overflow-hidden"
+                            >
+                              {cf.dataBar.axisPct !== undefined && (
+                                <span
+                                  className="absolute inset-y-0 w-px bg-slate-400/70"
+                                  style={{ left: `${cf.dataBar.axisPct}%` }}
+                                />
+                              )}
+                              <span
+                                className="absolute inset-y-0 rounded-[2px]"
+                                style={{
+                                  left: `${cf.dataBar.leftPct}%`,
+                                  width: `${cf.dataBar.widthPct}%`,
+                                  background: cf.dataBar.gradient
+                                    ? cf.dataBar.isNegative
+                                      ? `linear-gradient(to left, ${cf.dataBar.color}CC, ${cf.dataBar.color}44)`
+                                      : `linear-gradient(to right, ${cf.dataBar.color}CC, ${cf.dataBar.color}44)`
+                                    : `${cf.dataBar.color}88`,
+                                  border: `1px solid ${cf.dataBar.color}99`,
+                                }}
+                              />
+                            </span>
+                          )}
                           {isTableHeaderCell && cellTable && (tableColFormat || tableColDropdown || onOpenTableFormatMenu || isTableCalcHeaderCell) ? (
                             <span
                               className={`flex w-full min-w-0 items-center gap-1 overflow-hidden min-h-[1em] ${
@@ -2471,7 +2509,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                             </span>
                           ) : (
                             <span
-                              className={`block w-full overflow-hidden text-ellipsis min-h-[1em] ${
+                              className={`relative z-[1] block w-full overflow-hidden text-ellipsis min-h-[1em] ${
                                 isFilterHeaderCell
                                   ? showTableAddColBtn && isLastSheetCol
                                     ? 'pr-12'
