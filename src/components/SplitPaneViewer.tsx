@@ -708,10 +708,14 @@ export const SplitPaneViewer = forwardRef<SplitPaneHandle, SplitPaneViewerProps>
     }, [flushSave, onPromoteToMain, filePath]);
 
     const handleCloseClick = useCallback(() => {
-      void (async () => {
-        await flushSave();
+      void Promise.race([
+        flushSave().catch(() => {}),
+        new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 1200);
+        }),
+      ]).then(() => {
         onClose();
-      })();
+      });
     }, [flushSave, onClose]);
 
     const copySelection = useCallback(() => {

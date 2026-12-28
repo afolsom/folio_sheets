@@ -169,6 +169,8 @@ export interface SqlIdeWorkspaceProps {
       sqlFileName: string;
     },
   ) => void;
+  defaultSidebarOpen?: boolean;
+  embeddedSplitHeader?: boolean;
   onNotify?: (message: string, tone?: 'ok' | 'err') => void;
 }
 
@@ -190,6 +192,8 @@ export const SqlIdeWorkspace: React.FC<SqlIdeWorkspaceProps> = ({
   onPickLocalDbFile,
   onDatabaseChanged,
   onInsertResult,
+  defaultSidebarOpen = true,
+  embeddedSplitHeader = false,
   onNotify,
 }) => {
   const editorRef = useRef<SqlCodeEditorHandle>(null);
@@ -199,7 +203,7 @@ export const SqlIdeWorkspace: React.FC<SqlIdeWorkspaceProps> = ({
   const splitDragCleanupRef = useRef<(() => void) | null>(null);
   const latestSplitPctRef = useRef<number>(52);
 
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(defaultSidebarOpen);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     if (typeof window === 'undefined') return 264;
     try {
@@ -730,26 +734,30 @@ export const SqlIdeWorkspace: React.FC<SqlIdeWorkspaceProps> = ({
             )}
           </button>
 
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#ECFDF5] text-[#0D6E52]">
-            <FileCode2 className="h-4 w-4" />
-          </div>
+          {!embeddedSplitHeader && (
+            <>
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#ECFDF5] text-[#0D6E52]">
+                <FileCode2 className="h-4 w-4" />
+              </div>
 
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-sm font-semibold text-slate-900">{fileName}</span>
-              {isDirty && (
-                <span
-                  className="h-2 w-2 rounded-full bg-amber-500 shrink-0"
-                  title="Unsaved changes"
-                  aria-label="Unsaved changes"
-                />
-              )}
-              <span className="hidden md:inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-500">
-                SQLite
-              </span>
-            </div>
-            <p className="truncate text-[10px] text-slate-400">{filePath}</p>
-          </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-sm font-semibold text-slate-900">{fileName}</span>
+                  {isDirty && (
+                    <span
+                      className="h-2 w-2 rounded-full bg-amber-500 shrink-0"
+                      title="Unsaved changes"
+                      aria-label="Unsaved changes"
+                    />
+                  )}
+                  <span className="hidden md:inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-500">
+                    SQLite
+                  </span>
+                </div>
+                <p className="truncate text-[10px] text-slate-400">{filePath}</p>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Center/Right Controls */}
@@ -903,30 +911,34 @@ export const SqlIdeWorkspace: React.FC<SqlIdeWorkspaceProps> = ({
           >
             <Download className="h-3.5 w-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={() => setMaximized((m) => !m)}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
-            title={maximized ? 'Exit full screen IDE' : 'Maximize SQL IDE'}
-            aria-label={maximized ? 'Exit full screen IDE' : 'Maximize SQL IDE'}
-          >
-            {maximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={onCloseIde}
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
-            title={hasActiveWorkbook ? 'Return to workbook' : 'Close SQL IDE'}
-          >
-            {hasActiveWorkbook ? (
-              <>
-                <FileSpreadsheet className="h-3.5 w-3.5 text-[#0D6E52]" />
-                <span className="hidden sm:inline">Workbook</span>
-              </>
-            ) : (
-              <X className="h-3.5 w-3.5" />
-            )}
-          </button>
+          {!embeddedSplitHeader && (
+            <>
+              <button
+                type="button"
+                onClick={() => setMaximized((m) => !m)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer"
+                title={maximized ? 'Exit full screen IDE' : 'Maximize SQL IDE'}
+                aria-label={maximized ? 'Exit full screen IDE' : 'Maximize SQL IDE'}
+              >
+                {maximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={onCloseIde}
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                title={hasActiveWorkbook ? 'Return to workbook' : 'Close SQL IDE'}
+              >
+                {hasActiveWorkbook ? (
+                  <>
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-[#0D6E52]" />
+                    <span className="hidden sm:inline">Workbook</span>
+                  </>
+                ) : (
+                  <X className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </>
+          )}
         </div>
       </div>
 

@@ -1,6 +1,7 @@
 import {
   ArrowDownAZ,
   ArrowDownToLine,
+  ArrowLeftRight,
   ArrowUpZA,
   BarChart3,
   BookOpen,
@@ -16,12 +17,15 @@ import {
   Database,
   Eraser,
   FileCode2,
+  FileSpreadsheet,
+  FileText,
   Filter,
   FolderOpen,
   FunctionSquare,
   HelpCircle,
   LayoutDashboard,
   ListPlus,
+  Maximize2,
   Menu,
   Merge,
   Moon,
@@ -190,6 +194,13 @@ const SqlIdeWorkspace = lazyWithRetry(
       default: m.SqlIdeWorkspace,
     })),
   'SqlIdeWorkspace',
+);
+const SplitSqlPane = lazyWithRetry(
+  () =>
+    import('./components/SplitSqlPane').then((m) => ({
+      default: m.SplitSqlPane,
+    })),
+  'SplitSqlPane',
 );
 const SqlFileLinkModal = lazyWithRetry(
   () =>
@@ -1372,6 +1383,10 @@ export default function App() {
             saving: false,
             backend: useBackend,
           });
+          // Avoid two independent editors targeting the exact same .sql file path
+          if (splitFilePathRef.current === entryPath) {
+            setSplitFilePath(null);
+          }
           return;
         }
         if (kind === 'text') {
@@ -1447,11 +1462,15 @@ export default function App() {
     async (entryPath: string, side: 'left' | 'right') => {
       const name = baseNameOf(entryPath);
       const kind = classifyFileKind(name);
-      if (kind !== 'workbook' && kind !== 'csv' && kind !== 'tsv') {
-        showToast('Only .lgrid.json, .csv, and .tsv files can open in split screen', 'err');
+      if (kind !== 'workbook' && kind !== 'csv' && kind !== 'tsv' && kind !== 'sql') {
+        showToast('Only .lgrid.json, .csv, .tsv, and .sql files can open in split screen', 'err');
         return;
       }
-      if (doc && !doc.isPreview && doc.path === entryPath) {
+      const isMainSql =
+        activeSqlDocRef.current !== null && activeSqlDocRef.current.path === entryPath;
+      const isMainWorkbook =
+        activeSqlDocRef.current === null && doc && !doc.isPreview && doc.path === entryPath;
+      if (isMainSql || isMainWorkbook) {
         showToast('That file is already open in the main pane');
         return;
       }
@@ -1470,16 +1489,41 @@ export default function App() {
   );
 
   const handleSwapSplitSides = useCallback(() => {
-    setSplitSide((prev) => (prev === 'left' ? 'right' : 'left'));
-    setSplitRatio((prev) => Math.max(0.25, Math.min(0.75, 1 - prev)));
+    const run = async () => {
+      await splitPaneRef.current?.flushSave();
+      setSplitSide((prev) => (prev === 'left' ? 'right' : 'left'));
+      setSplitRatio((prev) => Math.max(0.25, Math.min(0.75, 1 - prev)));
+    };
+    void run();
   }, []);
 
   const handleCloseSplit = useCallback(() => {
-    setSplitFilePath(null);
+    const run = async () => {
+      const ref = splitPaneRef.current;
+      if (ref) {
+        await Promise.race([
+          ref.flushSave().catch(() => {}),
+          new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 1200);
+          }),
+        ]);
+      }
+      setSplitFilePath(null);
+    };
+    void run();
   }, []);
 
   const handlePromoteSplitToMain = useCallback(
     async (entryPath: string, chartId?: string) => {
+      const ref = splitPaneRef.current;
+      if (ref) {
+        await Promise.race([
+          ref.flushSave().catch(() => {}),
+          new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 1200);
+          }),
+        ]);
+      }
       setSplitFilePath(null);
       await openFile(entryPath);
       if (chartId) {
@@ -1490,6 +1534,30 @@ export default function App() {
     },
     [openFile],
   );
+
+  const handleClosePrimarySplitPane = useCallback(() => {
+    const targetSplit = splitFilePathRef.current;
+    if (!targetSplit) return;
+    const run = async () => {
+      if (activeSqlDocRef.current?.isDirty) {
+        await Promise.race([
+          handleSaveSqlDoc(activeSqlDocRef.current).catch(() => {}),
+          new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 1200);
+          }),
+        ]);
+      } else if (docRef.current?.isDirty && !docRef.current.isPreview && saveDocumentRef.current) {
+        await Promise.race([
+          saveDocumentRef.current(docRef.current).catch(() => {}),
+          new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 1200);
+          }),
+        ]);
+      }
+      await handlePromoteSplitToMain(targetSplit);
+    };
+    void run();
+  }, [handlePromoteSplitToMain, handleSaveSqlDoc]);
 
   // Clear sidebar drag state cleanly if drag ends or is canceled anywhere
   useEffect(() => {
@@ -10125,6 +10193,7 @@ export default function App() {
           onRefresh={handleSidebarRefresh}
           onOpenFile={handleSidebarOpenFile}
           onOpenSplit={handleSidebarOpenSplit}
+          onCloseSplit={handleCloseSplit}
           onDragFileStart={handleSidebarDragStart}
           onDragFileEnd={handleSidebarDragEnd}
           onRequestNewFile={handleSidebarNewFile}
@@ -10154,19 +10223,59 @@ export default function App() {
                 className="flex flex-col min-w-0 min-h-0 flex-1 md:flex-none md:basis-[var(--split-w)] h-1/2 md:h-full"
                 style={{ '--split-w': `${splitRatio * 100}%` } as React.CSSProperties}
               >
-                <SplitPaneViewer
-                  ref={splitPaneRef}
-                  filePath={splitFilePath}
-                  side="left"
-                  backend={backend}
-                  localRoot={localRoot}
-                  renameSignal={splitRenameSignal}
-                  deletedPathsRef={deletedPathsRef}
-                  onSwapSides={handleSwapSplitSides}
-                  onPromoteToMain={(p, chartId) => void handlePromoteSplitToMain(p, chartId)}
-                  onClose={handleCloseSplit}
-                  onNotify={showToast}
-                />
+                {classifyFileKind(baseNameOf(splitFilePath)) === 'sql' ? (
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center bg-slate-50 text-xs text-slate-400">
+                        Loading SQL pane…
+                      </div>
+                    }
+                  >
+                    <SplitSqlPane
+                      ref={splitPaneRef}
+                      filePath={splitFilePath}
+                      side="left"
+                      backend={backend}
+                      localRoot={localRoot}
+                      renameSignal={splitRenameSignal}
+                      deletedPathsRef={deletedPathsRef}
+                      session={sqliteSession}
+                      tables={sqliteTables}
+                      workspaceDbFiles={workspaceDbFiles}
+                      hasActiveWorkbook={Boolean(doc)}
+                      hasActiveSheet={Boolean(activeSheet)}
+                      onSwapSides={handleSwapSplitSides}
+                      onPromoteToMain={(p) => void handlePromoteSplitToMain(p)}
+                      onClose={handleCloseSplit}
+                      onOpenWorkspaceDb={(entry) => void handleSelectWorkspaceDbForIde(entry)}
+                      onPickLocalDbFile={(file) => void handlePickLocalDbFileForIde(file)}
+                      onDatabaseChanged={handlePersistSqliteChanges}
+                      onInsertResult={(result, tabName, mode, query, options) => {
+                        handleInsertSqlQueryResult(result, tabName, mode, query, {
+                          createAsTable: options.createAsTable,
+                          tableName: options.tableName,
+                          sqlFilePath: options.sqlFilePath,
+                          sqlFileName: options.sqlFileName,
+                        });
+                      }}
+                      onNotify={showToast}
+                    />
+                  </Suspense>
+                ) : (
+                  <SplitPaneViewer
+                    ref={splitPaneRef}
+                    filePath={splitFilePath}
+                    side="left"
+                    backend={backend}
+                    localRoot={localRoot}
+                    renameSignal={splitRenameSignal}
+                    deletedPathsRef={deletedPathsRef}
+                    onSwapSides={handleSwapSplitSides}
+                    onPromoteToMain={(p, chartId) => void handlePromoteSplitToMain(p, chartId)}
+                    onClose={handleCloseSplit}
+                    onNotify={showToast}
+                  />
+                )}
               </div>
               <div
                 role="separator"
@@ -10193,6 +10302,77 @@ export default function App() {
               splitFilePath ? 'h-1/2 md:h-full' : 'h-full'
             }`}
           >
+          {splitFilePath && (
+            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-2.5">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                {activeSqlDoc ? (
+                  <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                ) : doc?.fileType === 'workbook' ? (
+                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />
+                ) : (
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                )}
+                <span
+                  className="truncate text-xs font-semibold text-slate-800"
+                  title={activeSqlDoc ? activeSqlDoc.path : doc?.path ?? ''}
+                >
+                  {activeSqlDoc ? activeSqlDoc.name : doc?.name ?? 'No file open'}
+                </span>
+                {(activeSqlDoc || doc) && (
+                  <span
+                    className={`hidden sm:inline shrink-0 whitespace-nowrap text-[11px] ${
+                      (activeSqlDoc ? activeSqlDoc.saving : saveState === 'saving')
+                        ? 'text-slate-400'
+                        : (activeSqlDoc ? activeSqlDoc.isDirty : doc?.isDirty)
+                          ? 'text-amber-700'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    {activeSqlDoc
+                      ? activeSqlDoc.saving
+                        ? 'Saving…'
+                        : activeSqlDoc.isDirty
+                          ? 'Unsaved'
+                          : 'Saved'
+                      : saveState === 'saving'
+                        ? 'Saving…'
+                        : doc?.isDirty
+                          ? 'Unsaved'
+                          : 'Saved'}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={handleSwapSplitSides}
+                  className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Swap left and right sides"
+                  aria-label="Swap left and right sides"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCloseSplit}
+                  className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-[#0D6E52] cursor-pointer whitespace-nowrap shrink-0"
+                  title="Keep this pane full screen"
+                  aria-label="Keep this pane full screen"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClosePrimarySplitPane}
+                  className="rounded p-1 text-slate-500 hover:bg-red-50 hover:text-red-600 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Close this pane"
+                  aria-label="Close this pane"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {pendingHandle && pendingReconnectLink && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46] shrink-0">
               <div className="min-w-0 flex-1">
@@ -10287,6 +10467,7 @@ export default function App() {
                 workspaceDbFiles={workspaceDbFiles}
                 hasActiveWorkbook={Boolean(doc)}
                 hasActiveSheet={Boolean(activeSheet)}
+                embeddedSplitHeader={Boolean(splitFilePath)}
                 onChangeContent={(next) =>
                   setActiveSqlDoc((prev) =>
                     prev && prev.path === activeSqlDoc.path
@@ -10296,6 +10477,10 @@ export default function App() {
                 }
                 onSaveFile={() => void handleSaveSqlDoc()}
                 onCloseIde={() => {
+                  if (splitFilePathRef.current && !doc) {
+                    handleClosePrimarySplitPane();
+                    return;
+                  }
                   if (activeSqlDocRef.current?.isDirty) {
                     void handleSaveSqlDoc(activeSqlDocRef.current);
                   }
@@ -11357,19 +11542,59 @@ export default function App() {
                 className="flex flex-col min-w-0 min-h-0 flex-1 md:flex-none md:basis-[var(--split-w)] h-1/2 md:h-full"
                 style={{ '--split-w': `${(1 - splitRatio) * 100}%` } as React.CSSProperties}
               >
-                <SplitPaneViewer
-                  ref={splitPaneRef}
-                  filePath={splitFilePath}
-                  side="right"
-                  backend={backend}
-                  localRoot={localRoot}
-                  renameSignal={splitRenameSignal}
-                  deletedPathsRef={deletedPathsRef}
-                  onSwapSides={handleSwapSplitSides}
-                  onPromoteToMain={(p, chartId) => void handlePromoteSplitToMain(p, chartId)}
-                  onClose={handleCloseSplit}
-                  onNotify={showToast}
-                />
+                {classifyFileKind(baseNameOf(splitFilePath)) === 'sql' ? (
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center bg-slate-50 text-xs text-slate-400">
+                        Loading SQL pane…
+                      </div>
+                    }
+                  >
+                    <SplitSqlPane
+                      ref={splitPaneRef}
+                      filePath={splitFilePath}
+                      side="right"
+                      backend={backend}
+                      localRoot={localRoot}
+                      renameSignal={splitRenameSignal}
+                      deletedPathsRef={deletedPathsRef}
+                      session={sqliteSession}
+                      tables={sqliteTables}
+                      workspaceDbFiles={workspaceDbFiles}
+                      hasActiveWorkbook={Boolean(doc)}
+                      hasActiveSheet={Boolean(activeSheet)}
+                      onSwapSides={handleSwapSplitSides}
+                      onPromoteToMain={(p) => void handlePromoteSplitToMain(p)}
+                      onClose={handleCloseSplit}
+                      onOpenWorkspaceDb={(entry) => void handleSelectWorkspaceDbForIde(entry)}
+                      onPickLocalDbFile={(file) => void handlePickLocalDbFileForIde(file)}
+                      onDatabaseChanged={handlePersistSqliteChanges}
+                      onInsertResult={(result, tabName, mode, query, options) => {
+                        handleInsertSqlQueryResult(result, tabName, mode, query, {
+                          createAsTable: options.createAsTable,
+                          tableName: options.tableName,
+                          sqlFilePath: options.sqlFilePath,
+                          sqlFileName: options.sqlFileName,
+                        });
+                      }}
+                      onNotify={showToast}
+                    />
+                  </Suspense>
+                ) : (
+                  <SplitPaneViewer
+                    ref={splitPaneRef}
+                    filePath={splitFilePath}
+                    side="right"
+                    backend={backend}
+                    localRoot={localRoot}
+                    renameSignal={splitRenameSignal}
+                    deletedPathsRef={deletedPathsRef}
+                    onSwapSides={handleSwapSplitSides}
+                    onPromoteToMain={(p, chartId) => void handlePromoteSplitToMain(p, chartId)}
+                    onClose={handleCloseSplit}
+                    onNotify={showToast}
+                  />
+                )}
               </div>
             </>
           )}

@@ -57,6 +57,7 @@ interface FileSidebarProps {
   onRefresh: () => void;
   onOpenFile: (entry: WorkspaceEntry) => void;
   onOpenSplit?: (entry: WorkspaceEntry, side: 'left' | 'right') => void;
+  onCloseSplit?: () => void;
   onDragFileStart?: (entry: WorkspaceEntry) => void;
   onDragFileEnd?: () => void;
   onRequestNewFile: (parentDir: string) => void;
@@ -92,6 +93,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
   onRefresh,
   onOpenFile,
   onOpenSplit,
+  onCloseSplit,
   onDragFileStart,
   onDragFileEnd,
   onRequestNewFile,
@@ -230,7 +232,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
     e.dataTransfer.setData('text/ledgergrid-path', entry.path);
     e.dataTransfer.setData('text/plain', entry.path);
     e.dataTransfer.effectAllowed = 'copyMove';
-    if (entry.type !== 'directory' && isSpreadsheetFile(entry.name)) {
+    if (entry.type !== 'directory' && (isSpreadsheetFile(entry.name) || isSqlFile(entry.name))) {
       if (dragStartRafRef.current !== null) {
         window.cancelAnimationFrame(dragStartRafRef.current);
       }
@@ -372,15 +374,31 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
                 </>
               )}
               <span className="truncate">{displayName}</span>
-              {isSecondary && secondarySide && (
+            </button>
+            {isSecondary && secondarySide && (
+              <div className="flex shrink-0 items-center gap-0.5">
                 <span
-                  className="ml-auto shrink-0 text-[10px] font-semibold uppercase tracking-wide text-slate-400"
+                  className="text-[10px] font-semibold uppercase tracking-wide text-slate-400"
                   aria-label={`Open in ${secondarySide} pane`}
                 >
                   {secondarySide === 'left' ? 'L' : 'R'}
                 </span>
-              )}
-            </button>
+                {onCloseSplit && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseSplit();
+                    }}
+                    className="rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                    title="Close split view"
+                    aria-label={`Close split view for ${displayName}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            )}
 
             <button
               type="button"
@@ -435,7 +453,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
                     <div className="my-1 border-t border-slate-100" />
                   </>
                 )}
-                {!isDir && isSpreadsheetFile(entry.name) && (
+                {!isDir && (isSpreadsheetFile(entry.name) || isSqlFile(entry.name)) && (
                   <>
                     {onOpenSplit && (
                       <>
@@ -463,20 +481,35 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
                           <PanelRight className="h-3.5 w-3.5 text-slate-500" />
                           Split right
                         </button>
+                        {isSecondary && onCloseSplit && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMenuPath(null);
+                              onCloseSplit();
+                            }}
+                            className="flex w-full items-center gap-2 px-3 py-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            Close split view
+                          </button>
+                        )}
                         <div className="my-1 border-t border-slate-100" />
                       </>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuPath(null);
-                        onCopyLink(entry);
-                      }}
-                      className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
-                    >
-                      <Link2 className="h-3.5 w-3.5 text-slate-500" />
-                      Copy link
-                    </button>
+                    {isSpreadsheetFile(entry.name) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuPath(null);
+                          onCopyLink(entry);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <Link2 className="h-3.5 w-3.5 text-slate-500" />
+                        Copy link
+                      </button>
+                    )}
                   </>
                 )}
                 <button
@@ -958,7 +991,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
           if (!isDesktop) onCloseMobile();
         },
       });
-      if (isSheet && onOpenSplit) {
+      if ((isSheet || isSql) && onOpenSplit) {
         out.push(
           {
             id: 'split-left',
@@ -979,6 +1012,19 @@ export const FileSidebar: React.FC<FileSidebarProps> = React.memo(({
             },
           },
         );
+        if (
+          Boolean(secondaryFilePath) &&
+          secondaryFilePath === entry.path &&
+          onCloseSplit
+        ) {
+          out.push({
+            id: 'close-split',
+            label: 'Close split view',
+            icon: <X className="h-3.5 w-3.5" />,
+            danger: true,
+            onSelect: () => onCloseSplit(),
+          });
+        }
       }
       if (isSheet) {
         out.push({
