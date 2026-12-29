@@ -708,6 +708,22 @@ class EvalError extends Error {
   }
 }
 
+function stripNumericFormatting(raw: string): string {
+  return raw.trim().replace(/[$€£¥₹,\s]/g, '');
+}
+
+function arrayMin(nums: number[]): number {
+  let m = nums[0];
+  for (let i = 1; i < nums.length; i++) if (nums[i] < m) m = nums[i];
+  return m;
+}
+
+function arrayMax(nums: number[]): number {
+  let m = nums[0];
+  for (let i = 1; i < nums.length; i++) if (nums[i] > m) m = nums[i];
+  return m;
+}
+
 function toNum(v: RuntimeVal): number {
   if (v === null || v === undefined) return 0;
   if (typeof v === 'number') {
@@ -715,7 +731,7 @@ function toNum(v: RuntimeVal): number {
     return v;
   }
   if (typeof v === 'boolean') return v ? 1 : 0;
-  const cleaned = v.trim().replace(/,/g, '').replace(/^\$/, '');
+  const cleaned = stripNumericFormatting(v);
   if (!cleaned) return 0;
   if (cleaned.endsWith('%')) {
     const p = Number(cleaned.slice(0, -1));
@@ -742,14 +758,14 @@ function roundTo(val: number, digits: number, mode: 'round' | 'up' | 'down'): nu
   let r: number;
   if (mode === 'up') r = scaled >= 0 ? Math.ceil(scaled - 1e-12) : Math.floor(scaled + 1e-12);
   else if (mode === 'down') r = Math.trunc(scaled);
-  else r = Math.round(scaled);
+  else r = (val < 0 ? -1 : 1) * Math.round((Math.abs(val) + Number.EPSILON) * factor);
   const res = r / factor;
   if (!Number.isFinite(res)) throw new EvalError('Numeric overflow');
-  return res;
+  return Object.is(res, -0) ? 0 : res;
 }
 
 function parseNumericCriteria(raw: string): number | null {
-  const cleaned = raw.trim().replace(/,/g, '').replace(/^\$/, '');
+  const cleaned = stripNumericFormatting(raw);
   if (!cleaned) return null;
   if (cleaned.endsWith('%')) {
     const p = Number(cleaned.slice(0, -1));
@@ -958,7 +974,7 @@ export function evaluatePivotFormula(
         const a = toNum(evalArg(args[0]));
         const b = toNum(evalArg(args[1]));
         if (b === 0) throw new EvalError('Division by zero');
-        return a % b;
+        return a - b * Math.floor(a / b);
       }
       case 'SQRT': {
         const a = toNum(evalArg(args[0]));
@@ -1033,8 +1049,8 @@ export function evaluatePivotFormula(
     if (nums.length === 0) return aggFn === 'sum' ? 0 : null;
     if (aggFn === 'sum') return nums.reduce((s, x) => s + x, 0);
     if (aggFn === 'average') return nums.reduce((s, x) => s + x, 0) / nums.length;
-    if (aggFn === 'min') return Math.min(...nums);
-    if (aggFn === 'max') return Math.max(...nums);
+    if (aggFn === 'min') return arrayMin(nums);
+    if (aggFn === 'max') return arrayMax(nums);
     return null;
   };
 
@@ -1103,8 +1119,8 @@ export function evaluatePivotFormula(
           if (nums.length === 0) return null;
           if (aggFn === 'sum') return nums.reduce((s, x) => s + x, 0);
           if (aggFn === 'average') return nums.reduce((s, x) => s + x, 0) / nums.length;
-          if (aggFn === 'min') return Math.min(...nums);
-          if (aggFn === 'max') return Math.max(...nums);
+          if (aggFn === 'min') return arrayMin(nums);
+          if (aggFn === 'max') return arrayMax(nums);
           if (aggFn === 'product') return nums.reduce((p, x) => p * x, 1);
           return null;
         }

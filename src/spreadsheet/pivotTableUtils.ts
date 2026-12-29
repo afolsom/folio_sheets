@@ -413,7 +413,7 @@ function toNumber(val: EvalValue): number | null {
   if (typeof val === 'number') return Number.isFinite(val) ? val : null;
   if (typeof val === 'boolean') return null;
   if (typeof val === 'object') return null;
-  const cleaned = String(val).trim().replace(/,/g, '').replace(/^\$/, '');
+  const cleaned = String(val).trim().replace(/[$€£¥₹,\s]/g, '');
   if (!cleaned) return null;
   if (cleaned.endsWith('%')) {
     const n = Number(cleaned.slice(0, -1));
@@ -684,8 +684,8 @@ function compareLabelValues(a: string, b: string): number {
   if (a === b) return 0;
   if (a === '') return 1;
   if (b === '') return -1;
-  const na = Number(a.replace(/,/g, '').replace(/^\$/, ''));
-  const nb = Number(b.replace(/,/g, '').replace(/^\$/, ''));
+  const na = Number(a.trim().replace(/[$€£¥₹,\s]/g, ''));
+  const nb = Number(b.trim().replace(/[$€£¥₹,\s]/g, ''));
   if (Number.isFinite(na) && Number.isFinite(nb) && a.trim() !== '' && b.trim() !== '') {
     return na - nb;
   }

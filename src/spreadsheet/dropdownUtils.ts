@@ -293,6 +293,7 @@ export function extractDistinctValuesFromRanges(params: {
   parseKey: (key: string) => { row: number; col: number } | null;
   makeKey: (row: number, col: number) => string;
   formatRange: (range: { minRow: number; maxRow: number; minCol: number; maxCol: number }) => string;
+  extraKeys?: string[];
   preferredName?: string;
   existingNames?: string[];
   maxOptions?: number;
@@ -304,6 +305,7 @@ export function extractDistinctValuesFromRanges(params: {
     parseKey,
     makeKey,
     formatRange,
+    extraKeys,
     preferredName,
     existingNames = [],
     maxOptions = MAX_DROPDOWN_RANGE_OPTIONS,
@@ -315,11 +317,16 @@ export function extractDistinctValuesFromRanges(params: {
   }
 
   const deduped = new Map<string, string>();
+  const seenKeys = ranges.length > 1 || (extraKeys && extraKeys.length > 0) ? new Set<string>() : null;
   let skippedBlanks = 0;
   let skippedErrors = 0;
   let visitedNonEmpty = 0;
 
   const processCell = (row: number, col: number, key: string) => {
+    if (seenKeys) {
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+    }
     const text = getDisplayValue(row, col, key);
     if (text === null) {
       skippedBlanks++;
@@ -342,11 +349,11 @@ export function extractDistinctValuesFromRanges(params: {
   };
 
   const cellEntries = Object.keys(cells);
-  if (totalCells > cellEntries.length) {
-    // Sparse scan: avoids iterating empty rows/columns on full-column or select-all selections
-    for (const k of cellEntries) {
+  const sparseCount = cellEntries.length + (extraKeys?.length ?? 0);
+  if (totalCells > sparseCount) {
+    const scanKey = (k: string) => {
       const ref = parseKey(k);
-      if (!ref) continue;
+      if (!ref) return;
       if (
         ranges.some(
           (n) =>
@@ -357,6 +364,15 @@ export function extractDistinctValuesFromRanges(params: {
         )
       ) {
         processCell(ref.row, ref.col, k);
+      }
+    };
+    // Sparse scan: avoids iterating empty rows/columns on full-column or select-all selections
+    for (const k of cellEntries) {
+      scanKey(k);
+    }
+    if (extraKeys) {
+      for (const k of extraKeys) {
+        scanKey(k);
       }
     }
     skippedBlanks = Math.max(0, totalCells - visitedNonEmpty - skippedErrors);

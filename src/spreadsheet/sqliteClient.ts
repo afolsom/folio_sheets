@@ -1543,7 +1543,7 @@ export function coerceValueForSqlite(
     return emptyAsNull ? null : isNum ? null : '';
   }
   if (isNum) {
-    const cleaned = str.trim().replace(/[$,%\s]/g, '').replace(/,/g, '');
+    const cleaned = str.trim().replace(/[$€£¥₹,%\s]/g, '');
     if (/^-?\d+(\.\d+)?$/.test(cleaned)) {
       const parsed = Number(cleaned);
       if (Number.isFinite(parsed)) {

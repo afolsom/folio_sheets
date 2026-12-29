@@ -725,8 +725,13 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
       return scalarMatrix(found ? prod : 0);
     }
     case 'SUMPRODUCT': {
+      if (rawArgs.length === 0) return scalarMatrix(0);
+      const r0 = rawArgs[0].length;
+      const c0 = rawArgs[0][0]?.length ?? 0;
+      if (!rawArgs.every((a) => a.length === r0 && (a[0]?.length ?? 0) === c0)) {
+        return scalarMatrix({ error: '#VALUE!' });
+      }
       const arrays = rawArgs.map((a) => matrixFlatten(a));
-      if (arrays.length === 0) return scalarMatrix(0);
       const len = arrays[0].length;
       let sum = 0;
       for (let idx = 0; idx < len; idx++) {
@@ -780,11 +785,13 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
       const range = matrixFlatten(rawArgs[0]);
       const sumRange = rawArgs.length >= 3 ? matrixFlatten(rawArgs[2]) : range;
       const criteriaArg = rawArgs[1];
-      const computeSum = (crit: EvalValue): number => {
+      const computeSum = (crit: EvalValue): EvalValue => {
         let total = 0;
         for (let idx = 0; idx < range.length; idx++) {
           if (matchesCriteria(range[idx], crit)) {
-            const n = toNumberStrictOrNull(sumRange[idx] ?? null);
+            const val = sumRange[idx] ?? null;
+            if (isErrorValue(val)) return val;
+            const n = toNumberStrictOrNull(val);
             if (n !== null) total += n;
           }
         }
@@ -805,7 +812,9 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
         let count = 0;
         for (let idx = 0; idx < range.length; idx++) {
           if (matchesCriteria(range[idx], crit)) {
-            const n = toNumberStrictOrNull(avgRange[idx] ?? null);
+            const val = avgRange[idx] ?? null;
+            if (isErrorValue(val)) return val;
+            const n = toNumberStrictOrNull(val);
             if (n !== null) {
               total += n;
               count++;
@@ -1329,8 +1338,19 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
       const arr = rawArgs[0];
       const ar = arr.length;
       const ac = arr[0]?.length ?? 0;
-      const rRaw = Math.trunc(toNumber(matrixScalar(rawArgs[1])));
-      const cRaw = rawArgs.length >= 3 ? Math.trunc(toNumber(matrixScalar(rawArgs[2]))) : ac === 1 ? 1 : 0;
+      const firstRaw = Math.trunc(toNumber(matrixScalar(rawArgs[1])));
+      let rRaw: number;
+      let cRaw: number;
+      if (rawArgs.length >= 3) {
+        rRaw = firstRaw;
+        cRaw = Math.trunc(toNumber(matrixScalar(rawArgs[2])));
+      } else if (ar === 1 && ac > 1) {
+        rRaw = 1;
+        cRaw = firstRaw;
+      } else {
+        rRaw = firstRaw;
+        cRaw = ac === 1 ? 1 : 0;
+      }
       if (rRaw === 0 && cRaw === 0) return arr;
       if (rRaw === 0) {
         if (cRaw < 1 || cRaw > ac) return scalarMatrix({ error: '#REF!' });
@@ -1436,6 +1456,26 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
           return { error: '#N/A' };
         }
 
+        const findNearestValid = (
+          mid: number,
+          lo: number,
+          hi: number,
+          requireType?: 'number' | 'boolean' | 'string' | 'empty',
+        ): number => {
+          const isValid = (i: number): boolean => {
+            const c = list[i];
+            if (isErrorValue(c) || c === null || c === '') return false;
+            if (requireType !== undefined && valueTypeOf(c) !== requireType) return false;
+            return true;
+          };
+          if (isValid(mid)) return mid;
+          for (let offset = 1; mid + offset <= hi || mid - offset >= lo; offset++) {
+            if (mid + offset <= hi && isValid(mid + offset)) return mid + offset;
+            if (mid - offset >= lo && isValid(mid - offset)) return mid - offset;
+          }
+          return -1;
+        };
+
         // Exact match (mode 0)
         if (matchMode === 0) {
           if (searchMode === 2 || searchMode === -2) {
@@ -1445,17 +1485,15 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
             let hi = n - 1;
             while (lo <= hi) {
               const mid = (lo + hi) >> 1;
-              const cand = list[mid];
-              if (isErrorValue(cand) || cand === null || cand === '') {
-                lo = mid + 1;
-                continue;
-              }
-              if (valuesEqualLoose(cand, lv)) return mid + 1;
+              const probe = findNearestValid(mid, lo, hi);
+              if (probe < 0) break;
+              const cand = list[probe];
+              if (valuesEqualLoose(cand, lv)) return probe + 1;
               const candType = valueTypeOf(cand);
               const cmp =
                 candType === lvType ? cmpSameType(cand, lv) : compareValues(cand, lv);
-              if (asc ? cmp < 0 : cmp > 0) lo = mid + 1;
-              else hi = mid - 1;
+              if (asc ? cmp < 0 : cmp > 0) lo = probe + 1;
+              else hi = probe - 1;
             }
             return { error: '#N/A' };
           }
@@ -1484,35 +1522,29 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
           let bestIdx = -1;
           while (lo <= hi) {
             const mid = (lo + hi) >> 1;
-            const cand = list[mid];
-            if (isErrorValue(cand) || cand === null || cand === '') {
-              lo = mid + 1;
-              continue;
-            }
-            if (valueTypeOf(cand) !== lvType) {
-              lo = mid + 1;
-              continue;
-            }
+            const probe = findNearestValid(mid, lo, hi, lvType);
+            if (probe < 0) break;
+            const cand = list[probe];
             const cmp = cmpSameType(cand, lv);
-            if (cmp === 0) return mid + 1;
+            if (cmp === 0) return probe + 1;
             if (matchMode === -1) {
               if (cmp < 0) {
-                bestIdx = mid;
-                if (asc) lo = mid + 1;
-                else hi = mid - 1;
+                bestIdx = probe;
+                if (asc) lo = probe + 1;
+                else hi = probe - 1;
               } else {
-                if (asc) hi = mid - 1;
-                else lo = mid + 1;
+                if (asc) hi = probe - 1;
+                else lo = probe + 1;
               }
             } else {
               // matchMode === 1 (next larger)
               if (cmp > 0) {
-                bestIdx = mid;
-                if (asc) hi = mid - 1;
-                else lo = mid + 1;
+                bestIdx = probe;
+                if (asc) hi = probe - 1;
+                else lo = probe + 1;
               } else {
-                if (asc) lo = mid + 1;
-                else hi = mid - 1;
+                if (asc) lo = probe + 1;
+                else hi = probe - 1;
               }
             }
           }
@@ -1559,7 +1591,8 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
         const val = toNumber(v);
         const digits = Math.trunc(toNumber(dVal));
         const factor = Math.pow(10, digits);
-        return Math.round((val + Number.EPSILON) * factor) / factor;
+        const rounded = ((val < 0 ? -1 : 1) * Math.round((Math.abs(val) + Number.EPSILON) * factor)) / factor;
+        return Object.is(rounded, -0) ? 0 : rounded;
       });
     }
     case 'ROUNDUP': {
@@ -1709,7 +1742,8 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
         rawArgs[1] ?? scalarMatrix(1),
         (sv, nv) => {
           const s = toString(sv);
-          const n = Math.max(0, Math.trunc(toNumber(nv)));
+          const n = Math.trunc(toNumber(nv));
+          if (n < 0) return { error: '#VALUE!' };
           return s.slice(0, n);
         },
       );
@@ -1719,7 +1753,8 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
         rawArgs[1] ?? scalarMatrix(1),
         (sv, nv) => {
           const s = toString(sv);
-          const n = Math.max(0, Math.trunc(toNumber(nv)));
+          const n = Math.trunc(toNumber(nv));
+          if (n < 0) return { error: '#VALUE!' };
           return n === 0 ? '' : s.slice(-n);
         },
       );
@@ -1732,8 +1767,9 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
         ],
         ([sv, stv, lv]) => {
           const s = toString(sv);
-          const start = Math.max(1, Math.trunc(toNumber(stv)));
-          const len = Math.max(0, Math.trunc(toNumber(lv)));
+          const start = Math.trunc(toNumber(stv));
+          const len = Math.trunc(toNumber(lv));
+          if (start < 1 || len < 0) return { error: '#VALUE!' };
           return s.slice(start - 1, start - 1 + len);
         },
       );

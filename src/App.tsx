@@ -7217,6 +7217,7 @@ export default function App() {
       const extraction = extractDistinctValuesFromRanges({
         cells: activeSheet.cells,
         ranges,
+        extraKeys: Object.keys(evaluated),
         getDisplayValue: (_r, _c, k) => {
           const evalVal = evaluated[k];
           const cell = activeSheet.cells[k];

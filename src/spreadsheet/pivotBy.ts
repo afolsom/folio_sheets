@@ -422,6 +422,9 @@ function buildPivotTuples(
           const vb = getSortAggregate(gb);
           const c = compareSortVal(va, vb);
           if (c === 0) return 0;
+          const aTail = va === null || va === '' || isErr(va);
+          const bTail = vb === null || vb === '' || isErr(vb);
+          if (aTail || bTail) return c;
           return sortDesc ? -c : c;
         });
       }

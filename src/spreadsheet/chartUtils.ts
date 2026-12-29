@@ -129,7 +129,7 @@ export function defaultSeriesRenderType(
 function toNumericCell(v: EvalValue): number | null {
   if (v === null || v === '' || typeof v === 'boolean' || isErrorValue(v)) return null;
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  const cleaned = v.trim().replace(/[$,\s]/g, '');
+  const cleaned = v.trim().replace(/[$€£¥₹,\s]/g, '');
   if (cleaned === '') return null;
   if (cleaned.endsWith('%')) {
     const p = Number(cleaned.slice(0, -1));
@@ -170,8 +170,10 @@ function readCellEval(
   const raw = sheet.cells[k]?.raw;
   if (raw === undefined || raw === null || raw === '') return null;
   if (raw.startsWith('=')) return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || /^-?0\d+$/.test(trimmed)) return raw;
   const n = Number(raw);
-  return raw.trim() !== '' && Number.isFinite(n) ? n : raw;
+  return Number.isFinite(n) ? n : raw;
 }
 
 function extract1DRangeCoords(

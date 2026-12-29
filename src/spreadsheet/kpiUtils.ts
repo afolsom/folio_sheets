@@ -808,14 +808,22 @@ export function computeKpiMetric(
     case 'min':
       sampleCount = numbers.length;
       if (numbers.length > 0) {
-        rawValue = Math.min(...numbers);
+        let minVal = numbers[0];
+        for (let i = 1; i < numbers.length; i++) {
+          if (numbers[i] < minVal) minVal = numbers[i];
+        }
+        rawValue = minVal;
         hasData = true;
       }
       break;
     case 'max':
       sampleCount = numbers.length;
       if (numbers.length > 0) {
-        rawValue = Math.max(...numbers);
+        let maxVal = numbers[0];
+        for (let i = 1; i < numbers.length; i++) {
+          if (numbers[i] > maxVal) maxVal = numbers[i];
+        }
+        rawValue = maxVal;
         hasData = true;
       }
       break;

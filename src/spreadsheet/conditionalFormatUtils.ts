@@ -331,7 +331,7 @@ function toNumeric(val: EvalValue | undefined): number | null {
   if (typeof val === 'number') return Number.isFinite(val) ? val : null;
   if (typeof val === 'boolean') return null;
   if (typeof val === 'object') return null;
-  const cleaned = String(val).trim().replace(/,/g, '').replace(/^\$/, '');
+  const cleaned = String(val).trim().replace(/[$€£¥₹,\s]/g, '');
   if (!cleaned) return null;
   if (cleaned.endsWith('%')) {
     const n = Number(cleaned.slice(0, -1));

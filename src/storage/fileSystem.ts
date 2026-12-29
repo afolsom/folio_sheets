@@ -868,11 +868,12 @@ async function seedBrowserWorkspaceIfEmpty(): Promise<void> {
   }
 
   const now = Date.now();
+  const sampleContent = JSON.stringify(createSampleBudgetWorkbook(), null, 2);
   await idbPut<VfsRecord>(STORE_VFS, {
     path: 'Monthly Budget.lgrid.json',
     type: 'file',
-    content: JSON.stringify(createSampleBudgetWorkbook(), null, 2),
-    size: 0,
+    content: sampleContent,
+    size: sampleContent.length,
     lastModified: now,
   });
   await idbPut<VfsRecord>(STORE_VFS, {

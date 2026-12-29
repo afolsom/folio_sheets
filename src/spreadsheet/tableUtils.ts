@@ -1116,11 +1116,15 @@ export function applyColumnFormatsForRows<T extends { raw: string; style?: CellS
         }
         const { numFormat: _nf, decimals: _dec, ...restStyle } = existing.style;
         const hasStyleKeys = Object.keys(restStyle).length > 0;
-        if (existing.raw === '' && !hasStyleKeys) {
+        const { style: _oldStyle, ...cellRest } = existing;
+        const hasOtherMeta = Object.entries(cellRest).some(
+          ([key, val]) => key !== 'raw' && val !== undefined,
+        );
+        if (existing.raw === '' && !hasStyleKeys && !hasOtherMeta) {
           delete cells[k];
         } else {
           cells[k] = (
-            hasStyleKeys ? { raw: existing.raw, style: restStyle } : { raw: existing.raw }
+            hasStyleKeys ? { ...cellRest, style: restStyle } : cellRest
           ) as T;
         }
         changed = true;
@@ -1573,7 +1577,7 @@ export function buildDefaultTotalFormula(
     else {
       const raw = sheet.cells[makeKey(r, col)]?.raw?.trim() ?? '';
       if (raw && !raw.startsWith('=')) {
-        const cleaned = raw.replace(/[$,€£%\s]/g, '');
+        const cleaned = raw.replace(/[$€£¥₹,%\s]/g, '');
         if (cleaned !== '' && Number.isFinite(Number(cleaned))) numericCount++;
       }
     }
