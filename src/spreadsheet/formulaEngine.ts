@@ -2950,6 +2950,195 @@ export function shiftFormula(formula: string, dRow: number, dCol: number): strin
   return out;
 }
 
+/**
+ * Adjusts cell and range references in a formula when rows or columns are deleted
+ * from `targetSheetName`. Unlike `shiftFormula` (Fill Handle / Paste), deletion:
+ * - shifts references after deleted indices even when locked with `$`
+ * - leaves references before deleted indices unchanged
+ * - shrinks ranges when rows/cols inside or at the edge are deleted
+ * - replaces references with `#REF!` when all target rows/cols are deleted
+ * - scopes unqualified refs to `formulaSheetName === targetSheetName` and
+ *   explicit `Sheet!` refs to matching sheet names (preserving other sheets' refs)
+ */
+export function adjustFormulaForDelete(
+  formula: string,
+  axis: 'row' | 'col',
+  deletedIndices: number[],
+  targetSheetName: string,
+  formulaSheetName: string,
+): string {
+  if (!formula.startsWith('=') || deletedIndices.length === 0) return formula;
+
+  const delAsc = Array.from(new Set(deletedIndices)).sort((a, b) => a - b);
+  const delSet = new Set(delAsc);
+  const targetLower = targetSheetName.toLowerCase();
+  const isSameSheet = formulaSheetName.toLowerCase() === targetLower;
+
+  const countBefore = (idx: number): number => {
+    let lo = 0;
+    let hi = delAsc.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (delAsc[mid] < idx) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  const remapSingle = (idx: number): number | null => {
+    if (delSet.has(idx)) return null;
+    return idx - countBefore(idx);
+  };
+
+  const remapRange = (start: number, end: number): [number, number] | null => {
+    const lo = Math.min(start, end);
+    const hi = Math.max(start, end);
+    const deletedInRange = countBefore(hi + 1) - countBefore(lo);
+    const surviving = hi - lo + 1 - deletedInRange;
+    if (surviving <= 0) return null;
+    const newLo = lo - countBefore(lo);
+    const newHi = newLo + surviving - 1;
+    return start <= end ? [newLo, newHi] : [newHi, newLo];
+  };
+
+  let out = '=';
+  let i = 1;
+  const len = formula.length;
+
+  while (i < len) {
+    const ch = formula[i];
+
+    // Preserve string literals verbatim
+    if (ch === '"') {
+      const start = i++;
+      while (i < len) {
+        if (formula[i] === '"') {
+          if (formula[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += formula.slice(start, i);
+      continue;
+    }
+
+    // Preserve nested structured references like [@[Q1]] or Sales[[#All],[A1]] verbatim
+    if (ch === '[') {
+      const start = i++;
+      let depth = 1;
+      while (i < len && depth > 0) {
+        const c = formula[i];
+        if (c === "'" && i + 1 < len && "[]#'@".includes(formula[i + 1])) {
+          i += 2;
+          continue;
+        }
+        if (c === '[') depth++;
+        else if (c === ']') depth--;
+        i++;
+      }
+      out += formula.slice(start, i);
+      continue;
+    }
+
+    // Check optional sheet prefix + cell/range reference at a valid identifier boundary
+    const prev = i > 1 ? formula[i - 1] : '';
+    const isBoundary = !prev || !/[A-Za-z0-9_.!#]/.test(prev);
+    if (isBoundary && (ch === "'" || ch === '$' || /[A-Za-z0-9_]/.test(ch))) {
+      const rest = formula.slice(i);
+      let prefixText = '';
+      let applies = isSameSheet;
+
+      if (ch === "'") {
+        const qp = rest.match(/^'((?:[^']|'')*)'!/);
+        if (qp) {
+          prefixText = qp[0];
+          const unescaped = qp[1].replace(/''/g, "'");
+          applies = unescaped.toLowerCase() === targetLower;
+        }
+      } else {
+        const up = rest.match(/^([A-Za-z0-9_][A-Za-z0-9_.]*)!/);
+        if (up) {
+          prefixText = up[0];
+          applies = up[1].toLowerCase() === targetLower;
+        }
+      }
+
+      const afterPrefix = prefixText ? rest.slice(prefixText.length) : rest;
+
+      if (prefixText || ch === '$' || /[A-Za-z]/.test(ch)) {
+        // Try range reference first: A1:B5
+        const rm = afterPrefix.match(
+          /^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,6}):(\$?)([A-Za-z]{1,3})(\$?)(\d{1,6})(?!\s*\(|[A-Za-z0-9_.])/,
+        );
+        if (rm) {
+          const [full, absC1, col1Str, absR1, row1Str, absC2, col2Str, absR2, row2Str] = rm;
+          const r1 = parseInt(row1Str, 10) - 1;
+          const r2 = parseInt(row2Str, 10) - 1;
+          if (r1 >= 0 && r2 >= 0) {
+            if (!applies) {
+              out += prefixText + full;
+            } else if (axis === 'row') {
+              const remapped = remapRange(r1, r2);
+              out += remapped
+                ? `${prefixText}${absC1}${col1Str}${absR1}${remapped[0] + 1}:${absC2}${col2Str}${absR2}${remapped[1] + 1}`
+                : '#REF!';
+            } else {
+              const c1 = colLetterToIndex(col1Str);
+              const c2 = colLetterToIndex(col2Str);
+              const remapped = remapRange(c1, c2);
+              out += remapped
+                ? `${prefixText}${absC1}${colIndexToLetter(remapped[0])}${absR1}${r1 + 1}:${absC2}${colIndexToLetter(remapped[1])}${absR2}${r2 + 1}`
+                : '#REF!';
+            }
+            i += prefixText.length + full.length;
+            continue;
+          }
+        }
+
+        // Try single-cell reference: A1 (also preserves trailing spill operator '#')
+        const cm = afterPrefix.match(/^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,6})(?!\s*\(|[A-Za-z0-9_.])/);
+        if (cm) {
+          const [full, absC, colStr, absR, rowStr] = cm;
+          const r = parseInt(rowStr, 10) - 1;
+          if (r >= 0) {
+            if (!applies) {
+              out += prefixText + full;
+            } else if (axis === 'row') {
+              const nr = remapSingle(r);
+              out += nr === null ? '#REF!' : `${prefixText}${absC}${colStr}${absR}${nr + 1}`;
+            } else {
+              const c = colLetterToIndex(colStr);
+              const nc = remapSingle(c);
+              out +=
+                nc === null
+                  ? '#REF!'
+                  : `${prefixText}${absC}${colIndexToLetter(nc)}${absR}${r + 1}`;
+            }
+            i += prefixText.length + full.length;
+            continue;
+          }
+        }
+
+        // Sheet prefix followed by non-cell token (e.g. Sheet1!NamedRange): emit prefix verbatim
+        if (prefixText) {
+          out += prefixText;
+          i += prefixText.length;
+          continue;
+        }
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
 // --- RFC 4180 CSV / TSV Parser & Serializer ---
 
 export function parseDelimited(text: string, delimiter = ','): string[][] {

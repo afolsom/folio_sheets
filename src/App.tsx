@@ -274,6 +274,7 @@ import {
   rowsToSheet,
   serializeDelimited,
   serializeWorkbookContent,
+  adjustFormulaForDelete,
   shiftFormula,
 } from './spreadsheet/formulaEngine';
 import type {
@@ -7852,6 +7853,42 @@ export default function App() {
 
       updateWorkbook((wb) => {
         const activeId = wb.activeSheetId;
+        const targetSheetName = wb.sheets.find((s) => s.id === activeId)?.name ?? '';
+        const adjustTableFormulas = (
+          tables: typeof activeSheet.tables,
+          formulaSheetName: string,
+          requireBang: boolean,
+        ) => {
+          if (!tables || tables.length === 0) return tables;
+          let tablesChanged = false;
+          const nextTables = tables.map((t) => {
+            if (!t.calculatedFields) return t;
+            let calcChanged = false;
+            const nextCalc: typeof t.calculatedFields = {};
+            for (const [k, cf] of Object.entries(t.calculatedFields)) {
+              const off = Number(k);
+              if (cf.formula && (!requireBang || cf.formula.includes('!'))) {
+                const nextFormula = adjustFormulaForDelete(
+                  cf.formula,
+                  'row',
+                  validAsc,
+                  targetSheetName,
+                  formulaSheetName,
+                );
+                if (nextFormula !== cf.formula) {
+                  calcChanged = true;
+                  nextCalc[off] = { ...cf, formula: nextFormula };
+                  continue;
+                }
+              }
+              nextCalc[off] = cf;
+            }
+            if (!calcChanged) return t;
+            tablesChanged = true;
+            return { ...t, calculatedFields: nextCalc };
+          });
+          return tablesChanged ? nextTables : tables;
+        };
         let nextNamedRanges = wb.namedRanges;
         for (const delAt of validDesc) {
           nextNamedRanges = shiftNamedRangesOnDeleteRow(nextNamedRanges, activeId, delAt);
@@ -7870,8 +7907,39 @@ export default function App() {
                   delAt,
                 );
               }
-              if (shiftedPivots === sheet.pivots) return sheet;
-              return { ...sheet, pivots: shiftedPivots };
+              let nextCells = sheet.cells;
+              let cellsChanged = false;
+              for (const [k, v] of Object.entries(sheet.cells)) {
+                if (!v.raw.startsWith('=') || !v.raw.includes('!')) continue;
+                const nextRaw = adjustFormulaForDelete(
+                  v.raw,
+                  'row',
+                  validAsc,
+                  targetSheetName,
+                  sheet.name,
+                );
+                if (nextRaw !== v.raw) {
+                  if (!cellsChanged) {
+                    nextCells = { ...sheet.cells };
+                    cellsChanged = true;
+                  }
+                  nextCells[k] = { ...v, raw: nextRaw };
+                }
+              }
+              const nextTables = adjustTableFormulas(sheet.tables, sheet.name, true);
+              if (
+                shiftedPivots === sheet.pivots &&
+                !cellsChanged &&
+                nextTables === sheet.tables
+              ) {
+                return sheet;
+              }
+              return {
+                ...sheet,
+                cells: nextCells,
+                pivots: shiftedPivots,
+                ...(nextTables ? { tables: nextTables } : { tables: undefined }),
+              };
             }
             // Single-pass cell & rowHeight remap: O(cellCount) regardless of how many rows are deleted
             const cells: Record<string, CellData> = {};
@@ -7879,7 +7947,18 @@ export default function App() {
               const ref = parseCellRef(k);
               if (!ref || delSet.has(ref.row)) continue;
               const nr = ref.row - countBefore(ref.row);
-              cells[cellKey(nr, ref.col)] = v;
+              if (v.raw.startsWith('=')) {
+                const nextRaw = adjustFormulaForDelete(
+                  v.raw,
+                  'row',
+                  validAsc,
+                  targetSheetName,
+                  sheet.name,
+                );
+                cells[cellKey(nr, ref.col)] = nextRaw === v.raw ? v : { ...v, raw: nextRaw };
+              } else {
+                cells[cellKey(nr, ref.col)] = v;
+              }
             }
             const rowHeights: Record<number, number> = {};
             for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
@@ -7907,10 +7986,11 @@ export default function App() {
                 }
               }
               merges = shiftMergesOnDeleteRow(merges, delAt);
-              tables = shiftTablesOnDeleteRow(tables, delAt, shiftFormula);
+              tables = shiftTablesOnDeleteRow(tables, delAt);
               pivots = shiftPivotsOnDeleteRow(pivots, sheet.id, activeId, delAt);
               conditionalFormats = shiftConditionalFormatsOnDeleteRow(conditionalFormats, delAt);
             }
+            tables = adjustTableFormulas(tables, sheet.name, false);
             const nextSheetRowCount = Math.max(10, sheet.rowCount - validAsc.length);
             const deletedFrozenRows = validAsc.filter((idx) => idx < sheet.frozenRows).length;
             const nextFrozenRows = Math.max(
@@ -8085,6 +8165,42 @@ export default function App() {
 
       updateWorkbook((wb) => {
         const activeId = wb.activeSheetId;
+        const targetSheetName = wb.sheets.find((s) => s.id === activeId)?.name ?? '';
+        const adjustTableFormulas = (
+          tables: typeof activeSheet.tables,
+          formulaSheetName: string,
+          requireBang: boolean,
+        ) => {
+          if (!tables || tables.length === 0) return tables;
+          let tablesChanged = false;
+          const nextTables = tables.map((t) => {
+            if (!t.calculatedFields) return t;
+            let calcChanged = false;
+            const nextCalc: typeof t.calculatedFields = {};
+            for (const [k, cf] of Object.entries(t.calculatedFields)) {
+              const off = Number(k);
+              if (cf.formula && (!requireBang || cf.formula.includes('!'))) {
+                const nextFormula = adjustFormulaForDelete(
+                  cf.formula,
+                  'col',
+                  validAsc,
+                  targetSheetName,
+                  formulaSheetName,
+                );
+                if (nextFormula !== cf.formula) {
+                  calcChanged = true;
+                  nextCalc[off] = { ...cf, formula: nextFormula };
+                  continue;
+                }
+              }
+              nextCalc[off] = cf;
+            }
+            if (!calcChanged) return t;
+            tablesChanged = true;
+            return { ...t, calculatedFields: nextCalc };
+          });
+          return tablesChanged ? nextTables : tables;
+        };
         let nextNamedRanges = wb.namedRanges;
         for (const delAt of validDesc) {
           nextNamedRanges = shiftNamedRangesOnDeleteCol(nextNamedRanges, activeId, delAt);
@@ -8103,8 +8219,39 @@ export default function App() {
                   delAt,
                 );
               }
-              if (shiftedPivots === sheet.pivots) return sheet;
-              return { ...sheet, pivots: shiftedPivots };
+              let nextCells = sheet.cells;
+              let cellsChanged = false;
+              for (const [k, v] of Object.entries(sheet.cells)) {
+                if (!v.raw.startsWith('=') || !v.raw.includes('!')) continue;
+                const nextRaw = adjustFormulaForDelete(
+                  v.raw,
+                  'col',
+                  validAsc,
+                  targetSheetName,
+                  sheet.name,
+                );
+                if (nextRaw !== v.raw) {
+                  if (!cellsChanged) {
+                    nextCells = { ...sheet.cells };
+                    cellsChanged = true;
+                  }
+                  nextCells[k] = { ...v, raw: nextRaw };
+                }
+              }
+              const nextTables = adjustTableFormulas(sheet.tables, sheet.name, true);
+              if (
+                shiftedPivots === sheet.pivots &&
+                !cellsChanged &&
+                nextTables === sheet.tables
+              ) {
+                return sheet;
+              }
+              return {
+                ...sheet,
+                cells: nextCells,
+                pivots: shiftedPivots,
+                ...(nextTables ? { tables: nextTables } : { tables: undefined }),
+              };
             }
             // Single-pass cell & colWidth remap: O(cellCount) regardless of how many columns are deleted
             const cells: Record<string, CellData> = {};
@@ -8112,7 +8259,18 @@ export default function App() {
               const ref = parseCellRef(k);
               if (!ref || delSet.has(ref.col)) continue;
               const nc = ref.col - countBefore(ref.col);
-              cells[cellKey(ref.row, nc)] = v;
+              if (v.raw.startsWith('=')) {
+                const nextRaw = adjustFormulaForDelete(
+                  v.raw,
+                  'col',
+                  validAsc,
+                  targetSheetName,
+                  sheet.name,
+                );
+                cells[cellKey(ref.row, nc)] = nextRaw === v.raw ? v : { ...v, raw: nextRaw };
+              } else {
+                cells[cellKey(ref.row, nc)] = v;
+              }
             }
             const colWidths: Record<number, number> = {};
             for (const [cStr, w] of Object.entries(sheet.colWidths)) {
@@ -8150,6 +8308,7 @@ export default function App() {
               pivots = shiftPivotsOnDeleteCol(pivots, sheet.id, activeId, delAt);
               conditionalFormats = shiftConditionalFormatsOnDeleteCol(conditionalFormats, delAt);
             }
+            tables = adjustTableFormulas(tables, sheet.name, false);
             const nextSheetColCount = Math.max(5, sheet.colCount - validAsc.length);
             const prevFrozenCols = sheet.frozenCols ?? 0;
             const deletedFrozenCols = validAsc.filter((idx) => idx < prevFrozenCols).length;
@@ -8191,7 +8350,7 @@ export default function App() {
         );
       }
     },
-    [activeSheet, showToast, updateActiveSheet],
+    [activeSheet, showToast, updateWorkbook],
   );
 
   const handleDeleteCol = useCallback(
