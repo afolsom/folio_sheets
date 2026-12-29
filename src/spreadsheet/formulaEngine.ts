@@ -2,6 +2,9 @@ import type {
   CellAddress,
   CellData,
   CellStyle,
+  DashboardCanvasPlacement,
+  DashboardLayoutMode,
+  DashboardTableFilter,
   EvalValue,
   NormalizedRange,
   SelectionRange,
@@ -10,6 +13,7 @@ import type {
   SpillRangeInfo,
   WorkbookData,
 } from './types';
+import { cloneCanvasPlacements } from './dashboardCanvas';
 import { sanitizeWorkbookDropdowns } from './dropdownUtils';
 import { sanitizeNamedRanges } from './namedRangeUtils';
 import { evaluatePivotBy, isPivotByAggregator } from './pivotBy';
@@ -3408,11 +3412,14 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
               }
             : {}),
           ...(s.dashboard &&
-          (s.dashboard.layout === '2-vertical' ||
-            s.dashboard.layout === '2-horizontal' ||
-            s.dashboard.layout === '2x2') &&
+          typeof s.dashboard === 'object' &&
           Array.isArray(s.dashboard.slots)
             ? (() => {
+                const isValidLayout = (l: unknown): l is DashboardLayoutMode =>
+                  l === '2-vertical' ||
+                  l === '2-horizontal' ||
+                  l === '2x2' ||
+                  l === 'canvas';
                 const sanitizeSlot = (slot: unknown) => {
                   if (!slot || typeof slot !== 'object') return null;
                   const rec = slot as Record<string, unknown>;
@@ -3559,9 +3566,6 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                   return null;
                 };
 
-                const isValidLayout = (l: unknown): l is NonNullable<SheetData['dashboard']>['layout'] =>
-                  l === '2-vertical' || l === '2-horizontal' || l === '2x2';
-
                 const parsedInsights = Array.isArray(s.dashboard.insights)
                   ? s.dashboard.insights
                       .filter(
@@ -3575,12 +3579,18 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                               Array.isArray(ins.slots),
                           ),
                       )
-                      .map((ins) => ({
-                        id: ins.id,
-                        name: ins.name,
-                        layout: ins.layout,
-                        slots: ins.slots.map(sanitizeSlot),
-                      }))
+                      .map((ins) => {
+                        const cleanPlacements = cloneCanvasPlacements(
+                          ins.placements as Record<string, DashboardCanvasPlacement> | undefined,
+                        );
+                        return {
+                          id: ins.id,
+                          name: ins.name,
+                          layout: ins.layout,
+                          slots: ins.slots.map(sanitizeSlot),
+                          ...(cleanPlacements ? { placements: cleanPlacements } : {}),
+                        };
+                      })
                   : undefined;
 
                 const validActiveId =
@@ -3593,12 +3603,60 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                       ? parsedInsights[0].id
                       : undefined;
 
+                const activeParsedInsight = parsedInsights?.find(
+                  (ins) => ins.id === validActiveId,
+                );
+                const resolvedLayout: DashboardLayoutMode | null = isValidLayout(
+                  s.dashboard.layout,
+                )
+                  ? s.dashboard.layout
+                  : activeParsedInsight?.layout ?? null;
+
+                if (!resolvedLayout) {
+                  return {};
+                }
+
+                const cleanTopPlacements = cloneCanvasPlacements(
+                  s.dashboard.placements as Record<string, DashboardCanvasPlacement> | undefined,
+                );
+
+                const cleanFilters: DashboardTableFilter[] | undefined = Array.isArray(
+                  s.dashboard.filters,
+                )
+                  ? s.dashboard.filters
+                      .filter(
+                        (f): f is DashboardTableFilter =>
+                          Boolean(
+                            f &&
+                              typeof f === 'object' &&
+                              typeof f.tableId === 'string' &&
+                              typeof f.tableSheetId === 'string' &&
+                              typeof f.tableName === 'string' &&
+                              typeof f.field === 'string' &&
+                              (f.allowedValues === null ||
+                                (Array.isArray(f.allowedValues) &&
+                                  f.allowedValues.every((v) => typeof v === 'string'))),
+                          ),
+                      )
+                      .map((f) => ({
+                        tableId: f.tableId,
+                        tableSheetId: f.tableSheetId,
+                        tableName: f.tableName,
+                        field: f.field,
+                        allowedValues: f.allowedValues ? [...f.allowedValues] : null,
+                      }))
+                  : undefined;
+
                 return {
                   dashboard: {
-                    layout: s.dashboard.layout,
+                    layout: resolvedLayout,
                     slots: s.dashboard.slots.map(sanitizeSlot),
+                    ...(cleanTopPlacements ? { placements: cleanTopPlacements } : {}),
                     ...(parsedInsights && parsedInsights.length > 0
                       ? { insights: parsedInsights, activeInsightId: validActiveId }
+                      : {}),
+                    ...(cleanFilters && cleanFilters.length > 0
+                      ? { filters: cleanFilters }
                       : {}),
                   },
                 };

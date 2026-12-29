@@ -19,7 +19,6 @@ import {
   CANVAS_STEP_X,
   CANVAS_STEP_Y,
   computeCanvasBounds,
-  defaultCanvasSizeForKind,
   pixelsToGridCell,
   placementToPixels,
 } from '../spreadsheet/dashboardCanvas';
@@ -105,6 +104,9 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
   const [interaction, setInteraction] = useState<InteractionState | null>(null);
   const interactionRef = useRef<InteractionState | null>(null);
   interactionRef.current = interaction;
+  const onCommitPlacementRef = useRef(onCommitPlacement);
+  onCommitPlacementRef.current = onCommitPlacement;
+  const isInteracting = interaction !== null;
 
   const [dropPreview, setDropPreview] = useState<{
     x: number;
@@ -175,6 +177,7 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
   // Determine which cards overlap another card (to show quiet layer buttons cleanly)
   const overlappingSet = useMemo(() => {
     const set = new Set<number>();
+    if (activeItems.length <= 1) return set;
     for (let i = 0; i < activeItems.length; i++) {
       const a = effectivePlacements[String(activeItems[i].slotIdx)] ?? activeItems[i].placement;
       for (let j = i + 1; j < activeItems.length; j++) {
@@ -189,7 +192,7 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
   }, [activeItems, effectivePlacements]);
 
   useEffect(() => {
-    if (!interaction) return;
+    if (!isInteracting) return;
     const onMove = (e: PointerEvent) => {
       const cur = interactionRef.current;
       if (!cur || e.pointerId !== cur.pointerId) return;
@@ -248,7 +251,7 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
         cur.draft.w !== cur.startPlacement.w ||
         cur.draft.h !== cur.startPlacement.h;
       if (changed) {
-        onCommitPlacement(cur.slotIdx, cur.draft);
+        onCommitPlacementRef.current(cur.slotIdx, cur.draft);
       }
     };
 
@@ -260,7 +263,7 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
     };
-  }, [interaction !== null, onCommitPlacement]);
+  }, [isInteracting]);
 
   const startInteraction = (
     e: React.PointerEvent<HTMLElement>,
@@ -302,7 +305,7 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
   };
 
   const handleStageDragOver = (e: React.DragEvent) => {
-    if (presenting || !e.dataTransfer.types.includes(dragWidgetMime)) return;
+    if (presenting || !Array.from(e.dataTransfer.types).includes(dragWidgetMime)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
     const cell = clientToGrid(e.clientX, e.clientY);
@@ -326,9 +329,6 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
     try {
       const ref = JSON.parse(raw) as DashboardWidgetRef;
       const cell = clientToGrid(e.clientX, e.clientY);
-      const size = defaultCanvasSizeForKind(ref.kind);
-      // Offset drop position slightly inside logical canvas bounds nicely
-      void size;
       onDropLibraryWidget(ref, cell.x, cell.y);
     } catch {
       // Ignore invalid drag payload
@@ -381,7 +381,7 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
           className={`relative rounded-xl border ${
             presenting
               ? 'border-transparent bg-transparent'
-              : 'border-slate-200 bg-white/85 dark:border-slate-800 dark:bg-slate-900/60 shadow-xs'
+              : 'border-slate-200 bg-white/85 dark:border-slate-800 dark:bg-[#0f172a]/80 shadow-xs'
           }`}
         >
           {/* Subtle Snap Grid Guide (only visible while dragging or resizing) */}
@@ -614,7 +614,7 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
           className="pointer-events-none absolute bottom-2 right-3 flex items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums"
         >
           {interaction ? (
-            <span className="inline-flex items-center gap-1 rounded-md border border-[#0D6E52]/30 bg-white/95 px-2 py-0.5 text-[#065F46] shadow-xs dark:bg-slate-900/95 dark:text-emerald-300">
+            <span className="inline-flex items-center gap-1 rounded-md border border-[#0D6E52]/30 bg-white/95 px-2 py-0.5 text-[#065F46] shadow-xs dark:bg-[#0f172a]/95 dark:text-emerald-300">
               <Move className="h-3 w-3" />
               {interaction.draft.w}×{interaction.draft.h}
             </span>

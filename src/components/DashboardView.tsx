@@ -36,6 +36,7 @@ import {
 } from '../spreadsheet/chartUtils';
 import {
   cloneCanvasPlacements,
+  compactCanvasZIndices,
   defaultCanvasSizeForKind,
   ensureCanvasPlacements,
   findOpenCanvasPlacement,
@@ -337,7 +338,7 @@ const DashboardChartCardBody = React.memo<{
     [sheet, evalValues, chart, workbook, evalCache],
   );
   return (
-    <div className="h-full w-full min-h-[160px]">
+    <div className="h-full w-full min-h-0">
       <ChartRenderer chart={chart} dataset={dataset} compact />
     </div>
   );
@@ -897,20 +898,52 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return () => document.removeEventListener('mousedown', onDocDown);
   }, [pickerSlotIndex]);
 
-  const dataSheets = useMemo(
-    () => workbook.sheets.filter((s) => !s.dashboard),
-    [workbook.sheets],
+  // Stably memoize non-dashboard sheets and a data-only workbook view so dashboard-only
+  // edits (moving/resizing Canvas cards, typing text boxes, switching/renaming Insights)
+  // never bust React.memo on KPI/Chart/Pivot cards or re-scan all tables and library items.
+  const dataSheetsRef = useRef<SheetData[]>([]);
+  const dataSheets = useMemo(() => {
+    const filtered = workbook.sheets.filter((s) => !s.dashboard);
+    const prev = dataSheetsRef.current;
+    if (
+      prev.length === filtered.length &&
+      filtered.every((s, idx) => s === prev[idx])
+    ) {
+      return prev;
+    }
+    dataSheetsRef.current = filtered;
+    return filtered;
+  }, [workbook.sheets]);
+
+  const dataWorkbook = useMemo<WorkbookData>(
+    () => ({
+      format: workbook.format,
+      version: workbook.version,
+      sheets: dataSheets,
+      activeSheetId: dataSheets[0]?.id ?? workbook.activeSheetId,
+      updatedAt: workbook.updatedAt,
+      ...(workbook.dropdowns ? { dropdowns: workbook.dropdowns } : {}),
+      ...(workbook.namedRanges ? { namedRanges: workbook.namedRanges } : {}),
+    }),
+    [
+      workbook.format,
+      workbook.version,
+      workbook.activeSheetId,
+      workbook.dropdowns,
+      workbook.namedRanges,
+      dataSheets,
+    ],
   );
 
   const allTables = useMemo(
-    () => getAllWorkbookTables(workbook).filter((t) => !t.sheet.dashboard),
-    [workbook],
+    () => getAllWorkbookTables(dataWorkbook),
+    [dataWorkbook],
   );
 
   const usedTableIds = useMemo(() => {
     const allSlots = insights.flatMap((ins) => ins.slots);
-    return collectDashboardUsedTableIds(allSlots, workbook);
-  }, [insights, workbook]);
+    return collectDashboardUsedTableIds(allSlots, dataWorkbook);
+  }, [insights, dataWorkbook]);
 
   // Evaluate all referenced non-dashboard sheets (including sheets referenced by inline dashboard charts/pivots).
   // Cache against data-sheet snapshots so dashboard-only edits (e.g. typing in a text box, renaming/reordering Insights)
@@ -1051,7 +1084,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Build live object catalog (existing charts + pivot tables on worksheets)
   const library = useMemo<LibraryItem[]>(() => {
     const items: LibraryItem[] = [];
-    for (const s of workbook.sheets) {
+    for (const s of dataSheets) {
       for (const ch of s.charts ?? []) {
         items.push({
           key: `chart:${s.id}:${ch.id}`,
@@ -1072,7 +1105,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
     }
     return items;
-  }, [workbook.sheets]);
+  }, [dataSheets]);
 
   const isCanvas = activeInsight.layout === 'canvas';
   const visibleCount = slotCountForLayout(activeInsight.layout);
@@ -1396,14 +1429,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     updateActiveInsight((cur) => {
       if (cur.layout !== 'canvas') return cur;
       const nextPlacements = ensureCanvasPlacements(cur.slots, cur.placements, 'canvas');
-      const prev = nextPlacements[String(slotIdx)];
+      const key = String(slotIdx);
+      const prev = nextPlacements[key];
       const moved =
         !prev || prev.x !== nextPlacement.x || prev.y !== nextPlacement.y;
-      nextPlacements[String(slotIdx)] = {
+      const othersMaxZ = Object.entries(nextPlacements).reduce(
+        (m, [k, p]) => (k !== key && p.zIndex > m ? p.zIndex : m),
+        0,
+      );
+      const isAlreadyOnTop = prev !== undefined && prev.zIndex > othersMaxZ;
+      nextPlacements[key] = {
         ...nextPlacement,
-        zIndex: moved ? nextMaxZIndex(nextPlacements) : nextPlacement.zIndex,
+        zIndex: moved && !isAlreadyOnTop ? othersMaxZ + 1 : nextPlacement.zIndex,
       };
-      return { ...cur, placements: nextPlacements };
+      const maxZ = nextMaxZIndex(nextPlacements) - 1;
+      const finalPlacements =
+        maxZ > 50 ? compactCanvasZIndices(nextPlacements) : nextPlacements;
+      return { ...cur, placements: finalPlacements };
     });
   };
 
@@ -1417,7 +1459,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         ...existing,
         zIndex: nextMaxZIndex(nextPlacements),
       };
-      return { ...cur, placements: nextPlacements };
+      return { ...cur, placements: compactCanvasZIndices(nextPlacements) };
     });
   };
 
@@ -1425,18 +1467,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     updateActiveInsight((cur) => {
       if (cur.layout !== 'canvas') return cur;
       const nextPlacements = ensureCanvasPlacements(cur.slots, cur.placements, 'canvas');
-      if (!nextPlacements[String(slotIdx)]) return cur;
-      for (const key of Object.keys(nextPlacements)) {
-        if (key === String(slotIdx)) {
-          nextPlacements[key] = { ...nextPlacements[key], zIndex: 1 };
-        } else {
-          nextPlacements[key] = {
-            ...nextPlacements[key],
-            zIndex: nextPlacements[key].zIndex + 1,
-          };
-        }
-      }
-      return { ...cur, placements: nextPlacements };
+      const existing = nextPlacements[String(slotIdx)];
+      if (!existing) return cur;
+      nextPlacements[String(slotIdx)] = { ...existing, zIndex: 0 };
+      return { ...cur, placements: compactCanvasZIndices(nextPlacements) };
     });
   };
 
@@ -1451,7 +1485,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const targetIdx = openIdx >= 0 ? openIdx : slots.length;
       if (targetIdx >= slots.length) slots.push(null);
       slots[targetIdx] = ref;
-      const nextPlacements = ensureCanvasPlacements(cur.slots, cur.placements, 'canvas');
+      const nextPlacements = ensureCanvasPlacements(cur.slots, cur.placements, cur.layout);
       const { w, h } = defaultCanvasSizeForKind(ref.kind);
       nextPlacements[String(targetIdx)] = {
         x: Math.max(0, Math.round(x)),
@@ -1460,7 +1494,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         h,
         zIndex: nextMaxZIndex(nextPlacements),
       };
-      return { ...cur, layout: 'canvas', slots, placements: nextPlacements };
+      return {
+        ...cur,
+        layout: 'canvas',
+        slots,
+        placements: compactCanvasZIndices(nextPlacements),
+      };
     });
   };
 
@@ -2752,7 +2791,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     ) : resolved.kind === 'kpi' ? (
                       <DashboardKpiCard
                         kpi={resolved.kpi}
-                        workbook={workbook}
+                        workbook={dataWorkbook}
                         evalCache={evalCache}
                       />
                     ) : resolved.kind === 'chart' ? (
@@ -2760,13 +2799,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         chart={resolved.chart}
                         sheet={resolved.sheet}
                         evalValues={evalCache.get(resolved.sheet.id) ?? EMPTY_EVAL}
-                        workbook={workbook}
+                        workbook={dataWorkbook}
                         evalCache={evalCache}
                       />
                     ) : (
                       <DashboardPivotCardBody
                         pivot={resolved.pivot}
-                        workbook={workbook}
+                        workbook={dataWorkbook}
                         evalCache={evalCache}
                         isInline={resolved.isInline}
                         onConfigure={
@@ -3192,7 +3231,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ) : resolved.kind === 'kpi' ? (
                     <DashboardKpiCard
                       kpi={resolved.kpi}
-                      workbook={workbook}
+                      workbook={dataWorkbook}
                       evalCache={evalCache}
                     />
                   ) : resolved.kind === 'chart' ? (
@@ -3200,13 +3239,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       chart={resolved.chart}
                       sheet={resolved.sheet}
                       evalValues={evalCache.get(resolved.sheet.id) ?? EMPTY_EVAL}
-                      workbook={workbook}
+                      workbook={dataWorkbook}
                       evalCache={evalCache}
                     />
                   ) : (
                     <DashboardPivotCardBody
                       pivot={resolved.pivot}
-                      workbook={workbook}
+                      workbook={dataWorkbook}
                       evalCache={evalCache}
                       isInline={resolved.isInline}
                       onConfigure={

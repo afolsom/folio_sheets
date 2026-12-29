@@ -39,7 +39,7 @@ export function sanitizePlacement(
   raw: Partial<DashboardCanvasPlacement> | undefined,
   fallbackZ = 1,
 ): DashboardCanvasPlacement | null {
-  if (!raw) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const x = Number.isFinite(raw.x) ? Math.max(0, Math.round(raw.x as number)) : 0;
   const y = Number.isFinite(raw.y) ? Math.max(0, Math.round(raw.y as number)) : 0;
   const w = Number.isFinite(raw.w)
@@ -177,13 +177,29 @@ export function ensureCanvasPlacements(
 export function cloneCanvasPlacements(
   placements: Record<string, DashboardCanvasPlacement> | undefined,
 ): Record<string, DashboardCanvasPlacement> | undefined {
-  if (!placements) return undefined;
+  if (!placements || typeof placements !== 'object' || Array.isArray(placements)) {
+    return undefined;
+  }
   const out: Record<string, DashboardCanvasPlacement> = {};
   for (const [k, v] of Object.entries(placements)) {
+    if (!/^\d+$/.test(k)) continue;
     const clean = sanitizePlacement(v);
     if (clean) out[k] = clean;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function compactCanvasZIndices(
+  placements: Record<string, DashboardCanvasPlacement>,
+): Record<string, DashboardCanvasPlacement> {
+  const entries = Object.entries(placements).sort(
+    (a, b) => a[1].zIndex - b[1].zIndex || Number(a[0]) - Number(b[0]),
+  );
+  const out: Record<string, DashboardCanvasPlacement> = {};
+  entries.forEach(([key, val], idx) => {
+    out[key] = { ...val, zIndex: idx + 1 };
+  });
+  return out;
 }
 
 export interface CanvasBounds {
