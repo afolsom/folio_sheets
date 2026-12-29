@@ -15,6 +15,7 @@ import {
   Filter,
   Grid,
   Italic,
+  MessageSquare,
   PaintBucket,
   Palette,
   Pin,
@@ -89,6 +90,9 @@ interface FormatToolbarProps {
   onOpenNameManager?: () => void;
   conditionalFormatCount?: number;
   onOpenConditionalFormatting?: () => void;
+  commentCount?: number;
+  commentsPanelOpen?: boolean;
+  onToggleCommentsPanel?: () => void;
   onOpenSqlFileModal?: () => void;
   onOpenFunctionDocs: () => void;
 }
@@ -452,6 +456,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   onOpenNameManager,
   conditionalFormatCount = 0,
   onOpenConditionalFormatting,
+  commentCount = 0,
+  commentsPanelOpen = false,
+  onToggleCommentsPanel,
   onOpenSqlFileModal,
   onOpenFunctionDocs,
 }) => {
@@ -971,6 +978,28 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
         )}
 
         <div className="flex-1 min-w-2" />
+
+        {onToggleCommentsPanel && (
+          <button
+            type="button"
+            onClick={onToggleCommentsPanel}
+            className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              commentsPanelOpen
+                ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]'
+                : commentCount > 0
+                  ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+            }`}
+            title="Show or hide cell comments (Ctrl/⌘+Shift+M to comment)"
+            aria-label="Comments"
+            aria-pressed={commentsPanelOpen}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline tabular-nums">
+              {commentCount > 0 ? `Comments (${commentCount})` : 'Comments'}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"

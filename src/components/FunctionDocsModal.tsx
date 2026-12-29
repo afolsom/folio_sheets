@@ -379,6 +379,24 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     ],
   },
   {
+    id: 'cell-comments',
+    title: 'Threaded Cell Comments',
+    category: 'Workspace',
+    summary:
+      'Attach threaded comments with replies, optional author names, and resolve/reopen status directly inside your workbook file so feedback travels with the sheet when you share it.',
+    steps: [
+      'Right-click any cell and choose Add comment, or select a cell and press Ctrl/⌘+Shift+M.',
+      'Enter an optional author name (remembered locally and stored per message inside the file), type your note, and click Post (or press Ctrl/⌘+Enter).',
+      'Hover over any cell with a corner triangle (emerald for open, slate for resolved) to preview the thread and quickly Reply or Resolve.',
+      'Click Comments in the formatting toolbar to open the side panel, filter between Open, Resolved, and All across this sheet or the whole workbook, search by text/author/cell, and click any item to jump to its cell.',
+    ],
+    tips: [
+      'Comments are saved inside .lgrid.json workbook files with no account required—anyone opening the file sees the full conversation history.',
+      'Clearing cell contents, pasting values, or formatting never deletes a comment; delete threads explicitly from the popover or right-click menu.',
+      'Inserting or deleting rows and columns automatically shifts comment coordinates to stay aligned with your data.',
+    ],
+  },
+  {
     id: 'sheets-workspace',
     title: 'Worksheets, Split Screen, Dark Mode & Offline Sync',
     category: 'Workspace',

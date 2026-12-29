@@ -40,6 +40,7 @@ import { getDropdownColorPreset } from '../spreadsheet/dropdownUtils';
 import { evaluateConditionalFormats } from '../spreadsheet/conditionalFormatUtils';
 import type {
   CellAddress,
+  CellCommentThread,
   CellDropdown,
   ChartLayout,
   EvalValue,
@@ -352,6 +353,9 @@ interface SpreadsheetGridProps {
   onOpenTableFormatMenu?: (tableId: string, col: number, anchorRect: DOMRect) => void;
   dropdowns?: CellDropdown[];
   onOpenCellDropdown?: (addr: CellAddress, dropdownId: string, anchorRect: DOMRect) => void;
+  comments?: Record<string, CellCommentThread>;
+  onCommentCellEnter?: (addr: CellAddress, anchorRect: DOMRect) => void;
+  onCommentCellLeave?: () => void;
   editSelectAllSeq?: number;
   workbook?: WorkbookData;
   evalCache?: Map<string, Record<string, EvalValue>>;
@@ -455,6 +459,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onOpenTableFormatMenu,
   dropdowns,
   onOpenCellDropdown,
+  comments,
+  onCommentCellEnter,
+  onCommentCellLeave,
   editSelectAllSeq = 0,
 }) => {
   const dropdownById = useMemo(() => {
@@ -2218,6 +2225,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                           ? `${cellDropdown.name}${display ? `: ${display}` : ''} — click arrow to choose`
                           : temporalHint;
 
+                  const cellComment = comments?.[k];
+                  const hasOpenComment = Boolean(cellComment && !cellComment.resolved && cellComment.messages.length > 0);
+                  const hasResolvedComment = Boolean(cellComment && cellComment.resolved && cellComment.messages.length > 0);
+
                   return (
                     <td
                       key={c}
@@ -2226,9 +2237,22 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       data-cell={k}
                       data-cell-r={r}
                       data-cell-c={c}
-                      title={cellTitle}
+                      title={cellComment ? undefined : cellTitle}
                       onMouseDown={(e) => handleCellMouseDown(e, r, c)}
-                      onMouseEnter={() => handleCellMouseEnter(r, c)}
+                      onMouseEnter={(e) => {
+                        handleCellMouseEnter(r, c);
+                        if (cellComment && onCommentCellEnter && !isEditing && !isPickingRange) {
+                          onCommentCellEnter(
+                            { row: r, col: c },
+                            e.currentTarget.getBoundingClientRect(),
+                          );
+                        }
+                      }}
+                      onMouseLeave={() => {
+                        if (cellComment && onCommentCellLeave) {
+                          onCommentCellLeave();
+                        }
+                      }}
                       onTouchStart={(e) => handleCellTouchStart(e, r, c)}
                       onContextMenu={(e) => {
                         if (!onCellContextMenu || isEditing || isPickingRange) return;
@@ -2677,9 +2701,28 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       )}
 
                       {/* Subtle anchor dot indicator on cells that spill a dynamic array */}
-                      {isSpillAnchor && !isEditing && (
+                      {isSpillAnchor && !isEditing && !hasOpenComment && !hasResolvedComment && (
                         <span
                           className="pointer-events-none absolute right-[2px] top-[2px] h-1 w-1 rounded-full bg-[#0284C7]/70 z-[11]"
+                          aria-hidden="true"
+                        />
+                      )}
+
+                      {/* Corner indicator for cell comment threads (emerald = open, muted slate = resolved) */}
+                      {(hasOpenComment || hasResolvedComment) && !isEditing && (
+                        <span
+                          className="pointer-events-none absolute right-0 top-0 h-0 w-0 z-[12]"
+                          style={
+                            hasOpenComment
+                              ? {
+                                  borderTop: '7px solid #0D6E52',
+                                  borderLeft: '7px solid transparent',
+                                }
+                              : {
+                                  borderTop: '6px solid rgba(100, 116, 139, 0.72)',
+                                  borderLeft: '6px solid transparent',
+                                }
+                          }
                           aria-hidden="true"
                         />
                       )}

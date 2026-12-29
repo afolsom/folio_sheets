@@ -62,6 +62,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['Ctrl', 'Shift', '1'], label: 'Number format' },
       { keys: ['Ctrl', 'Shift', '4'], label: 'Currency format' },
       { keys: ['Ctrl', 'Shift', '5'], label: 'Percent format' },
+      { keys: ['Ctrl', 'Shift', 'M'], label: 'Add or view cell comment' },
       { keys: ['Ctrl', 'F'], label: 'Find and replace' },
       { keys: ['Ctrl', 'S'], label: 'Save workbook' },
       { keys: ['Ctrl', 'Shift', 'S'], label: 'Save as (copy or convert)' },

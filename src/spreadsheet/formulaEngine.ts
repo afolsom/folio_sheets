@@ -13,6 +13,7 @@ import type {
   SpillRangeInfo,
   WorkbookData,
 } from './types';
+import { sanitizeSheetComments } from './commentUtils';
 import { cloneCanvasPlacements } from './dashboardCanvas';
 import { sanitizeWorkbookDropdowns } from './dropdownUtils';
 import { sanitizeNamedRanges } from './namedRangeUtils';
@@ -3218,6 +3219,10 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           ...(s.sqlSource && typeof s.sqlSource.query === 'string' && typeof s.sqlSource.fileName === 'string'
             ? { sqlSource: s.sqlSource }
             : {}),
+          ...(() => {
+            const comments = sanitizeSheetComments(s.comments);
+            return comments ? { comments } : {};
+          })(),
           ...(s.autoFilter &&
           s.autoFilter.range &&
           typeof s.autoFilter.range.minRow === 'number' &&

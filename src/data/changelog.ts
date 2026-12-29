@@ -18,6 +18,20 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'portable-cell-comments',
+    title: 'Portable Threaded Cell Comments',
+    date: 'Dec 29, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Add threaded comments directly to cells that save inside your .lgrid.json workbook file, so every comment, reply, author name, and resolved status stays intact when reopening or sending the file to someone else.',
+    highlights: [
+      'Right-click any cell (or press Ctrl/⌘+Shift+M) to add or reply to a comment thread, edit or delete messages, and mark threads Resolved or Reopen them.',
+      'Commented cells show a subtle corner triangle—hover to preview the thread and jump straight into replying or resolving.',
+      'Open the right-side Comments panel from the toolbar to browse Open, Resolved, or All threads across the active sheet or whole workbook, search messages/authors/cells, and click to jump directly to a cell.',
+      'Optional display names are remembered locally and stored on each message inside the workbook file, and clearing cell contents preserves comments until deleted separately.',
+    ],
+  },
+  {
     id: 'dashboard-canvas-layout',
     title: 'Flexible Auto-Fit Canvas Dashboard Layout',
     date: 'Dec 28, 2026',

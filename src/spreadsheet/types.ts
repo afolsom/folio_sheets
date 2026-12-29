@@ -56,6 +56,24 @@ export interface CellData {
   dropdownId?: string;
 }
 
+export interface CellCommentMessage {
+  id: string;
+  text: string;
+  /** Optional author display name stored directly with the message for file portability */
+  author?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface CellCommentThread {
+  id: string;
+  createdAt: string;
+  resolved: boolean;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  messages: CellCommentMessage[];
+}
+
 export interface SheetSqlSource {
   query: string;
   fileName: string;
@@ -510,6 +528,8 @@ export interface SheetData {
   pivots?: SheetPivotTable[];
   dashboard?: DashboardConfig;
   conditionalFormats?: ConditionalFormatRule[];
+  /** Optional threaded cell comments keyed by A1 cell address (e.g. "B14"), stored separately from cell values */
+  comments?: Record<string, CellCommentThread>;
 }
 
 export interface ConditionalFormatStyle {

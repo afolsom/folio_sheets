@@ -28,6 +28,8 @@ import {
   Maximize2,
   Menu,
   Merge,
+  MessageSquare,
+  MessageSquarePlus,
   Moon,
   PanelLeft,
   PanelLeftClose,
@@ -54,7 +56,9 @@ import {
   X,
 } from 'lucide-react';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CellCommentPopover, CommentHoverCard } from './components/CellCommentPopover';
 import { CellDropdownPopover } from './components/CellDropdownPopover';
+import { CommentsPanel } from './components/CommentsPanel';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import {
   DropdownFromRangeModal,
@@ -69,6 +73,16 @@ import {
 } from './components/TableColumnFormatPopover';
 import { NameManagerModal } from './components/NameManagerModal';
 import { ConditionalFormatModal } from './components/ConditionalFormatModal';
+import {
+  countOpenWorkbookComments,
+  createCommentId,
+  loadSavedCommentAuthor,
+  saveCommentAuthor,
+  shiftCommentsOnDeleteCols,
+  shiftCommentsOnDeleteRows,
+  shiftCommentsOnInsertCol,
+  shiftCommentsOnInsertRow,
+} from './spreadsheet/commentUtils';
 import {
   formatCellRefWithLocks,
   shiftConditionalFormatsOnDeleteCol,
@@ -552,6 +566,22 @@ export default function App() {
   const [conditionalFormatOpen, setConditionalFormatOpen] = useState(false);
   const [pendingConditionalDraft, setPendingConditionalDraft] =
     useState<ConditionalFormatDraftSnapshot | null>(null);
+  const [commentsPanelOpen, setCommentsPanelOpen] = useState(false);
+  const [commentAuthor, setCommentAuthor] = useState<string>(() => loadSavedCommentAuthor());
+  const [activeCommentTarget, setActiveCommentTarget] = useState<{
+    sheetId: string;
+    row: number;
+    col: number;
+    rect: DOMRect;
+  } | null>(null);
+  const [hoverCommentTarget, setHoverCommentTarget] = useState<{
+    sheetId: string;
+    row: number;
+    col: number;
+    rect: DOMRect;
+  } | null>(null);
+  const hoverCommentShowTimerRef = useRef<number | null>(null);
+  const hoverCommentHideTimerRef = useRef<number | null>(null);
   const [dropdownFromRangeState, setDropdownFromRangeState] = useState<{
     open: boolean;
     mode: 'create' | 'add';
@@ -1443,6 +1473,8 @@ export default function App() {
         setOpenFilterMenu(null);
         setOpenTableFormatMenu(null);
         setCellDropdownPopover(null);
+        setActiveCommentTarget(null);
+        setHoverCommentTarget(null);
         setDropdownManagerOpen(false);
         setActiveDropdownId(null);
         setDropdownAnchorRect(null);
@@ -6334,6 +6366,307 @@ export default function App() {
     },
     [updateWorkbook, showToast],
   );
+  const clearCommentHoverTimers = useCallback(() => {
+    if (hoverCommentShowTimerRef.current !== null) {
+      window.clearTimeout(hoverCommentShowTimerRef.current);
+      hoverCommentShowTimerRef.current = null;
+    }
+    if (hoverCommentHideTimerRef.current !== null) {
+      window.clearTimeout(hoverCommentHideTimerRef.current);
+      hoverCommentHideTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearCommentHoverTimers, [clearCommentHoverTimers]);
+
+  const handleChangeCommentAuthor = useCallback((name: string) => {
+    setCommentAuthor(name);
+    saveCommentAuthor(name);
+  }, []);
+
+  const workbookOpenCommentCount = useMemo(
+    () => countOpenWorkbookComments(doc?.workbook),
+    [doc?.workbook],
+  );
+
+  const getCellRectOrFallback = useCallback((row: number, col: number): DOMRect => {
+    const key = cellKey(row, col);
+    const el = document.querySelector(`[data-cell="${key}"]`);
+    if (el) return el.getBoundingClientRect();
+    return new DOMRect(
+      Math.max(24, window.innerWidth / 2 - 170),
+      Math.max(80, window.innerHeight / 2 - 140),
+      24,
+      24,
+    );
+  }, []);
+
+  const handleOpenCommentForCell = useCallback(
+    (addr: CellAddress, anchorRect?: DOMRect, targetSheetId?: string) => {
+      if (!activeSheet || activeSheet.dashboard) return;
+      clearCommentHoverTimers();
+      setHoverCommentTarget(null);
+      setActiveCommentTarget({
+        sheetId: targetSheetId ?? activeSheet.id,
+        row: addr.row,
+        col: addr.col,
+        rect: anchorRect ?? getCellRectOrFallback(addr.row, addr.col),
+      });
+    },
+    [activeSheet, clearCommentHoverTimers, getCellRectOrFallback],
+  );
+
+  const handleCommentCellEnter = useCallback(
+    (addr: CellAddress, rect: DOMRect) => {
+      if (!activeSheet || activeSheet.dashboard || activeCommentTarget) return;
+      if (hoverCommentHideTimerRef.current !== null) {
+        window.clearTimeout(hoverCommentHideTimerRef.current);
+        hoverCommentHideTimerRef.current = null;
+      }
+      if (hoverCommentShowTimerRef.current !== null) {
+        window.clearTimeout(hoverCommentShowTimerRef.current);
+      }
+      const sid = activeSheet.id;
+      hoverCommentShowTimerRef.current = window.setTimeout(() => {
+        hoverCommentShowTimerRef.current = null;
+        setHoverCommentTarget({ sheetId: sid, row: addr.row, col: addr.col, rect });
+      }, 180);
+    },
+    [activeSheet, activeCommentTarget],
+  );
+
+  const handleCommentCellLeave = useCallback(() => {
+    if (hoverCommentShowTimerRef.current !== null) {
+      window.clearTimeout(hoverCommentShowTimerRef.current);
+      hoverCommentShowTimerRef.current = null;
+    }
+    if (hoverCommentHideTimerRef.current !== null) {
+      window.clearTimeout(hoverCommentHideTimerRef.current);
+    }
+    hoverCommentHideTimerRef.current = window.setTimeout(() => {
+      hoverCommentHideTimerRef.current = null;
+      setHoverCommentTarget(null);
+    }, 220);
+  }, []);
+
+  const handleCommentCardEnter = useCallback(() => {
+    if (hoverCommentHideTimerRef.current !== null) {
+      window.clearTimeout(hoverCommentHideTimerRef.current);
+      hoverCommentHideTimerRef.current = null;
+    }
+  }, []);
+
+  const handlePostComment = useCallback(
+    (sheetId: string, row: number, col: number, text: string, author: string) => {
+      const cleanText = text.trim();
+      if (!cleanText) return;
+      const cleanAuthor = author.trim();
+      const k = cellKey(row, col);
+      const now = new Date().toISOString();
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId) return s;
+          const prevComments = s.comments ?? {};
+          const existing = prevComments[k];
+          const newMsg = {
+            id: createCommentId('msg'),
+            text: cleanText,
+            ...(cleanAuthor ? { author: cleanAuthor } : {}),
+            createdAt: now,
+          };
+          const nextThread = existing
+            ? {
+                ...existing,
+                messages: [...existing.messages, newMsg],
+              }
+            : {
+                id: createCommentId('cmt'),
+                createdAt: now,
+                resolved: false,
+                messages: [newMsg],
+              };
+          return {
+            ...s,
+            comments: {
+              ...prevComments,
+              [k]: nextThread,
+            },
+          };
+        }),
+      }));
+      if (doc && (doc.fileType === 'csv' || doc.fileType === 'tsv')) {
+        showToast('Save as a workbook (.lgrid.json) to keep comments when reopening or sharing');
+      }
+    },
+    [updateWorkbook, doc, showToast],
+  );
+
+  const handleEditCommentMessage = useCallback(
+    (sheetId: string, row: number, col: number, messageId: string, text: string) => {
+      const cleanText = text.trim();
+      if (!cleanText) return;
+      const k = cellKey(row, col);
+      const now = new Date().toISOString();
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId || !s.comments?.[k]) return s;
+          const thread = s.comments[k];
+          const nextMessages = thread.messages.map((m) =>
+            m.id === messageId ? { ...m, text: cleanText, updatedAt: now } : m,
+          );
+          return {
+            ...s,
+            comments: {
+              ...s.comments,
+              [k]: { ...thread, messages: nextMessages },
+            },
+          };
+        }),
+      }));
+    },
+    [updateWorkbook],
+  );
+
+  const handleDeleteCommentMessage = useCallback(
+    (sheetId: string, row: number, col: number, messageId: string) => {
+      const k = cellKey(row, col);
+      let deletedThread = false;
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId || !s.comments?.[k]) return s;
+          const thread = s.comments[k];
+          const nextMessages = thread.messages.filter((m) => m.id !== messageId);
+          const nextComments = { ...s.comments };
+          if (nextMessages.length === 0) {
+            delete nextComments[k];
+            deletedThread = true;
+          } else {
+            nextComments[k] = { ...thread, messages: nextMessages };
+          }
+          return {
+            ...s,
+            ...(Object.keys(nextComments).length > 0
+              ? { comments: nextComments }
+              : { comments: undefined }),
+          };
+        }),
+      }));
+      if (deletedThread) {
+        setActiveCommentTarget((cur) =>
+          cur && cur.sheetId === sheetId && cur.row === row && cur.col === col ? null : cur,
+        );
+        showToast('Comment thread deleted');
+      }
+    },
+    [updateWorkbook, showToast],
+  );
+
+  const handleToggleResolveComment = useCallback(
+    (sheetId: string, row: number, col: number) => {
+      const k = cellKey(row, col);
+      const now = new Date().toISOString();
+      const authorClean = commentAuthor.trim();
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId || !s.comments?.[k]) return s;
+          const thread = s.comments[k];
+          const nextResolved = !thread.resolved;
+          return {
+            ...s,
+            comments: {
+              ...s.comments,
+              [k]: {
+                ...thread,
+                resolved: nextResolved,
+                ...(nextResolved
+                  ? {
+                      resolvedAt: now,
+                      ...(authorClean ? { resolvedBy: authorClean } : {}),
+                    }
+                  : { resolvedAt: undefined, resolvedBy: undefined }),
+              },
+            },
+          };
+        }),
+      }));
+    },
+    [updateWorkbook, commentAuthor],
+  );
+
+  const handleDeleteCommentThread = useCallback(
+    (sheetId: string, row: number, col: number) => {
+      const k = cellKey(row, col);
+      updateWorkbook((wb) => ({
+        ...wb,
+        sheets: wb.sheets.map((s) => {
+          if (s.id !== sheetId || !s.comments?.[k]) return s;
+          const nextComments = { ...s.comments };
+          delete nextComments[k];
+          return {
+            ...s,
+            ...(Object.keys(nextComments).length > 0
+              ? { comments: nextComments }
+              : { comments: undefined }),
+          };
+        }),
+      }));
+      setActiveCommentTarget((cur) =>
+        cur && cur.sheetId === sheetId && cur.row === row && cur.col === col ? null : cur,
+      );
+      setHoverCommentTarget((cur) =>
+        cur && cur.sheetId === sheetId && cur.row === row && cur.col === col ? null : cur,
+      );
+      showToast('Comment thread deleted');
+    },
+    [updateWorkbook, showToast],
+  );
+
+  const handleJumpToComment = useCallback(
+    (sheetId: string, row: number, col: number) => {
+      if (!doc) return;
+      clearCommentHoverTimers();
+      setHoverCommentTarget(null);
+      if (doc.workbook.activeSheetId !== sheetId) {
+        updateWorkbook((wb) => ({ ...wb, activeSheetId: sheetId }), false);
+      }
+      setSelectedCols([]);
+      setSelectedRows([]);
+      setSelection({ start: { row, col }, end: { row, col } });
+      window.setTimeout(() => {
+        const key = cellKey(row, col);
+        const el = document.querySelector(`[data-cell="${key}"]`);
+        if (el) {
+          el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+          window.setTimeout(() => {
+            const refreshed = document.querySelector(`[data-cell="${key}"]`);
+            setActiveCommentTarget({
+              sheetId,
+              row,
+              col,
+              rect: refreshed ? refreshed.getBoundingClientRect() : getCellRectOrFallback(row, col),
+            });
+          }, 160);
+        } else {
+          setActiveCommentTarget({
+            sheetId,
+            row,
+            col,
+            rect: getCellRectOrFallback(row, col),
+          });
+        }
+      }, 40);
+    },
+    [doc, clearCommentHoverTimers, updateWorkbook, getCellRectOrFallback],
+  );
+
+  const handleToggleCommentsPanel = useCallback(() => {
+    setCommentsPanelOpen((v) => !v);
+  }, []);
+
   const handleOpenDocsToolbar = useCallback(
     () => setFunctionDocsState({ open: true, tab: 'functions', fnName: null }),
     [],
@@ -6353,6 +6686,8 @@ export default function App() {
     setOpenFilterMenu(null);
     setOpenTableFormatMenu(null);
     setCellDropdownPopover(null);
+    setActiveCommentTarget(null);
+    setHoverCommentTarget(null);
     setShowHome(true);
   }, [handleSaveSqlDoc]);
   const handleOpenDataEntry = useCallback(() => setDataEntryOpen(true), []);
@@ -7398,12 +7733,14 @@ export default function App() {
                 }
               }
             }
+            const comments = shiftCommentsOnInsertRow(sheet.comments, insertAt, n);
             return {
               ...sheet,
               rowCount: sheet.rowCount + n,
               cells,
               rowHeights,
               autoFilter,
+              ...(comments ? { comments } : { comments: undefined }),
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
               ...(pivots ? { pivots } : { pivots: undefined }),
@@ -7532,6 +7869,7 @@ export default function App() {
               0,
               Math.min(sheet.frozenRows - deletedFrozenRows, nextSheetRowCount - 1),
             );
+            const comments = shiftCommentsOnDeleteRows(sheet.comments, delSet, countBefore);
             return {
               ...sheet,
               rowCount: nextSheetRowCount,
@@ -7539,6 +7877,7 @@ export default function App() {
               cells,
               rowHeights,
               autoFilter,
+              ...(comments ? { comments } : { comments: undefined }),
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
               ...(pivots ? { pivots } : { pivots: undefined }),
@@ -7622,12 +7961,14 @@ export default function App() {
               insertAt,
               n,
             );
+            const comments = shiftCommentsOnInsertCol(sheet.comments, insertAt, n);
             return {
               ...sheet,
               colCount: sheet.colCount + n,
               cells,
               colWidths,
               autoFilter,
+              ...(comments ? { comments } : { comments: undefined }),
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
               ...(pivots ? { pivots } : { pivots: undefined }),
@@ -7764,6 +8105,7 @@ export default function App() {
               0,
               Math.min(prevFrozenCols - deletedFrozenCols, nextSheetColCount - 1),
             );
+            const comments = shiftCommentsOnDeleteCols(sheet.comments, delSet, countBefore);
             return {
               ...sheet,
               colCount: nextSheetColCount,
@@ -7771,6 +8113,7 @@ export default function App() {
               cells,
               colWidths,
               autoFilter,
+              ...(comments ? { comments } : { comments: undefined }),
               ...(merges ? { merges } : { merges: undefined }),
               ...(tables ? { tables } : { tables: undefined }),
               ...(pivots ? { pivots } : { pivots: undefined }),
@@ -8052,6 +8395,13 @@ export default function App() {
         e.preventDefault();
         handleToggleStyle('underline');
         return;
+      }
+      if (mod && e.shiftKey && keyLower === 'm') {
+        if (!activeSheet.dashboard) {
+          e.preventDefault();
+          handleOpenCommentForCell(selection.start);
+          return;
+        }
       }
       if (mod && keyLower === 'c' && !e.shiftKey) {
         e.preventDefault();
@@ -10656,6 +11006,9 @@ export default function App() {
                 onOpenNameManager={handleOpenNameManager}
                 conditionalFormatCount={activeSheet.conditionalFormats?.length ?? 0}
                 onOpenConditionalFormatting={handleOpenConditionalFormatting}
+                commentCount={workbookOpenCommentCount}
+                commentsPanelOpen={commentsPanelOpen}
+                onToggleCommentsPanel={handleToggleCommentsPanel}
                 onOpenSqlFileModal={() =>
                   setSqlFileModalState({
                     open: true,
@@ -11100,8 +11453,24 @@ export default function App() {
                 onQuickAddTableColumn={handleQuickAddTableColumn}
                 dropdowns={workbookDropdowns}
                 onOpenCellDropdown={handleOpenCellDropdown}
+                comments={activeSheet.comments}
+                onCommentCellEnter={handleCommentCellEnter}
+                onCommentCellLeave={handleCommentCellLeave}
                 editSelectAllSeq={editSelectAllSeq}
               />
+              {commentsPanelOpen && (
+                <CommentsPanel
+                  workbook={doc.workbook}
+                  activeSheetId={activeSheet.id}
+                  activeCellLabel={cellKey(selection.start.row, selection.start.col)}
+                  defaultAuthor={commentAuthor}
+                  onChangeDefaultAuthor={handleChangeCommentAuthor}
+                  onJumpToComment={handleJumpToComment}
+                  onAddCommentAtActiveCell={() => handleOpenCommentForCell(selection.start)}
+                  onToggleResolveComment={handleToggleResolveComment}
+                  onClose={() => setCommentsPanelOpen(false)}
+                />
+              )}
               {editorPivotLocation && (
                 <Suspense fallback={null}>
                   <PivotEditorDrawer
@@ -12305,6 +12674,96 @@ export default function App() {
         );
       })()}
 
+      {/* Cell Comment Hover Preview */}
+      {hoverCommentTarget && !activeCommentTarget && doc && (() => {
+        const hoverSheet = doc.workbook.sheets.find((s) => s.id === hoverCommentTarget.sheetId);
+        const key = cellKey(hoverCommentTarget.row, hoverCommentTarget.col);
+        const thread = hoverSheet?.comments?.[key];
+        if (!hoverSheet || !thread || thread.messages.length === 0) return null;
+        return (
+          <CommentHoverCard
+            cellLabel={key}
+            thread={thread}
+            anchorRect={hoverCommentTarget.rect}
+            onPointerEnter={handleCommentCardEnter}
+            onPointerLeave={handleCommentCellLeave}
+            onOpenThread={() =>
+              handleOpenCommentForCell(
+                { row: hoverCommentTarget.row, col: hoverCommentTarget.col },
+                hoverCommentTarget.rect,
+                hoverCommentTarget.sheetId,
+              )
+            }
+            onToggleResolve={() =>
+              handleToggleResolveComment(
+                hoverCommentTarget.sheetId,
+                hoverCommentTarget.row,
+                hoverCommentTarget.col,
+              )
+            }
+          />
+        );
+      })()}
+
+      {/* Interactive Cell Comment Thread Popover */}
+      {activeCommentTarget && doc && (() => {
+        const commentSheet = doc.workbook.sheets.find((s) => s.id === activeCommentTarget.sheetId);
+        if (!commentSheet) return null;
+        const key = cellKey(activeCommentTarget.row, activeCommentTarget.col);
+        const thread = commentSheet.comments?.[key] ?? null;
+        return (
+          <CellCommentPopover
+            cellLabel={key}
+            sheetName={commentSheet.name}
+            thread={thread}
+            anchorRect={activeCommentTarget.rect}
+            defaultAuthor={commentAuthor}
+            onChangeDefaultAuthor={handleChangeCommentAuthor}
+            onPost={(text, author) =>
+              handlePostComment(
+                activeCommentTarget.sheetId,
+                activeCommentTarget.row,
+                activeCommentTarget.col,
+                text,
+                author,
+              )
+            }
+            onEditMessage={(messageId, text) =>
+              handleEditCommentMessage(
+                activeCommentTarget.sheetId,
+                activeCommentTarget.row,
+                activeCommentTarget.col,
+                messageId,
+                text,
+              )
+            }
+            onDeleteMessage={(messageId) =>
+              handleDeleteCommentMessage(
+                activeCommentTarget.sheetId,
+                activeCommentTarget.row,
+                activeCommentTarget.col,
+                messageId,
+              )
+            }
+            onToggleResolve={() =>
+              handleToggleResolveComment(
+                activeCommentTarget.sheetId,
+                activeCommentTarget.row,
+                activeCommentTarget.col,
+              )
+            }
+            onDeleteThread={() =>
+              handleDeleteCommentThread(
+                activeCommentTarget.sheetId,
+                activeCommentTarget.row,
+                activeCommentTarget.col,
+              )
+            }
+            onClose={() => setActiveCommentTarget(null)}
+          />
+        );
+      })()}
+
       {/* Context Menu (Cells, Rows, Columns, Corner, Sheet Tabs, Charts) */}
       {contextMenu && activeSheet && doc && (() => {
         const t = contextMenu.target;
@@ -12730,6 +13189,47 @@ export default function App() {
               icon: <ArrowUpZA className="h-3.5 w-3.5" />,
               onSelect: () => sortColAt(t.col, false),
             },
+            { type: 'separator', id: 'sep-comment' },
+            ...(() => {
+              const cmtKey = cellKey(t.row, t.col);
+              const existingThread = activeSheet.comments?.[cmtKey];
+              if (!existingThread) {
+                return [
+                  {
+                    id: 'add-comment',
+                    label: 'Add comment',
+                    icon: <MessageSquarePlus className="h-3.5 w-3.5" />,
+                    shortcut: `${modKey}⇧M`,
+                    onSelect: () => handleOpenCommentForCell({ row: t.row, col: t.col }),
+                  } satisfies ContextMenuItem,
+                ];
+              }
+              return [
+                {
+                  id: 'view-comment',
+                  label: 'View comment',
+                  icon: <MessageSquare className="h-3.5 w-3.5" />,
+                  shortcut: `${modKey}⇧M`,
+                  onSelect: () => handleOpenCommentForCell({ row: t.row, col: t.col }),
+                } satisfies ContextMenuItem,
+                {
+                  id: 'resolve-comment',
+                  label: existingThread.resolved ? 'Reopen comment' : 'Resolve comment',
+                  icon: existingThread.resolved ? (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" />
+                  ),
+                  onSelect: () => handleToggleResolveComment(activeSheet.id, t.row, t.col),
+                } satisfies ContextMenuItem,
+                {
+                  id: 'delete-comment',
+                  label: 'Delete comment',
+                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                  onSelect: () => handleDeleteCommentThread(activeSheet.id, t.row, t.col),
+                } satisfies ContextMenuItem,
+              ];
+            })(),
             { type: 'separator', id: 'sep-clr' },
             {
               id: 'clear-val',
