@@ -340,6 +340,47 @@ function flattenArgs(args: EvalMatrix[]): EvalValue[] {
   return out;
 }
 
+function hstackMatrices(matrices: EvalMatrix[]): EvalMatrix {
+  if (matrices.length === 0) return scalarMatrix({ error: '#VALUE!' });
+  if (matrices.length === 1) return matrices[0];
+  const maxRows = Math.max(...matrices.map((m) => m.length));
+  const totalCols = matrices.reduce((s, m) => s + (m[0]?.length ?? 0), 0);
+  if (maxRows === 0 || totalCols === 0) return scalarMatrix({ error: '#VALUE!' });
+  if (maxRows * totalCols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
+  const out: EvalMatrix = [];
+  for (let r = 0; r < maxRows; r++) {
+    const row: EvalValue[] = [];
+    for (const m of matrices) {
+      const cols = m[0]?.length ?? 0;
+      if (r < m.length) {
+        for (let c = 0; c < cols; c++) row.push(m[r][c]);
+      } else {
+        for (let c = 0; c < cols; c++) row.push({ error: '#N/A' });
+      }
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function vstackMatrices(matrices: EvalMatrix[]): EvalMatrix {
+  if (matrices.length === 0) return scalarMatrix({ error: '#VALUE!' });
+  if (matrices.length === 1) return matrices[0];
+  const maxCols = Math.max(...matrices.map((m) => m[0]?.length ?? 0));
+  const totalRows = matrices.reduce((s, m) => s + m.length, 0);
+  if (totalRows === 0 || maxCols === 0) return scalarMatrix({ error: '#VALUE!' });
+  if (totalRows * maxCols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
+  const out: EvalMatrix = [];
+  for (const m of matrices) {
+    for (const row of m) {
+      const next = [...row];
+      while (next.length < maxCols) next.push({ error: '#N/A' });
+      out.push(next);
+    }
+  }
+  return out;
+}
+
 function toNumber(v: EvalValue): number {
   if (isErrorValue(v)) throw new Error(v.error);
   if (v === null || v === '') return 0;
@@ -1196,39 +1237,10 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
       return arr.slice(rStart, rEnd).map((row) => row.slice(cStart, cEnd));
     }
     case 'HSTACK': {
-      if (rawArgs.length === 0) return scalarMatrix({ error: '#VALUE!' });
-      const maxRows = Math.max(...rawArgs.map((m) => m.length));
-      const totalCols = rawArgs.reduce((s, m) => s + (m[0]?.length ?? 0), 0);
-      if (maxRows * totalCols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
-      const out: EvalMatrix = [];
-      for (let r = 0; r < maxRows; r++) {
-        const row: EvalValue[] = [];
-        for (const m of rawArgs) {
-          const cols = m[0]?.length ?? 0;
-          if (r < m.length) {
-            for (let c = 0; c < cols; c++) row.push(m[r][c]);
-          } else {
-            for (let c = 0; c < cols; c++) row.push({ error: '#N/A' });
-          }
-        }
-        out.push(row);
-      }
-      return out;
+      return hstackMatrices(rawArgs);
     }
     case 'VSTACK': {
-      if (rawArgs.length === 0) return scalarMatrix({ error: '#VALUE!' });
-      const maxCols = Math.max(...rawArgs.map((m) => m[0]?.length ?? 0));
-      const totalRows = rawArgs.reduce((s, m) => s + m.length, 0);
-      if (totalRows * maxCols > MAX_ARRAY_CELLS) return scalarMatrix({ error: '#NUM!' });
-      const out: EvalMatrix = [];
-      for (const m of rawArgs) {
-        for (const row of m) {
-          const next = [...row];
-          while (next.length < maxCols) next.push({ error: '#N/A' });
-          out.push(next);
-        }
-      }
-      return out;
+      return vstackMatrices(rawArgs);
     }
     case 'TOCOL':
     case 'FLATTEN': {
@@ -2276,30 +2288,29 @@ function runEvaluationPass(
 
       const parseArrayLiteral = (): EvalMatrix => {
         consume(); // {
-        const rows: EvalValue[][] = [];
-        let currentRow: EvalValue[] = [];
+        const rowGroups: EvalMatrix[][] = [];
+        let currentGroup: EvalMatrix[] = [];
         if (peek().type !== 'rbrace') {
           while (true) {
             const item = parseComparison();
-            currentRow.push(matrixScalar(item));
+            currentGroup.push(item);
             if (peek().type === 'comma') {
               consume();
             } else if (peek().type === 'semicolon') {
               consume();
-              rows.push(currentRow);
-              currentRow = [];
+              rowGroups.push(currentGroup);
+              currentGroup = [];
             } else {
               break;
             }
           }
-          rows.push(currentRow);
+          rowGroups.push(currentGroup);
         }
         if (peek().type !== 'rbrace') throw new Error('#ERROR!');
         consume(); // }
-        if (rows.length === 0) throw new Error('#VALUE!');
-        const width = rows[0].length;
-        if (rows.some((r) => r.length !== width)) throw new Error('#VALUE!');
-        return rows;
+        if (rowGroups.length === 0) throw new Error('#VALUE!');
+        const stackedRows = rowGroups.map((group) => hstackMatrices(group));
+        return vstackMatrices(stackedRows);
       };
 
       const parsePrimary = (): EvalMatrix => {

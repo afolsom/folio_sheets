@@ -280,6 +280,7 @@ import type {
   BorderPreset,
   CellAddress,
   CellBorders,
+  CellCommentThread,
   CellData,
   CellDropdown,
   CellStyle,
@@ -580,8 +581,11 @@ export default function App() {
     col: number;
     rect: DOMRect;
   } | null>(null);
+  const activeCommentTargetRef = useRef(activeCommentTarget);
+  activeCommentTargetRef.current = activeCommentTarget;
   const hoverCommentShowTimerRef = useRef<number | null>(null);
   const hoverCommentHideTimerRef = useRef<number | null>(null);
+  const commentJumpTimersRef = useRef<number[]>([]);
   const [dropdownFromRangeState, setDropdownFromRangeState] = useState<{
     open: boolean;
     mode: 'create' | 'add';
@@ -760,6 +764,8 @@ export default function App() {
     if (!doc) return null;
     return doc.workbook.sheets.find((s) => s.id === doc.workbook.activeSheetId) || doc.workbook.sheets[0];
   }, [doc?.workbook.sheets, doc?.workbook.activeSheetId]);
+  const activeSheetRef = useRef(activeSheet);
+  activeSheetRef.current = activeSheet;
 
   // Only re-evaluate formulas when formula-relevant fields change (not on colWidths, rowHeights, charts, filters, or dirty/save state)
   const evalCacheRef = useRef<{
@@ -3908,6 +3914,8 @@ export default function App() {
     (col: number, asc: boolean) => {
       if (!activeSheet?.autoFilter) return;
       const af = activeSheet.autoFilter;
+      setActiveCommentTarget(null);
+      setHoverCommentTarget(null);
       updateActiveSheet((s) => sortAutoFilterRange(s, evaluated, af, col, asc));
       showToast(`Sorted ${colIndexToLetter(col)} ${asc ? 'A–Z' : 'Z–A'}`);
     },
@@ -6149,6 +6157,8 @@ export default function App() {
         const applied = moveSheetRange(sheet, src, destAnchor);
         return applied.ok ? applied.sheet : sheet;
       });
+      setActiveCommentTarget(null);
+      setHoverCommentTarget(null);
       setSelection({
         start: { row: res.dest.minRow, col: res.dest.minCol },
         end: { row: res.dest.maxRow, col: res.dest.maxCol },
@@ -6377,7 +6387,37 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => clearCommentHoverTimers, [clearCommentHoverTimers]);
+  const clearCommentJumpTimers = useCallback(() => {
+    for (const id of commentJumpTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    commentJumpTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearCommentHoverTimers();
+      clearCommentJumpTimers();
+    };
+  }, [clearCommentHoverTimers, clearCommentJumpTimers]);
+
+  // Dismiss stale comment overlays when switching sheet tabs (keeps cross-sheet jump targets)
+  useEffect(() => {
+    const sid = activeSheet?.id ?? null;
+    setActiveCommentTarget((cur) => (cur && cur.sheetId !== sid ? null : cur));
+    setHoverCommentTarget((cur) => (cur && cur.sheetId !== sid ? null : cur));
+  }, [activeSheet?.id]);
+
+  // Dismiss floating comment hover previews immediately when any container scrolls
+  useEffect(() => {
+    if (!hoverCommentTarget) return;
+    const onScroll = () => {
+      clearCommentHoverTimers();
+      setHoverCommentTarget(null);
+    };
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    return () => window.removeEventListener('scroll', onScroll, true);
+  }, [hoverCommentTarget, clearCommentHoverTimers]);
 
   const handleChangeCommentAuthor = useCallback((name: string) => {
     setCommentAuthor(name);
@@ -6418,7 +6458,8 @@ export default function App() {
 
   const handleCommentCellEnter = useCallback(
     (addr: CellAddress, rect: DOMRect) => {
-      if (!activeSheet || activeSheet.dashboard || activeCommentTarget) return;
+      const sheet = activeSheetRef.current;
+      if (!sheet || sheet.dashboard || activeCommentTargetRef.current) return;
       if (hoverCommentHideTimerRef.current !== null) {
         window.clearTimeout(hoverCommentHideTimerRef.current);
         hoverCommentHideTimerRef.current = null;
@@ -6426,13 +6467,14 @@ export default function App() {
       if (hoverCommentShowTimerRef.current !== null) {
         window.clearTimeout(hoverCommentShowTimerRef.current);
       }
-      const sid = activeSheet.id;
+      const sid = sheet.id;
       hoverCommentShowTimerRef.current = window.setTimeout(() => {
         hoverCommentShowTimerRef.current = null;
+        if (activeCommentTargetRef.current) return;
         setHoverCommentTarget({ sheetId: sid, row: addr.row, col: addr.col, rect });
       }, 180);
     },
-    [activeSheet, activeCommentTarget],
+    [],
   );
 
   const handleCommentCellLeave = useCallback(() => {
@@ -6629,6 +6671,7 @@ export default function App() {
     (sheetId: string, row: number, col: number) => {
       if (!doc) return;
       clearCommentHoverTimers();
+      clearCommentJumpTimers();
       setHoverCommentTarget(null);
       if (doc.workbook.activeSheetId !== sheetId) {
         updateWorkbook((wb) => ({ ...wb, activeSheetId: sheetId }), false);
@@ -6636,12 +6679,12 @@ export default function App() {
       setSelectedCols([]);
       setSelectedRows([]);
       setSelection({ start: { row, col }, end: { row, col } });
-      window.setTimeout(() => {
+      const outerTimer = window.setTimeout(() => {
         const key = cellKey(row, col);
         const el = document.querySelector(`[data-cell="${key}"]`);
         if (el) {
           el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
-          window.setTimeout(() => {
+          const innerTimer = window.setTimeout(() => {
             const refreshed = document.querySelector(`[data-cell="${key}"]`);
             setActiveCommentTarget({
               sheetId,
@@ -6650,6 +6693,7 @@ export default function App() {
               rect: refreshed ? refreshed.getBoundingClientRect() : getCellRectOrFallback(row, col),
             });
           }, 160);
+          commentJumpTimersRef.current.push(innerTimer);
         } else {
           setActiveCommentTarget({
             sheetId,
@@ -6659,8 +6703,9 @@ export default function App() {
           });
         }
       }, 40);
+      commentJumpTimersRef.current.push(outerTimer);
     },
-    [doc, clearCommentHoverTimers, updateWorkbook, getCellRectOrFallback],
+    [doc, clearCommentHoverTimers, clearCommentJumpTimers, updateWorkbook, getCellRectOrFallback],
   );
 
   const handleToggleCommentsPanel = useCallback(() => {
@@ -7751,6 +7796,8 @@ export default function App() {
           }),
         };
       });
+      setActiveCommentTarget(null);
+      setHoverCommentTarget(null);
     },
     [updateWorkbook],
   );
@@ -7888,6 +7935,8 @@ export default function App() {
           }),
         };
       });
+      setActiveCommentTarget(null);
+      setHoverCommentTarget(null);
       setSelectedRows([]);
       setSelection((prev) => ({
         start: { row: Math.min(prev.start.row, nextRowCount - 1), col: prev.start.col },
@@ -7979,6 +8028,8 @@ export default function App() {
           }),
         };
       });
+      setActiveCommentTarget(null);
+      setHoverCommentTarget(null);
     },
     [updateWorkbook],
   );
@@ -8124,6 +8175,8 @@ export default function App() {
           }),
         };
       });
+      setActiveCommentTarget(null);
+      setHoverCommentTarget(null);
       setSelectedCols([]);
       setSelection((prev) => ({
         start: { row: prev.start.row, col: Math.min(prev.start.col, nextColCountMax - 1) },
@@ -8222,15 +8275,46 @@ export default function App() {
             nextCells[k] = v;
           }
         }
+        const rowRemap = new Map<number, number>();
         snapshot.forEach((item, idx) => {
           const targetRow = startRow + idx;
+          if (item.origRow !== targetRow) {
+            rowRemap.set(item.origRow, targetRow);
+          }
           for (const [colStr, data] of Object.entries(item.rowMap)) {
             nextCells[cellKey(targetRow, Number(colStr))] = data;
           }
         });
 
-        return { ...sheet, cells: nextCells };
+        let nextComments = sheet.comments;
+        if (sheet.comments && rowRemap.size > 0) {
+          const updatedComments: Record<string, CellCommentThread> = {};
+          let movedAny = false;
+          for (const [k, thread] of Object.entries(sheet.comments)) {
+            const ref = parseCellRef(k);
+            if (ref && ref.row >= startRow && ref.row <= maxRow) {
+              const targetRow = rowRemap.get(ref.row);
+              if (targetRow !== undefined) {
+                updatedComments[cellKey(targetRow, ref.col)] = thread;
+                movedAny = true;
+                continue;
+              }
+            }
+            updatedComments[k] = thread;
+          }
+          if (movedAny) {
+            nextComments = updatedComments;
+          }
+        }
+
+        return {
+          ...sheet,
+          cells: nextCells,
+          ...(sheet.comments !== undefined ? { comments: nextComments } : {}),
+        };
       });
+      setActiveCommentTarget(null);
+      setHoverCommentTarget(null);
       showToast(`Sorted column ${colIndexToLetter(sortCol)} ${asc ? 'A–Z' : 'Z–A'}`);
     },
     [activeSheet, evaluated, showToast, updateActiveSheet],

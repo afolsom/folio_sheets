@@ -985,14 +985,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             const targetSheet = dataSheets.find((s) => s.id === slot.sheetId);
             const matchedChart = targetSheet?.charts?.find((c) => c.id === slot.chartId);
             if (matchedChart) {
-              for (const sid of collectChartReferencedSheetIds(matchedChart, workbook)) {
+              for (const sid of collectChartReferencedSheetIds(matchedChart, dataWorkbook)) {
                 needed.add(sid);
               }
             }
           }
         } else if (slot.kind === 'inline-chart') {
           needed.add(slot.sourceSheetId);
-          for (const sid of collectChartReferencedSheetIds(slot.chart, workbook)) {
+          for (const sid of collectChartReferencedSheetIds(slot.chart, dataWorkbook)) {
             needed.add(sid);
           }
         } else if (slot.kind === 'inline-pivot') {
@@ -1028,7 +1028,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const prev = evalCacheRef.current;
     const dataUnchanged =
       prev !== null &&
-      prev.namedRanges === workbook.namedRanges &&
+      prev.namedRanges === dataWorkbook.namedRanges &&
       prev.deps.length === dataSheets.length &&
       dataSheets.every((s, idx) => {
         const p = prev.deps[idx];
@@ -1047,7 +1047,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let changed = !dataUnchanged;
     for (const s of dataSheets) {
       if (needed.has(s.id) && !cache.has(s.id)) {
-        cache.set(s.id, evaluateSheetWithSpills(s, workbook).values);
+        cache.set(s.id, evaluateSheetWithSpills(s, dataWorkbook).values);
         changed = true;
       }
     }
@@ -1057,7 +1057,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
 
     evalCacheRef.current = {
-      namedRanges: workbook.namedRanges,
+      namedRanges: dataWorkbook.namedRanges,
       deps: dataSheets.map((s) => ({
         id: s.id,
         name: s.name,
@@ -1071,7 +1071,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
     return cache;
   }, [
-    workbook,
+    dataWorkbook,
     dataSheets,
     activeInsight.slots,
     dashboardFilters,

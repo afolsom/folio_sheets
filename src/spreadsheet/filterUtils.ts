@@ -1,5 +1,5 @@
 import { cellKey, formatDisplayValue, isErrorValue } from './formulaEngine';
-import type { CellData, EvalValue, SheetAutoFilter, SheetData } from './types';
+import type { CellCommentThread, CellData, EvalValue, SheetAutoFilter, SheetData } from './types';
 
 export interface FilterOption {
   value: string;
@@ -143,14 +143,14 @@ export function sortAutoFilterRange(
   const endDataRow = Math.min(maxRow, sheet.rowCount - 1);
   if (endDataRow <= startDataRow) return sheet;
 
-  const snapshot: Array<{ val: EvalValue; rowMap: Record<number, CellData> }> = [];
+  const snapshot: Array<{ origRow: number; val: EvalValue; rowMap: Record<number, CellData> }> = [];
   for (let r = startDataRow; r <= endDataRow; r++) {
     const rowMap: Record<number, CellData> = {};
     for (let c = minCol; c <= maxCol; c++) {
       const cell = sheet.cells[cellKey(r, c)];
       if (cell) rowMap[c] = cell;
     }
-    snapshot.push({ val: evaluated[cellKey(r, sortCol)] ?? null, rowMap });
+    snapshot.push({ origRow: r, val: evaluated[cellKey(r, sortCol)] ?? null, rowMap });
   }
 
   snapshot.sort((a, b) => {
@@ -182,12 +182,44 @@ export function sortAutoFilterRange(
       delete nextCells[cellKey(r, c)];
     }
   }
+  const rowRemap = new Map<number, number>();
   snapshot.forEach((item, idx) => {
     const targetRow = startDataRow + idx;
+    if (item.origRow !== targetRow) {
+      rowRemap.set(item.origRow, targetRow);
+    }
     for (const [colStr, data] of Object.entries(item.rowMap)) {
       nextCells[cellKey(targetRow, Number(colStr))] = data;
     }
   });
 
-  return { ...sheet, cells: nextCells };
+  let nextComments = sheet.comments;
+  if (sheet.comments && rowRemap.size > 0) {
+    const movedComments: Array<{ key: string; thread: CellCommentThread }> = [];
+    const removedKeys: string[] = [];
+    for (let r = startDataRow; r <= endDataRow; r++) {
+      const targetRow = rowRemap.get(r);
+      if (targetRow === undefined) continue;
+      for (let c = minCol; c <= maxCol; c++) {
+        const k = cellKey(r, c);
+        const thread = sheet.comments[k];
+        if (thread) {
+          removedKeys.push(k);
+          movedComments.push({ key: cellKey(targetRow, c), thread });
+        }
+      }
+    }
+    if (removedKeys.length > 0) {
+      const updated: Record<string, CellCommentThread> = { ...sheet.comments };
+      for (const k of removedKeys) delete updated[k];
+      for (const { key, thread } of movedComments) updated[key] = thread;
+      nextComments = updated;
+    }
+  }
+
+  return {
+    ...sheet,
+    cells: nextCells,
+    ...(sheet.comments !== undefined ? { comments: nextComments } : {}),
+  };
 }

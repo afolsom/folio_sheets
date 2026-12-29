@@ -1,5 +1,7 @@
+import { sanitizeSheetComments } from './commentUtils';
 import { sanitizeWorkbookDropdowns } from './dropdownUtils';
 import { parseCellRef } from './formulaEngine';
+import { sanitizeNamedRanges } from './namedRangeUtils';
 import type { SelectionRange, SheetData, WorkbookData } from './types';
 
 export const SHARE_PROTOCOL_SCHEME = 'web+foliosheets';
@@ -167,24 +169,30 @@ export async function decodeSnapshotPayload(encoded: string): Promise<ShareSnaps
   const fileType: 'workbook' | 'csv' | 'tsv' =
     parsed.fileType === 'csv' || parsed.fileType === 'tsv' ? parsed.fileType : 'workbook';
 
-  const sheets: SheetData[] = parsed.workbook.sheets.map((s) => ({
-    ...s,
-    rowCount: Math.max(1, Math.min(5000, Math.round(s.rowCount))),
-    colCount: Math.max(1, Math.min(200, Math.round(s.colCount))),
-    colWidths: s.colWidths && typeof s.colWidths === 'object' ? s.colWidths : {},
-    rowHeights: s.rowHeights && typeof s.rowHeights === 'object' ? s.rowHeights : {},
-    frozenRows:
-      typeof s.frozenRows === 'number' && Number.isFinite(s.frozenRows)
-        ? Math.max(0, Math.floor(s.frozenRows))
-        : 0,
-    ...(typeof s.frozenCols === 'number' && Number.isFinite(s.frozenCols) && s.frozenCols > 0
-      ? { frozenCols: Math.max(0, Math.floor(s.frozenCols)) }
-      : {}),
-  }));
+  const sheets: SheetData[] = parsed.workbook.sheets.map((s) => {
+    const comments = sanitizeSheetComments(s.comments);
+    return {
+      ...s,
+      rowCount: Math.max(1, Math.min(5000, Math.round(s.rowCount))),
+      colCount: Math.max(1, Math.min(200, Math.round(s.colCount))),
+      colWidths: s.colWidths && typeof s.colWidths === 'object' ? s.colWidths : {},
+      rowHeights: s.rowHeights && typeof s.rowHeights === 'object' ? s.rowHeights : {},
+      frozenRows:
+        typeof s.frozenRows === 'number' && Number.isFinite(s.frozenRows)
+          ? Math.max(0, Math.floor(s.frozenRows))
+          : 0,
+      ...(typeof s.frozenCols === 'number' && Number.isFinite(s.frozenCols) && s.frozenCols > 0
+        ? { frozenCols: Math.max(0, Math.floor(s.frozenCols)) }
+        : {}),
+      ...(comments ? { comments } : { comments: undefined }),
+    };
+  });
 
   const activeSheetId = sheets.some((s) => s.id === parsed.workbook?.activeSheetId)
     ? parsed.workbook.activeSheetId
     : sheets[0].id;
+  const validSheetIds = new Set(sheets.map((s) => s.id));
+  const namedRanges = sanitizeNamedRanges(parsed.workbook.namedRanges, validSheetIds);
 
   return {
     v: 1,
@@ -206,6 +214,7 @@ export async function decodeSnapshotPayload(encoded: string): Promise<ShareSnaps
         const dropdowns = sanitizeWorkbookDropdowns(parsed.workbook.dropdowns);
         return dropdowns.length > 0 ? { dropdowns } : {};
       })(),
+      ...(namedRanges.length > 0 ? { namedRanges } : {}),
     },
     ...(typeof parsed.sheet === 'string' && parsed.sheet.trim()
       ? { sheet: parsed.sheet.trim() }

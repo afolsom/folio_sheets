@@ -516,12 +516,12 @@ export const FORMULA_DOCS: FormulaDoc[] = [
   {
     name: 'FLATTEN',
     category: 'Dynamic Array',
-    summary: 'Stacks all values from one or more ranges into a single column.',
-    example: '=FLATTEN(A1:B3, C1:C5)',
+    summary: 'Stacks all values from one or more ranges or nested {...} array literals into a single column (uneven rows inside {...} pad with #N/A).',
+    example: '=FLATTEN({{1, 2}, {3, 4}}, A1:B3)',
     repeatGroupSize: 1,
     params: [
-      { name: 'range1', desc: 'First range or array to flatten' },
-      { name: 'range2', desc: 'Additional ranges to append', optional: true, repeatable: true },
+      { name: 'range1', desc: 'First range or array literal to flatten' },
+      { name: 'range2', desc: 'Additional ranges or array literals to append', optional: true, repeatable: true },
     ],
   },
   {

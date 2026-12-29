@@ -1,7 +1,7 @@
 import { cellKey } from './formulaEngine';
 import { rangesOverlap } from './mergeUtils';
 import { getPivotBounds } from './pivotTableUtils';
-import type { CellAddress, CellData, NormalizedRange, SheetData } from './types';
+import type { CellAddress, CellCommentThread, CellData, NormalizedRange, SheetData } from './types';
 
 export interface MoveRangeResult {
   ok: true;
@@ -151,6 +151,52 @@ export function moveSheetRange(
     cells[cellKey(dest.minRow + dr, dest.minCol + dc)] = cell;
   });
 
+  // 4) Move any cell comments contained in the source range and clear overwritten destination comments
+  let nextComments = sheet.comments;
+  if (sheet.comments) {
+    const commentSnapshot = new Map<string, CellCommentThread>();
+    let touched = false;
+    for (let r = src.minRow; r <= src.maxRow; r++) {
+      for (let c = src.minCol; c <= src.maxCol; c++) {
+        const k = cellKey(r, c);
+        const thread = sheet.comments[k];
+        if (thread) {
+          commentSnapshot.set(`${r - src.minRow}:${c - src.minCol}`, thread);
+          touched = true;
+        }
+      }
+    }
+    if (!touched) {
+      for (let r = dest.minRow; r <= dest.maxRow; r++) {
+        for (let c = dest.minCol; c <= dest.maxCol; c++) {
+          if (sheet.comments[cellKey(r, c)]) {
+            touched = true;
+            break;
+          }
+        }
+        if (touched) break;
+      }
+    }
+    if (touched) {
+      const updatedComments: Record<string, CellCommentThread> = { ...sheet.comments };
+      for (let r = src.minRow; r <= src.maxRow; r++) {
+        for (let c = src.minCol; c <= src.maxCol; c++) {
+          delete updatedComments[cellKey(r, c)];
+        }
+      }
+      for (let r = dest.minRow; r <= dest.maxRow; r++) {
+        for (let c = dest.minCol; c <= dest.maxCol; c++) {
+          delete updatedComments[cellKey(r, c)];
+        }
+      }
+      commentSnapshot.forEach((thread, relKey) => {
+        const [drStr, dcStr] = relKey.split(':');
+        updatedComments[cellKey(dest.minRow + Number(drStr), dest.minCol + Number(dcStr))] = thread;
+      });
+      nextComments = Object.keys(updatedComments).length > 0 ? updatedComments : undefined;
+    }
+  }
+
   const nextMerges = [...survivingMerges, ...movingMerges];
 
   return {
@@ -159,6 +205,9 @@ export function moveSheetRange(
     sheet: {
       ...sheet,
       cells,
+      ...(sheet.comments !== undefined || nextComments !== undefined
+        ? { comments: nextComments }
+        : {}),
       ...(existingMerges.length > 0 || nextMerges.length > 0
         ? { merges: nextMerges.length > 0 ? nextMerges : undefined }
         : {}),
