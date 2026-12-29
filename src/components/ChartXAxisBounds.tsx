@@ -1,12 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { SheetChart } from '../spreadsheet/types';
 
-interface ChartXAxisBoundsProps {
-  draft: SheetChart;
-  onChange: React.Dispatch<React.SetStateAction<SheetChart>>;
-  idPrefix: string;
-}
-
 function parseOptionalNumber(raw: string): number | undefined {
   const trimmed = raw.trim();
   if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') {
@@ -16,102 +10,78 @@ function parseOptionalNumber(raw: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-export const ChartXAxisBounds: React.FC<ChartXAxisBoundsProps> = ({
-  draft,
-  onChange,
+interface AxisBoundsControlProps {
+  idPrefix: string;
+  label: string;
+  minValue?: number;
+  maxValue?: number;
+  chartId: string;
+  strictOrder: boolean;
+  helperText: string;
+  errorText: string;
+  onChangeMin: (val: number | undefined) => void;
+  onChangeMax: (val: number | undefined) => void;
+  onReset: () => void;
+}
+
+const AxisBoundsControl: React.FC<AxisBoundsControlProps> = ({
   idPrefix,
+  label,
+  minValue,
+  maxValue,
+  chartId,
+  strictOrder,
+  helperText,
+  errorText,
+  onChangeMin,
+  onChangeMax,
+  onReset,
 }) => {
-  const isHorizontalBar = draft.type === 'bar' || draft.type === 'stacked-bar';
   const [minText, setMinText] = useState<string>(() =>
-    typeof draft.xAxisMin === 'number' && Number.isFinite(draft.xAxisMin)
-      ? String(draft.xAxisMin)
-      : '',
+    typeof minValue === 'number' && Number.isFinite(minValue) ? String(minValue) : '',
   );
   const [maxText, setMaxText] = useState<string>(() =>
-    typeof draft.xAxisMax === 'number' && Number.isFinite(draft.xAxisMax)
-      ? String(draft.xAxisMax)
-      : '',
+    typeof maxValue === 'number' && Number.isFinite(maxValue) ? String(maxValue) : '',
   );
 
   // Sync text inputs when switching charts or when draft bounds are cleared/reset externally
   useEffect(() => {
-    const extMin =
-      typeof draft.xAxisMin === 'number' && Number.isFinite(draft.xAxisMin)
-        ? String(draft.xAxisMin)
-        : '';
+    const extMin = typeof minValue === 'number' && Number.isFinite(minValue) ? String(minValue) : '';
     setMinText((prev) => {
       const parsedPrev = parseOptionalNumber(prev);
-      if (parsedPrev === draft.xAxisMin) return prev;
+      if (parsedPrev === minValue) return prev;
       return extMin;
     });
-  }, [draft.id, draft.xAxisMin]);
+  }, [chartId, minValue]);
 
   useEffect(() => {
-    const extMax =
-      typeof draft.xAxisMax === 'number' && Number.isFinite(draft.xAxisMax)
-        ? String(draft.xAxisMax)
-        : '';
+    const extMax = typeof maxValue === 'number' && Number.isFinite(maxValue) ? String(maxValue) : '';
     setMaxText((prev) => {
       const parsedPrev = parseOptionalNumber(prev);
-      if (parsedPrev === draft.xAxisMax) return prev;
+      if (parsedPrev === maxValue) return prev;
       return extMax;
     });
-  }, [draft.id, draft.xAxisMax]);
+  }, [chartId, maxValue]);
 
-  const hasAnyBound = draft.xAxisMin !== undefined || draft.xAxisMax !== undefined || minText !== '' || maxText !== '';
+  const hasAnyBound =
+    minValue !== undefined || maxValue !== undefined || minText !== '' || maxText !== '';
   const invalidBounds =
-    typeof draft.xAxisMin === 'number' &&
-    typeof draft.xAxisMax === 'number' &&
-    (isHorizontalBar ? draft.xAxisMin >= draft.xAxisMax : draft.xAxisMin > draft.xAxisMax);
-
-  const handleMinChange = (value: string) => {
-    setMinText(value);
-    const parsed = parseOptionalNumber(value);
-    onChange((prev) => {
-      if (parsed === undefined) {
-        if (prev.xAxisMin === undefined) return prev;
-        const { xAxisMin: _omit, ...rest } = prev;
-        void _omit;
-        return rest;
-      }
-      return { ...prev, xAxisMin: parsed };
-    });
-  };
-
-  const handleMaxChange = (value: string) => {
-    setMaxText(value);
-    const parsed = parseOptionalNumber(value);
-    onChange((prev) => {
-      if (parsed === undefined) {
-        if (prev.xAxisMax === undefined) return prev;
-        const { xAxisMax: _omit, ...rest } = prev;
-        void _omit;
-        return rest;
-      }
-      return { ...prev, xAxisMax: parsed };
-    });
-  };
-
-  const handleReset = () => {
-    setMinText('');
-    setMaxText('');
-    onChange((prev) => {
-      if (prev.xAxisMin === undefined && prev.xAxisMax === undefined) return prev;
-      const { xAxisMin: _omitMin, xAxisMax: _omitMax, ...rest } = prev;
-      void _omitMin;
-      void _omitMax;
-      return rest;
-    });
-  };
+    typeof minValue === 'number' &&
+    typeof maxValue === 'number' &&
+    (strictOrder ? minValue >= maxValue : minValue > maxValue);
 
   return (
     <div className="col-span-2 mt-1">
       <div className="flex items-center justify-between mb-1">
-        <span className="text-[11px] font-medium text-slate-500">X-axis range</span>
+        <span className="text-[11px] font-medium text-slate-500">{label}</span>
         {hasAnyBound && (
           <button
             type="button"
-            onClick={handleReset}
+            onClick={() => {
+              setMinText('');
+              setMaxText('');
+              onReset();
+            }}
             className="text-[10px] font-medium text-[#0D6E52] hover:underline cursor-pointer"
           >
             Reset to auto
@@ -120,18 +90,19 @@ export const ChartXAxisBounds: React.FC<ChartXAxisBoundsProps> = ({
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div>
-          <label
-            htmlFor={`${idPrefix}-xmin`}
-            className="sr-only"
-          >
-            X-axis min
+          <label htmlFor={`${idPrefix}-min`} className="sr-only">
+            {label} min
           </label>
           <input
-            id={`${idPrefix}-xmin`}
+            id={`${idPrefix}-min`}
             type="text"
             inputMode="decimal"
             value={minText}
-            onChange={(e) => handleMinChange(e.target.value)}
+            onChange={(e) => {
+              const value = e.target.value;
+              setMinText(value);
+              onChangeMin(parseOptionalNumber(value));
+            }}
             placeholder="Min (auto)"
             className={`w-full rounded-lg border bg-slate-50/70 px-2 py-1 text-base sm:text-xs tabular-nums text-slate-900 outline-none focus:bg-white ${
               invalidBounds
@@ -141,18 +112,19 @@ export const ChartXAxisBounds: React.FC<ChartXAxisBoundsProps> = ({
           />
         </div>
         <div>
-          <label
-            htmlFor={`${idPrefix}-xmax`}
-            className="sr-only"
-          >
-            X-axis max
+          <label htmlFor={`${idPrefix}-max`} className="sr-only">
+            {label} max
           </label>
           <input
-            id={`${idPrefix}-xmax`}
+            id={`${idPrefix}-max`}
             type="text"
             inputMode="decimal"
             value={maxText}
-            onChange={(e) => handleMaxChange(e.target.value)}
+            onChange={(e) => {
+              const value = e.target.value;
+              setMaxText(value);
+              onChangeMax(parseOptionalNumber(value));
+            }}
             placeholder="Max (auto)"
             className={`w-full rounded-lg border bg-slate-50/70 px-2 py-1 text-base sm:text-xs tabular-nums text-slate-900 outline-none focus:bg-white ${
               invalidBounds
@@ -163,18 +135,115 @@ export const ChartXAxisBounds: React.FC<ChartXAxisBoundsProps> = ({
         </div>
       </div>
       {invalidBounds ? (
-        <p className="mt-1 text-[10px] text-red-600">
-          {isHorizontalBar
-            ? 'X-axis min must be less than max.'
-            : 'X-axis min must be less than or equal to max.'}
-        </p>
+        <p className="mt-1 text-[10px] text-red-600">{errorText}</p>
       ) : (
-        <p className="mt-1 text-[10px] text-slate-400">
-          {isHorizontalBar
-            ? 'Set numeric bounds to zoom the horizontal value axis.'
-            : 'Filters numeric categories, or 1-based position for text labels.'}
-        </p>
+        <p className="mt-1 text-[10px] text-slate-400">{helperText}</p>
       )}
     </div>
+  );
+};
+
+interface ChartYAxisBoundsProps {
+  draft: SheetChart;
+  hasRightAxis: boolean;
+  onChange: React.Dispatch<React.SetStateAction<SheetChart>>;
+  idPrefix: string;
+}
+
+export const ChartYAxisBounds: React.FC<ChartYAxisBoundsProps> = ({
+  draft,
+  hasRightAxis,
+  onChange,
+  idPrefix,
+}) => {
+  return (
+    <>
+      <AxisBoundsControl
+        idPrefix={`${idPrefix}-y`}
+        label={hasRightAxis ? 'Left Y-axis range' : 'Y-axis range'}
+        minValue={draft.yAxisMin}
+        maxValue={draft.yAxisMax}
+        chartId={draft.id}
+        strictOrder
+        helperText="Set numeric bounds to zoom the vertical value axis."
+        errorText="Y-axis min must be less than max."
+        onChangeMin={(parsed) =>
+          onChange((prev) => {
+            if (parsed === undefined) {
+              if (prev.yAxisMin === undefined) return prev;
+              const { yAxisMin: _omit, ...rest } = prev;
+              void _omit;
+              return rest;
+            }
+            return { ...prev, yAxisMin: parsed };
+          })
+        }
+        onChangeMax={(parsed) =>
+          onChange((prev) => {
+            if (parsed === undefined) {
+              if (prev.yAxisMax === undefined) return prev;
+              const { yAxisMax: _omit, ...rest } = prev;
+              void _omit;
+              return rest;
+            }
+            return { ...prev, yAxisMax: parsed };
+          })
+        }
+        onReset={() =>
+          onChange((prev) => {
+            if (prev.yAxisMin === undefined && prev.yAxisMax === undefined) return prev;
+            const { yAxisMin: _omitMin, yAxisMax: _omitMax, ...rest } = prev;
+            void _omitMin;
+            void _omitMax;
+            return rest;
+          })
+        }
+      />
+      {hasRightAxis && (
+        <AxisBoundsControl
+          idPrefix={`${idPrefix}-yright`}
+          label="Right Y-axis range"
+          minValue={draft.yRightAxisMin}
+          maxValue={draft.yRightAxisMax}
+          chartId={draft.id}
+          strictOrder
+          helperText="Set numeric bounds for the secondary right Y-axis."
+          errorText="Right Y-axis min must be less than max."
+          onChangeMin={(parsed) =>
+            onChange((prev) => {
+              if (parsed === undefined) {
+                if (prev.yRightAxisMin === undefined) return prev;
+                const { yRightAxisMin: _omit, ...rest } = prev;
+                void _omit;
+                return rest;
+              }
+              return { ...prev, yRightAxisMin: parsed };
+            })
+          }
+          onChangeMax={(parsed) =>
+            onChange((prev) => {
+              if (parsed === undefined) {
+                if (prev.yRightAxisMax === undefined) return prev;
+                const { yRightAxisMax: _omit, ...rest } = prev;
+                void _omit;
+                return rest;
+              }
+              return { ...prev, yRightAxisMax: parsed };
+            })
+          }
+          onReset={() =>
+            onChange((prev) => {
+              if (prev.yRightAxisMin === undefined && prev.yRightAxisMax === undefined) {
+                return prev;
+              }
+              const { yRightAxisMin: _omitMin, yRightAxisMax: _omitMax, ...rest } = prev;
+              void _omitMin;
+              void _omitMax;
+              return rest;
+            })
+          }
+        />
+      )}
+    </>
   );
 };

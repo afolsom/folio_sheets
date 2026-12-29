@@ -78,22 +78,26 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
   const plotClipId = `chart-plot-clip-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const scale = useMemo(
-    () =>
-      computeNiceAxisScale(dataset.minValue, dataset.maxValue, 5, {
-        min: chart.xAxisMin,
-        max: chart.xAxisMax,
-      }),
-    [dataset.minValue, dataset.maxValue, chart.xAxisMin, chart.xAxisMax],
+    () => computeNiceAxisScale(dataset.minValue, dataset.maxValue, 5),
+    [dataset.minValue, dataset.maxValue],
   );
 
   const leftScale = useMemo(
-    () => computeNiceAxisScale(dataset.leftMinValue, dataset.leftMaxValue, 5),
-    [dataset.leftMinValue, dataset.leftMaxValue],
+    () =>
+      computeNiceAxisScale(dataset.leftMinValue, dataset.leftMaxValue, 5, {
+        min: chart.yAxisMin,
+        max: chart.yAxisMax,
+      }),
+    [dataset.leftMinValue, dataset.leftMaxValue, chart.yAxisMin, chart.yAxisMax],
   );
 
   const rightScale = useMemo(
-    () => computeNiceAxisScale(dataset.rightMinValue, dataset.rightMaxValue, 5),
-    [dataset.rightMinValue, dataset.rightMaxValue],
+    () =>
+      computeNiceAxisScale(dataset.rightMinValue, dataset.rightMaxValue, 5, {
+        min: chart.yRightAxisMin,
+        max: chart.yRightAxisMax,
+      }),
+    [dataset.rightMinValue, dataset.rightMaxValue, chart.yRightAxisMin, chart.yRightAxisMax],
   );
 
   const pieColors = useMemo(
@@ -116,11 +120,6 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
   }, [dataset, pieColors]);
 
   if (!dataset.hasData) {
-    const hasXFilter =
-      chart.type !== 'bar' &&
-      chart.type !== 'stacked-bar' &&
-      chart.type !== 'pie' &&
-      (chart.xAxisMin !== undefined || chart.xAxisMax !== undefined);
     return (
       <div
         className={`flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/70 text-center ${
@@ -128,14 +127,12 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
         }`}
       >
         <p className={`${compact ? 'text-xs' : 'text-sm'} font-medium text-slate-700`}>
-          {hasXFilter ? 'No data in this X-axis range' : 'No numeric data in this range'}
+          No numeric data in this range
         </p>
         <p className={`mt-1 ${compact ? 'text-[11px]' : 'text-xs'} text-slate-500 max-w-[260px]`}>
-          {hasXFilter
-            ? 'Adjust or reset the X-axis min/max bounds to show more points.'
-            : compact
-              ? 'Update the cells or edit the chart range.'
-              : 'Select a range with numbers (for example, labels in column A and values in column B).'}
+          {compact
+            ? 'Update the cells or edit the chart range.'
+            : 'Select a range with numbers (for example, labels in column A and values in column B).'}
         </p>
         {emptyAction && <div className="mt-2.5">{emptyAction}</div>}
       </div>
@@ -436,23 +433,25 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                 ? `${linePath} L ${points[points.length - 1].x} ${zeroY} L ${points[0].x} ${zeroY} Z`
                 : '';
 
+            const axisScale = series.yAxis === 'right' ? rightScale : leftScale;
             return (
               <g key={`${kind}-${series.id ?? series.name}-${sIdx}`}>
-                {kind === 'area' && (
-                  <path d={areaPath} fill={series.color} fillOpacity={0.14} pointerEvents="none" />
-                )}
-                <path
-                  d={linePath}
-                  fill="none"
-                  stroke={series.color}
-                  strokeWidth={2.5}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                  pointerEvents="none"
-                />
-                {points.map((p, i) => (
-                  <g key={i}>
+                <g clipPath={`url(#${plotClipId})`}>
+                  {kind === 'area' && (
+                    <path d={areaPath} fill={series.color} fillOpacity={0.14} pointerEvents="none" />
+                  )}
+                  <path
+                    d={linePath}
+                    fill="none"
+                    stroke={series.color}
+                    strokeWidth={2.5}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    pointerEvents="none"
+                  />
+                  {points.map((p, i) => (
                     <circle
+                      key={i}
                       cx={p.x}
                       cy={p.y}
                       r={4}
@@ -463,7 +462,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                       onMouseMove={() =>
                         setTip(
                           p.x,
-                          p.y,
+                          Math.max(padTop, Math.min(padTop + plotH, p.y)),
                           p.cat,
                           formatTooltipValue(p.val),
                           series.color,
@@ -472,10 +471,16 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                         )
                       }
                     />
-                    {chart.showValues && (
+                  ))}
+                </g>
+                {chart.showValues &&
+                  points.map((p, i) => {
+                    if (p.val < axisScale.min || p.val > axisScale.max) return null;
+                    return (
                       <text
+                        key={`lv-${i}`}
                         x={p.x}
-                        y={p.y - 9}
+                        y={Math.max(padTop + 10, p.y - 9)}
                         textAnchor="middle"
                         fontSize={10}
                         fontWeight={500}
@@ -484,15 +489,19 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                       >
                         {formatAxisTick(p.val)}
                       </text>
-                    )}
-                  </g>
-                ))}
+                    );
+                  })}
               </g>
             );
           };
 
           return (
             <g>
+              <defs>
+                <clipPath id={plotClipId}>
+                  <rect x={padLeft} y={padTop} width={plotW} height={plotH} />
+                </clipPath>
+              </defs>
               {/* Horizontal gridlines */}
               {gridScale.ticks.map((tick) => {
                 const y = gridValueToY(tick);
@@ -612,6 +621,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
               {columnSeries.map((entry, colOrderIdx) => {
                 const { s: series, idx: sIdx } = entry;
                 const zeroY = getZeroY(series.yAxis);
+                const axisScale = series.yAxis === 'right' ? rightScale : leftScale;
                 return (
                   <g key={`col-${series.id ?? series.name}-${sIdx}`}>
                     {series.values.map((val, cIdx) => {
@@ -621,9 +631,12 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                       const yTop = val >= 0 ? getY(series.yAxis, val) : zeroY;
                       const yBot = val >= 0 ? zeroY : getY(series.yAxis, val);
                       const bh = Math.max(1.5, yBot - yTop);
+                      const valInRange = val >= axisScale.min && val <= axisScale.max;
+                      const tipY = Math.max(padTop, Math.min(padTop + plotH, val >= 0 ? yTop : yBot));
                       return (
                         <g key={`${sIdx}-${cIdx}`}>
                           <rect
+                            clipPath={`url(#${plotClipId})`}
                             x={bx}
                             y={yTop}
                             width={barW}
@@ -634,7 +647,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                             onMouseMove={() =>
                               setTip(
                                 bx + barW / 2,
-                                yTop,
+                                tipY,
                                 dataset.categories[cIdx],
                                 formatTooltipValue(val),
                                 series.color,
@@ -643,10 +656,10 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                               )
                             }
                           />
-                          {chart.showValues && (
+                          {chart.showValues && valInRange && (
                             <text
                               x={bx + barW / 2}
-                              y={val >= 0 ? yTop - 5 : yBot + 12}
+                              y={val >= 0 ? Math.max(padTop + 10, yTop - 5) : Math.min(padTop + plotH - 2, yBot + 12)}
                               textAnchor="middle"
                               fontSize={10}
                               fontWeight={500}

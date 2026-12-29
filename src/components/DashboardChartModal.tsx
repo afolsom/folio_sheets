@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChartXAxisBounds } from './ChartXAxisBounds';
+import { ChartYAxisBounds } from './ChartXAxisBounds';
 import {
   ACCENT_SWATCHES,
   CHART_PALETTES,
@@ -932,7 +932,14 @@ export const DashboardChartModal: React.FC<DashboardChartModalProps> = ({
                     />
                   </div>
                 )}
-                <ChartXAxisBounds draft={draft} onChange={setDraft} idPrefix="dash-chart" />
+                {draft.type !== 'bar' && draft.type !== 'stacked-bar' && (
+                  <ChartYAxisBounds
+                    draft={draft}
+                    hasRightAxis={dataset.hasRightAxis}
+                    onChange={setDraft}
+                    idPrefix="dash-chart"
+                  />
+                )}
               </section>
             )}
 

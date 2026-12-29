@@ -294,48 +294,6 @@ function finalizeDataset(
   };
 }
 
-function applyCategoryXAxisBounds(
-  categories: string[],
-  series: ChartSeries[],
-  xAxisMin?: number,
-  xAxisMax?: number,
-): { categories: string[]; series: ChartSeries[] } {
-  const hasMin = typeof xAxisMin === 'number' && Number.isFinite(xAxisMin);
-  const hasMax = typeof xAxisMax === 'number' && Number.isFinite(xAxisMax);
-  if (!hasMin && !hasMax) return { categories, series };
-  if (hasMin && hasMax && xAxisMin! > xAxisMax!) return { categories, series };
-
-  const parsedNums = categories.map((cat) => {
-    const trimmed = cat.trim();
-    if (!trimmed) return null;
-    const cleaned = trimmed.replace(/[$€£¥₹,\s]/g, '');
-    if (!cleaned || cleaned.endsWith('%')) return null;
-    const n = Number(cleaned);
-    return Number.isFinite(n) ? n : null;
-  });
-  const allNumeric = categories.length > 0 && parsedNums.every((n) => n !== null);
-
-  const keptIndices: number[] = [];
-  for (let i = 0; i < categories.length; i++) {
-    const coord = allNumeric ? (parsedNums[i] as number) : i + 1;
-    if (hasMin && coord < xAxisMin!) continue;
-    if (hasMax && coord > xAxisMax!) continue;
-    keptIndices.push(i);
-  }
-
-  if (keptIndices.length === categories.length) {
-    return { categories, series };
-  }
-
-  return {
-    categories: keptIndices.map((idx) => categories[idx]),
-    series: series.map((s) => ({
-      ...s,
-      values: keptIndices.map((idx) => (idx < s.values.length ? s.values[idx] : null)),
-    })),
-  };
-}
-
 interface QuickRangeStructure {
   minRow: number;
   maxRow: number;
@@ -751,13 +709,9 @@ export function extractChartDataset(
       };
     });
 
-    const isHorizontalBar = chart.type === 'bar' || chart.type === 'stacked-bar';
-    const filtered = isHorizontalBar || chart.type === 'pie'
-      ? { categories, series }
-      : applyCategoryXAxisBounds(categories, series, chart.xAxisMin, chart.xAxisMax);
     return finalizeDataset(
-      filtered.categories,
-      filtered.series,
+      categories,
+      series,
       chart.type === 'combo',
       chart.type === 'stacked-bar',
     );
@@ -860,13 +814,9 @@ export function extractChartDataset(
       s.values = keptIndices.map((idx) => (idx < s.values.length ? s.values[idx] : null));
     }
 
-    const isHorizontalBar = chart.type === 'bar' || chart.type === 'stacked-bar';
-    const filtered = isHorizontalBar || chart.type === 'pie'
-      ? { categories, series }
-      : applyCategoryXAxisBounds(categories, series, chart.xAxisMin, chart.xAxisMax);
     return finalizeDataset(
-      filtered.categories,
-      filtered.series,
+      categories,
+      series,
       chart.type === 'combo',
       chart.type === 'stacked-bar',
     );
@@ -986,13 +936,9 @@ export function extractChartDataset(
     }
   }
 
-  const isHorizontalBar = chart.type === 'bar' || chart.type === 'stacked-bar';
-  const filtered = isHorizontalBar || chart.type === 'pie'
-    ? { categories, series }
-    : applyCategoryXAxisBounds(categories, series, chart.xAxisMin, chart.xAxisMax);
   return finalizeDataset(
-    filtered.categories,
-    filtered.series,
+    categories,
+    series,
     chart.type === 'combo',
     chart.type === 'stacked-bar',
   );

@@ -3734,19 +3734,35 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                       }
                     }
                     if (
-                      next.xAxisMin !== undefined &&
-                      (typeof next.xAxisMin !== 'number' || !Number.isFinite(next.xAxisMin))
+                      next.yAxisMin !== undefined &&
+                      (typeof next.yAxisMin !== 'number' || !Number.isFinite(next.yAxisMin))
                     ) {
-                      const { xAxisMin: _omitXMin, ...rest } = next;
-                      void _omitXMin;
+                      const { yAxisMin: _omitYMin, ...rest } = next;
+                      void _omitYMin;
                       next = rest;
                     }
                     if (
-                      next.xAxisMax !== undefined &&
-                      (typeof next.xAxisMax !== 'number' || !Number.isFinite(next.xAxisMax))
+                      next.yAxisMax !== undefined &&
+                      (typeof next.yAxisMax !== 'number' || !Number.isFinite(next.yAxisMax))
                     ) {
-                      const { xAxisMax: _omitXMax, ...rest } = next;
-                      void _omitXMax;
+                      const { yAxisMax: _omitYMax, ...rest } = next;
+                      void _omitYMax;
+                      next = rest;
+                    }
+                    if (
+                      next.yRightAxisMin !== undefined &&
+                      (typeof next.yRightAxisMin !== 'number' || !Number.isFinite(next.yRightAxisMin))
+                    ) {
+                      const { yRightAxisMin: _omitYRMin, ...rest } = next;
+                      void _omitYRMin;
+                      next = rest;
+                    }
+                    if (
+                      next.yRightAxisMax !== undefined &&
+                      (typeof next.yRightAxisMax !== 'number' || !Number.isFinite(next.yRightAxisMax))
+                    ) {
+                      const { yRightAxisMax: _omitYRMax, ...rest } = next;
+                      void _omitYRMax;
                       next = rest;
                     }
                     const l = next.layout;

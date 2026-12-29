@@ -200,10 +200,14 @@ export interface SheetChart {
   yLabel?: string;
   /** Optional label for the secondary right Y-axis when any series uses yAxis: 'right' */
   yRightLabel?: string;
-  /** Optional minimum X-axis bound (numeric scale on horizontal bar charts, or category filter on vertical charts) */
-  xAxisMin?: number;
-  /** Optional maximum X-axis bound (numeric scale on horizontal bar charts, or category filter on vertical charts) */
-  xAxisMax?: number;
+  /** Optional minimum left/primary Y-axis bound on vertical cartesian charts */
+  yAxisMin?: number;
+  /** Optional maximum left/primary Y-axis bound on vertical cartesian charts */
+  yAxisMax?: number;
+  /** Optional minimum secondary right Y-axis bound on combo charts */
+  yRightAxisMin?: number;
+  /** Optional maximum secondary right Y-axis bound on combo charts */
+  yRightAxisMax?: number;
   /** Optional floating card position & size over the spreadsheet canvas */
   layout?: ChartLayout;
 }
