@@ -2955,56 +2955,16 @@ export function shiftFormula(formula: string, dRow: number, dCol: number): strin
   return out;
 }
 
-/**
- * Adjusts cell and range references in a formula when rows or columns are deleted
- * from `targetSheetName`. Unlike `shiftFormula` (Fill Handle / Paste), deletion:
- * - shifts references after deleted indices even when locked with `$`
- * - leaves references before deleted indices unchanged
- * - shrinks ranges when rows/cols inside or at the edge are deleted
- * - replaces references with `#REF!` when all target rows/cols are deleted
- * - scopes unqualified refs to `formulaSheetName === targetSheetName` and
- *   explicit `Sheet!` refs to matching sheet names (preserving other sheets' refs)
- */
-export function adjustFormulaForDelete(
+function rewriteFormulaRefsForAxis(
   formula: string,
   axis: 'row' | 'col',
-  deletedIndices: number[],
   targetSheetName: string,
   formulaSheetName: string,
+  remapSingle: (idx: number) => number | null,
+  remapRange: (start: number, end: number) => [number, number] | null,
 ): string {
-  if (!formula.startsWith('=') || deletedIndices.length === 0) return formula;
-
-  const delAsc = Array.from(new Set(deletedIndices)).sort((a, b) => a - b);
-  const delSet = new Set(delAsc);
   const targetLower = targetSheetName.toLowerCase();
   const isSameSheet = formulaSheetName.toLowerCase() === targetLower;
-
-  const countBefore = (idx: number): number => {
-    let lo = 0;
-    let hi = delAsc.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (delAsc[mid] < idx) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
-  };
-
-  const remapSingle = (idx: number): number | null => {
-    if (delSet.has(idx)) return null;
-    return idx - countBefore(idx);
-  };
-
-  const remapRange = (start: number, end: number): [number, number] | null => {
-    const lo = Math.min(start, end);
-    const hi = Math.max(start, end);
-    const deletedInRange = countBefore(hi + 1) - countBefore(lo);
-    const surviving = hi - lo + 1 - deletedInRange;
-    if (surviving <= 0) return null;
-    const newLo = lo - countBefore(lo);
-    const newHi = newLo + surviving - 1;
-    return start <= end ? [newLo, newHi] : [newHi, newLo];
-  };
 
   let out = '=';
   let i = 1;
@@ -3142,6 +3102,100 @@ export function adjustFormulaForDelete(
   }
 
   return out;
+}
+
+/**
+ * Adjusts cell and range references in a formula when rows or columns are deleted
+ * from `targetSheetName`. Unlike `shiftFormula` (Fill Handle / Paste), deletion:
+ * - shifts references after deleted indices even when locked with `$`
+ * - leaves references before deleted indices unchanged
+ * - shrinks ranges when rows/cols inside or at the edge are deleted
+ * - replaces references with `#REF!` when all target rows/cols are deleted
+ * - scopes unqualified refs to `formulaSheetName === targetSheetName` and
+ *   explicit `Sheet!` refs to matching sheet names (preserving other sheets' refs)
+ */
+export function adjustFormulaForDelete(
+  formula: string,
+  axis: 'row' | 'col',
+  deletedIndices: number[],
+  targetSheetName: string,
+  formulaSheetName: string,
+): string {
+  if (!formula.startsWith('=') || deletedIndices.length === 0) return formula;
+
+  const delAsc = Array.from(new Set(deletedIndices)).sort((a, b) => a - b);
+  const delSet = new Set(delAsc);
+
+  const countBefore = (idx: number): number => {
+    let lo = 0;
+    let hi = delAsc.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (delAsc[mid] < idx) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  return rewriteFormulaRefsForAxis(
+    formula,
+    axis,
+    targetSheetName,
+    formulaSheetName,
+    (idx) => (delSet.has(idx) ? null : idx - countBefore(idx)),
+    (start, end) => {
+      const lo = Math.min(start, end);
+      const hi = Math.max(start, end);
+      const deletedInRange = countBefore(hi + 1) - countBefore(lo);
+      const surviving = hi - lo + 1 - deletedInRange;
+      if (surviving <= 0) return null;
+      const newLo = lo - countBefore(lo);
+      const newHi = newLo + surviving - 1;
+      return start <= end ? [newLo, newHi] : [newHi, newLo];
+    },
+  );
+}
+
+/**
+ * Adjusts cell and range references in a formula when `count` rows or columns
+ * are inserted before `insertAt` on `targetSheetName`:
+ * - shifts references at or after `insertAt` down/right by `count` (even when `$`-locked)
+ * - leaves references before `insertAt` unchanged
+ * - expands ranges when `insertAt` falls strictly inside the range
+ * - scopes unqualified refs to `formulaSheetName === targetSheetName` and
+ *   explicit `Sheet!` refs to matching sheet names (preserving other sheets' refs)
+ */
+export function adjustFormulaForInsert(
+  formula: string,
+  axis: 'row' | 'col',
+  insertAt: number,
+  count: number,
+  targetSheetName: string,
+  formulaSheetName: string,
+): string {
+  const n = Math.max(0, Math.floor(count));
+  if (!formula.startsWith('=') || n === 0) return formula;
+
+  return rewriteFormulaRefsForAxis(
+    formula,
+    axis,
+    targetSheetName,
+    formulaSheetName,
+    (idx) => (idx >= insertAt ? idx + n : idx),
+    (start, end) => {
+      const lo = Math.min(start, end);
+      const hi = Math.max(start, end);
+      let newLo = lo;
+      let newHi = hi;
+      if (insertAt <= lo) {
+        newLo = lo + n;
+        newHi = hi + n;
+      } else if (insertAt <= hi) {
+        newHi = hi + n;
+      }
+      return start <= end ? [newLo, newHi] : [newHi, newLo];
+    },
+  );
 }
 
 // --- RFC 4180 CSV / TSV Parser & Serializer ---

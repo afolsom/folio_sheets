@@ -275,6 +275,7 @@ import {
   serializeDelimited,
   serializeWorkbookContent,
   adjustFormulaForDelete,
+  adjustFormulaForInsert,
   shiftFormula,
 } from './spreadsheet/formulaEngine';
 import type {
@@ -7716,6 +7717,43 @@ export default function App() {
       const n = Math.max(1, Math.floor(count));
       updateWorkbook((wb) => {
         const activeId = wb.activeSheetId;
+        const targetSheetName = wb.sheets.find((s) => s.id === activeId)?.name ?? '';
+        const adjustTableFormulas = (
+          tables: typeof wb.sheets[number]['tables'],
+          formulaSheetName: string,
+          requireBang: boolean,
+        ) => {
+          if (!tables || tables.length === 0) return tables;
+          let tablesChanged = false;
+          const nextTables = tables.map((t) => {
+            if (!t.calculatedFields) return t;
+            let calcChanged = false;
+            const nextCalc: typeof t.calculatedFields = {};
+            for (const [k, cf] of Object.entries(t.calculatedFields)) {
+              const off = Number(k);
+              if (cf.formula && (!requireBang || cf.formula.includes('!'))) {
+                const nextFormula = adjustFormulaForInsert(
+                  cf.formula,
+                  'row',
+                  insertAt,
+                  n,
+                  targetSheetName,
+                  formulaSheetName,
+                );
+                if (nextFormula !== cf.formula) {
+                  calcChanged = true;
+                  nextCalc[off] = { ...cf, formula: nextFormula };
+                  continue;
+                }
+              }
+              nextCalc[off] = cf;
+            }
+            if (!calcChanged) return t;
+            tablesChanged = true;
+            return { ...t, calculatedFields: nextCalc };
+          });
+          return tablesChanged ? nextTables : tables;
+        };
         const nextNamedRanges = shiftNamedRangesOnInsertRow(wb.namedRanges, activeId, insertAt, n);
         return {
           ...wb,
@@ -7729,15 +7767,59 @@ export default function App() {
                 insertAt,
                 n,
               );
-              if (shiftedPivots === sheet.pivots) return sheet;
-              return { ...sheet, pivots: shiftedPivots };
+              let nextCells = sheet.cells;
+              let cellsChanged = false;
+              for (const [k, v] of Object.entries(sheet.cells)) {
+                if (!v.raw.startsWith('=') || !v.raw.includes('!')) continue;
+                const nextRaw = adjustFormulaForInsert(
+                  v.raw,
+                  'row',
+                  insertAt,
+                  n,
+                  targetSheetName,
+                  sheet.name,
+                );
+                if (nextRaw !== v.raw) {
+                  if (!cellsChanged) {
+                    nextCells = { ...sheet.cells };
+                    cellsChanged = true;
+                  }
+                  nextCells[k] = { ...v, raw: nextRaw };
+                }
+              }
+              const nextTables = adjustTableFormulas(sheet.tables, sheet.name, true);
+              if (
+                shiftedPivots === sheet.pivots &&
+                !cellsChanged &&
+                nextTables === sheet.tables
+              ) {
+                return sheet;
+              }
+              return {
+                ...sheet,
+                cells: nextCells,
+                pivots: shiftedPivots,
+                ...(nextTables ? { tables: nextTables } : { tables: undefined }),
+              };
             }
             const cells: Record<string, CellData> = {};
             for (const [k, v] of Object.entries(sheet.cells)) {
               const ref = parseCellRef(k);
               if (!ref) continue;
               const nr = ref.row >= insertAt ? ref.row + n : ref.row;
-              cells[cellKey(nr, ref.col)] = v;
+              if (v.raw.startsWith('=')) {
+                const nextRaw = adjustFormulaForInsert(
+                  v.raw,
+                  'row',
+                  insertAt,
+                  n,
+                  targetSheetName,
+                  sheet.name,
+                );
+                cells[cellKey(nr, ref.col)] = nextRaw === v.raw ? v : { ...v, raw: nextRaw };
+              } else {
+                cells[cellKey(nr, ref.col)] = v;
+              }
             }
             const rowHeights: Record<number, number> = {};
             for (const [rStr, h] of Object.entries(sheet.rowHeights)) {
@@ -7758,7 +7840,11 @@ export default function App() {
               };
             }
             const merges = shiftMergesOnInsertRow(sheet.merges, insertAt, n);
-            const tables = shiftTablesOnInsertRow(sheet.tables, insertAt, shiftFormula, n);
+            const tables = adjustTableFormulas(
+              shiftTablesOnInsertRow(sheet.tables, insertAt, undefined, n),
+              sheet.name,
+              false,
+            );
             const pivots = shiftPivotsOnInsertRow(sheet.pivots, sheet.id, activeId, insertAt, n);
             const conditionalFormats = shiftConditionalFormatsOnInsertRow(
               sheet.conditionalFormats,
@@ -8037,6 +8123,43 @@ export default function App() {
       const n = Math.max(1, Math.floor(count));
       updateWorkbook((wb) => {
         const activeId = wb.activeSheetId;
+        const targetSheetName = wb.sheets.find((s) => s.id === activeId)?.name ?? '';
+        const adjustTableFormulas = (
+          tables: typeof wb.sheets[number]['tables'],
+          formulaSheetName: string,
+          requireBang: boolean,
+        ) => {
+          if (!tables || tables.length === 0) return tables;
+          let tablesChanged = false;
+          const nextTables = tables.map((t) => {
+            if (!t.calculatedFields) return t;
+            let calcChanged = false;
+            const nextCalc: typeof t.calculatedFields = {};
+            for (const [k, cf] of Object.entries(t.calculatedFields)) {
+              const off = Number(k);
+              if (cf.formula && (!requireBang || cf.formula.includes('!'))) {
+                const nextFormula = adjustFormulaForInsert(
+                  cf.formula,
+                  'col',
+                  insertAt,
+                  n,
+                  targetSheetName,
+                  formulaSheetName,
+                );
+                if (nextFormula !== cf.formula) {
+                  calcChanged = true;
+                  nextCalc[off] = { ...cf, formula: nextFormula };
+                  continue;
+                }
+              }
+              nextCalc[off] = cf;
+            }
+            if (!calcChanged) return t;
+            tablesChanged = true;
+            return { ...t, calculatedFields: nextCalc };
+          });
+          return tablesChanged ? nextTables : tables;
+        };
         const nextNamedRanges = shiftNamedRangesOnInsertCol(wb.namedRanges, activeId, insertAt, n);
         return {
           ...wb,
@@ -8050,15 +8173,59 @@ export default function App() {
                 insertAt,
                 n,
               );
-              if (shiftedPivots === sheet.pivots) return sheet;
-              return { ...sheet, pivots: shiftedPivots };
+              let nextCells = sheet.cells;
+              let cellsChanged = false;
+              for (const [k, v] of Object.entries(sheet.cells)) {
+                if (!v.raw.startsWith('=') || !v.raw.includes('!')) continue;
+                const nextRaw = adjustFormulaForInsert(
+                  v.raw,
+                  'col',
+                  insertAt,
+                  n,
+                  targetSheetName,
+                  sheet.name,
+                );
+                if (nextRaw !== v.raw) {
+                  if (!cellsChanged) {
+                    nextCells = { ...sheet.cells };
+                    cellsChanged = true;
+                  }
+                  nextCells[k] = { ...v, raw: nextRaw };
+                }
+              }
+              const nextTables = adjustTableFormulas(sheet.tables, sheet.name, true);
+              if (
+                shiftedPivots === sheet.pivots &&
+                !cellsChanged &&
+                nextTables === sheet.tables
+              ) {
+                return sheet;
+              }
+              return {
+                ...sheet,
+                cells: nextCells,
+                pivots: shiftedPivots,
+                ...(nextTables ? { tables: nextTables } : { tables: undefined }),
+              };
             }
             const cells: Record<string, CellData> = {};
             for (const [k, v] of Object.entries(sheet.cells)) {
               const ref = parseCellRef(k);
               if (!ref) continue;
               const nc = ref.col >= insertAt ? ref.col + n : ref.col;
-              cells[cellKey(ref.row, nc)] = v;
+              if (v.raw.startsWith('=')) {
+                const nextRaw = adjustFormulaForInsert(
+                  v.raw,
+                  'col',
+                  insertAt,
+                  n,
+                  targetSheetName,
+                  sheet.name,
+                );
+                cells[cellKey(ref.row, nc)] = nextRaw === v.raw ? v : { ...v, raw: nextRaw };
+              } else {
+                cells[cellKey(ref.row, nc)] = v;
+              }
             }
             const colWidths: Record<number, number> = {};
             for (const [cStr, w] of Object.entries(sheet.colWidths)) {
@@ -8084,7 +8251,11 @@ export default function App() {
               };
             }
             const merges = shiftMergesOnInsertCol(sheet.merges, insertAt, n);
-            const tables = shiftTablesOnInsertCol(sheet.tables, insertAt, n);
+            const tables = adjustTableFormulas(
+              shiftTablesOnInsertCol(sheet.tables, insertAt, n),
+              sheet.name,
+              false,
+            );
             const pivots = shiftPivotsOnInsertCol(sheet.pivots, sheet.id, activeId, insertAt, n);
             const conditionalFormats = shiftConditionalFormatsOnInsertCol(
               sheet.conditionalFormats,
