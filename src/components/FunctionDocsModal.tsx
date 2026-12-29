@@ -195,14 +195,15 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Build multi-page presentation dashboards combining charts, pivot tables, rich text boxes, and live cell ranges, present them full screen as slides, or export them as PDF or images.',
     steps: [
       'Click + Dashboard in the bottom tab bar (next to the blue + Sheet button) to add a dashboard tab to your workbook.',
-      'Choose a layout mode in the dashboard header: 2 Vertical, 2 Horizontal, or 2×2 Grid.',
-      'Fill any empty slot using New chart, New pivot, KPI card, Cell range, Text box, or Add existing (to link charts and pivot tables already on your worksheets).',
-      'Drag items from the dashboard library straight onto any slot, or drag filled cards between slots to swap positions.',
+      'Choose a layout mode in the dashboard header: 2 Vertical, 2 Horizontal, 2×2 Grid, or Canvas (for unlimited objects on a flexible 24-column snap grid that auto-scales to always fit your screen).',
+      'Fill any empty slot—or add freely in Canvas mode—using New chart, New pivot, KPI card, Cell range, Text box, or Add existing (to link charts and pivot tables already on your worksheets).',
+      'In fixed layouts, drag items between slots to swap positions. In Canvas mode, drag anywhere on the stage, resize from the edges or corner handle, and overlap cards freely (with Bring to front / Send to back controls).',
       'Use the Insights pager below the header to create multiple pages—click Prev/Next to step through pages, double-click an Insight tab to rename it, drag tabs to reorder them, or use the tab menu to duplicate or delete pages.',
       'Click Present in the dashboard header to enter full-screen Presentation Mode—authoring tools hide automatically so you can click between Insight pages like slides (and optionally toggle read-only dashboard filters). Press Esc or Exit to return.',
       'Click Export to pick which Insight pages to include and download them as a single Landscape PDF (one page per Insight) or as PNG or JPG images.',
     ],
     tips: [
+      'Switching an existing 2 Vertical, 2 Horizontal, or 2×2 Grid page to Canvas automatically converts its cards into matching positions, and extra cards remain preserved if you switch back.',
       'Dashboard-owned New chart and New pivot cards live directly inside the dashboard without cluttering your worksheets, and inline pivots open the full Pivot Editor drawer (including calculated fields).',
       'Cell range cards link to a structured table or A1 range and let you toggle gridlines, row/column headers, and Fit width.',
       'Text box cards support headings, bulleted and numbered lists, bold/italic/underline/strikethrough, alignment, and custom text or background colors.',

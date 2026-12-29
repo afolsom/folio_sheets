@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   BarChart3,
   ChevronLeft,
   ChevronRight,
@@ -15,6 +17,7 @@ import {
   LayoutGrid,
   Maximize2,
   Minimize2,
+  Move,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -31,6 +34,13 @@ import {
   collectChartReferencedSheetIds,
   extractChartDataset,
 } from '../spreadsheet/chartUtils';
+import {
+  cloneCanvasPlacements,
+  defaultCanvasSizeForKind,
+  ensureCanvasPlacements,
+  findOpenCanvasPlacement,
+  nextMaxZIndex,
+} from '../spreadsheet/dashboardCanvas';
 import {
   applyDashboardFiltersToChart,
   applyDashboardFiltersToKpi,
@@ -56,6 +66,7 @@ import type {
   RangePickKind,
 } from '../spreadsheet/rangePicker';
 import type {
+  DashboardCanvasPlacement,
   DashboardCellRange,
   DashboardConfig,
   DashboardInsight,
@@ -74,6 +85,7 @@ import type {
   WorkbookData,
 } from '../spreadsheet/types';
 import { ChartRenderer } from './ChartRenderer';
+import { DashboardCanvasStage, type CanvasCardRenderCtx } from './DashboardCanvasStage';
 import { DashboardCellRangeCard } from './DashboardCellRangeCard';
 import { DashboardCellRangeModal } from './DashboardCellRangeModal';
 import { DashboardChartModal } from './DashboardChartModal';
@@ -122,7 +134,9 @@ const DRAG_WIDGET_MIME = 'application/x-foliosheets-widget';
 const DRAG_SLOT_MIME = 'application/x-foliosheets-slot';
 
 function slotCountForLayout(layout: DashboardLayoutMode): number {
-  return layout === '2x2' ? 4 : 2;
+  if (layout === '2x2') return 4;
+  if (layout === 'canvas') return 0; // unlimited dynamic slots
+  return 2;
 }
 
 function widgetRefKey(ref: DashboardWidgetRef): string {
@@ -208,7 +222,12 @@ function cloneWidgetRef(ref: DashboardWidgetRef): DashboardWidgetRef {
 }
 
 function isValidLayout(layout: unknown): layout is DashboardLayoutMode {
-  return layout === '2-vertical' || layout === '2-horizontal' || layout === '2x2';
+  return (
+    layout === '2-vertical' ||
+    layout === '2-horizontal' ||
+    layout === '2x2' ||
+    layout === 'canvas'
+  );
 }
 
 function normalizeDashboardInsights(dashboard: DashboardConfig): {
@@ -217,18 +236,23 @@ function normalizeDashboardInsights(dashboard: DashboardConfig): {
 } {
   const raw = dashboard.insights;
   if (raw && raw.length > 0) {
-    const insights = raw.map((ins, idx) => ({
-      id: ins.id || `insight-${idx + 1}`,
-      name: ins.name.trim() || `Insight ${idx + 1}`,
-      layout: isValidLayout(ins.layout) ? ins.layout : '2x2',
-      slots: normalizeSlots(ins.slots, 4),
-    }));
+    const insights = raw.map((ins, idx) => {
+      const placements = cloneCanvasPlacements(ins.placements);
+      return {
+        id: ins.id || `insight-${idx + 1}`,
+        name: ins.name.trim() || `Insight ${idx + 1}`,
+        layout: isValidLayout(ins.layout) ? ins.layout : '2x2',
+        slots: normalizeSlots(ins.slots, 4),
+        ...(placements ? { placements } : {}),
+      };
+    });
     const activeInsightId = insights.some((ins) => ins.id === dashboard.activeInsightId)
       ? (dashboard.activeInsightId as string)
       : insights[0].id;
     return { insights, activeInsightId };
   }
   const fallbackId = dashboard.activeInsightId || 'insight-1';
+  const fallbackPlacements = cloneCanvasPlacements(dashboard.placements);
   return {
     insights: [
       {
@@ -236,6 +260,7 @@ function normalizeDashboardInsights(dashboard: DashboardConfig): {
         name: 'Insight 1',
         layout: isValidLayout(dashboard.layout) ? dashboard.layout : '2x2',
         slots: normalizeSlots(dashboard.slots, 4),
+        ...(fallbackPlacements ? { placements: fallbackPlacements } : {}),
       },
     ],
     activeInsightId: fallbackId,
@@ -249,9 +274,11 @@ function buildNextDashboardConfig(
 ): DashboardConfig {
   const safeActive =
     insights.find((ins) => ins.id === activeInsightId) ?? insights[0];
+  const placements = cloneCanvasPlacements(safeActive.placements);
   return {
     layout: safeActive.layout,
     slots: normalizeSlots(safeActive.slots, 4),
+    ...(placements ? { placements } : {}),
     insights,
     activeInsightId: safeActive.id,
     ...(filters && filters.length > 0 ? { filters } : {}),
@@ -1047,14 +1074,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return items;
   }, [workbook.sheets]);
 
+  const isCanvas = activeInsight.layout === 'canvas';
   const visibleCount = slotCountForLayout(activeInsight.layout);
   const paddedSlots = useMemo(
-    () => normalizeSlots(activeInsight.slots, Math.max(4, visibleCount)),
-    [activeInsight.slots, visibleCount],
+    () =>
+      isCanvas
+        ? normalizeSlots(activeInsight.slots, Math.max(4, activeInsight.slots.length))
+        : normalizeSlots(activeInsight.slots, Math.max(4, visibleCount)),
+    [activeInsight.slots, isCanvas, visibleCount],
   );
   const visibleSlots = useMemo(
-    () => paddedSlots.slice(0, visibleCount),
-    [paddedSlots, visibleCount],
+    () => (isCanvas ? paddedSlots : paddedSlots.slice(0, visibleCount)),
+    [isCanvas, paddedSlots, visibleCount],
+  );
+  const canvasPlacements = useMemo(
+    () =>
+      isCanvas
+        ? ensureCanvasPlacements(paddedSlots, activeInsight.placements, 'canvas')
+        : {},
+    [isCanvas, paddedSlots, activeInsight.placements],
   );
   const placedKeys = useMemo(
     () =>
@@ -1223,13 +1261,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         while (existingNames.has(`${src.name} Copy ${n}`.toLowerCase())) n += 1;
         copyName = `${src.name} Copy ${n}`;
       }
+      const duplicatedPlacements = cloneCanvasPlacements(src.placements);
       const duplicated: DashboardInsight = {
         id: createInlineWidgetId('insight'),
         name: copyName,
         layout: src.layout,
-        slots: normalizeSlots(src.slots, 4).map((slot) =>
+        slots: normalizeSlots(src.slots, Math.max(4, src.slots.length)).map((slot) =>
           slot ? cloneWidgetRef(slot) : null,
         ),
+        ...(duplicatedPlacements ? { placements: duplicatedPlacements } : {}),
       };
       const nextInsights = [...normalized.insights];
       nextInsights.splice(srcIdx + 1, 0, duplicated);
@@ -1253,23 +1293,56 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const setLayout = (layout: DashboardLayoutMode) => {
-    updateActiveInsight((cur) => ({
-      ...cur,
-      layout,
-      slots: normalizeSlots(cur.slots, 4),
-    }));
+    updateActiveInsight((cur) => {
+      const slots = normalizeSlots(cur.slots, Math.max(4, cur.slots.length));
+      if (layout === 'canvas') {
+        const placements = ensureCanvasPlacements(slots, cur.placements, cur.layout);
+        return {
+          ...cur,
+          layout,
+          slots,
+          placements,
+        };
+      }
+      return {
+        ...cur,
+        layout,
+        slots,
+      };
+    });
   };
 
-  const assignWidgetToSlot = (slotIdx: number, ref: DashboardWidgetRef) => {
+  const assignWidgetToSlot = (
+    slotIdx: number,
+    ref: DashboardWidgetRef,
+    explicitPlacement?: DashboardCanvasPlacement,
+  ) => {
     updateActiveInsight((cur) => {
-      const next = normalizeSlots(cur.slots, 4);
+      const next = normalizeSlots(cur.slots, Math.max(4, slotIdx + 1, cur.slots.length));
       next[slotIdx] = ref;
+      if (cur.layout === 'canvas') {
+        const nextPlacements = ensureCanvasPlacements(cur.slots, cur.placements, 'canvas');
+        if (explicitPlacement) {
+          nextPlacements[String(slotIdx)] = explicitPlacement;
+        } else if (!nextPlacements[String(slotIdx)]) {
+          const { w, h } = defaultCanvasSizeForKind(ref.kind);
+          nextPlacements[String(slotIdx)] = findOpenCanvasPlacement(next, nextPlacements, w, h);
+        }
+        return { ...cur, slots: next, placements: nextPlacements };
+      }
       return { ...cur, slots: next };
     });
     setPickerSlotIndex(null);
   };
 
   const pickTargetSlotIndex = (preferredIdx: number | null): number => {
+    if (isCanvas) {
+      if (preferredIdx !== null && preferredIdx >= 0) {
+        return preferredIdx;
+      }
+      const openIdx = paddedSlots.findIndex((s) => s === null);
+      return openIdx >= 0 ? openIdx : paddedSlots.length;
+    }
     if (preferredIdx !== null && preferredIdx >= 0 && preferredIdx < visibleCount) {
       return preferredIdx;
     }
@@ -1286,8 +1359,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setEditingTextBoxId(null);
     }
     updateActiveInsight((cur) => {
-      const next = normalizeSlots(cur.slots, 4);
+      const next = normalizeSlots(cur.slots, Math.max(4, slotIdx + 1, cur.slots.length));
       next[slotIdx] = null;
+      if (cur.placements) {
+        const nextPlacements = { ...cur.placements };
+        delete nextPlacements[String(slotIdx)];
+        return {
+          ...cur,
+          slots: next,
+          placements: Object.keys(nextPlacements).length > 0 ? nextPlacements : undefined,
+        };
+      }
       return { ...cur, slots: next };
     });
   };
@@ -1295,7 +1377,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const swapSlots = (fromIdx: number, toIdx: number) => {
     if (fromIdx === toIdx) return;
     updateActiveInsight((cur) => {
-      const next = normalizeSlots(cur.slots, 4);
+      const next = normalizeSlots(cur.slots, Math.max(4, fromIdx + 1, toIdx + 1, cur.slots.length));
       const tmp = next[fromIdx];
       next[fromIdx] = next[toIdx];
       next[toIdx] = tmp;
@@ -1305,6 +1387,81 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const addToNextOpenSlot = (ref: DashboardWidgetRef) => {
     assignWidgetToSlot(pickTargetSlotIndex(null), ref);
+  };
+
+  const handleCommitCanvasPlacement = (
+    slotIdx: number,
+    nextPlacement: DashboardCanvasPlacement,
+  ) => {
+    updateActiveInsight((cur) => {
+      if (cur.layout !== 'canvas') return cur;
+      const nextPlacements = ensureCanvasPlacements(cur.slots, cur.placements, 'canvas');
+      const prev = nextPlacements[String(slotIdx)];
+      const moved =
+        !prev || prev.x !== nextPlacement.x || prev.y !== nextPlacement.y;
+      nextPlacements[String(slotIdx)] = {
+        ...nextPlacement,
+        zIndex: moved ? nextMaxZIndex(nextPlacements) : nextPlacement.zIndex,
+      };
+      return { ...cur, placements: nextPlacements };
+    });
+  };
+
+  const handleBringForward = (slotIdx: number) => {
+    updateActiveInsight((cur) => {
+      if (cur.layout !== 'canvas') return cur;
+      const nextPlacements = ensureCanvasPlacements(cur.slots, cur.placements, 'canvas');
+      const existing = nextPlacements[String(slotIdx)];
+      if (!existing) return cur;
+      nextPlacements[String(slotIdx)] = {
+        ...existing,
+        zIndex: nextMaxZIndex(nextPlacements),
+      };
+      return { ...cur, placements: nextPlacements };
+    });
+  };
+
+  const handleSendBack = (slotIdx: number) => {
+    updateActiveInsight((cur) => {
+      if (cur.layout !== 'canvas') return cur;
+      const nextPlacements = ensureCanvasPlacements(cur.slots, cur.placements, 'canvas');
+      if (!nextPlacements[String(slotIdx)]) return cur;
+      for (const key of Object.keys(nextPlacements)) {
+        if (key === String(slotIdx)) {
+          nextPlacements[key] = { ...nextPlacements[key], zIndex: 1 };
+        } else {
+          nextPlacements[key] = {
+            ...nextPlacements[key],
+            zIndex: nextPlacements[key].zIndex + 1,
+          };
+        }
+      }
+      return { ...cur, placements: nextPlacements };
+    });
+  };
+
+  const handleDropLibraryWidgetOnCanvas = (
+    ref: DashboardWidgetRef,
+    x: number,
+    y: number,
+  ) => {
+    updateActiveInsight((cur) => {
+      const slots = normalizeSlots(cur.slots, Math.max(4, cur.slots.length));
+      const openIdx = slots.findIndex((s) => s === null);
+      const targetIdx = openIdx >= 0 ? openIdx : slots.length;
+      if (targetIdx >= slots.length) slots.push(null);
+      slots[targetIdx] = ref;
+      const nextPlacements = ensureCanvasPlacements(cur.slots, cur.placements, 'canvas');
+      const { w, h } = defaultCanvasSizeForKind(ref.kind);
+      nextPlacements[String(targetIdx)] = {
+        x: Math.max(0, Math.round(x)),
+        y: Math.max(0, Math.round(y)),
+        w,
+        h,
+        zIndex: nextMaxZIndex(nextPlacements),
+      };
+      return { ...cur, layout: 'canvas', slots, placements: nextPlacements };
+    });
   };
 
   const openCreateChart = (slotIdx: number | null) => {
@@ -1427,12 +1584,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (!editingInlinePivotId) return;
     const targetId = editingInlinePivotId;
     setEditingInlinePivotId(null);
-    updateActiveInsight((cur) => ({
-      ...cur,
-      slots: normalizeSlots(cur.slots, 4).map((s) =>
-        s && s.kind === 'inline-pivot' && s.id === targetId ? null : s,
-      ),
-    }));
+    updateActiveInsight((cur) => {
+      const slots = normalizeSlots(cur.slots, Math.max(4, cur.slots.length));
+      const nextPlacements = cur.placements ? { ...cur.placements } : undefined;
+      const nextSlots = slots.map((s, idx) => {
+        if (s && s.kind === 'inline-pivot' && s.id === targetId) {
+          if (nextPlacements) delete nextPlacements[String(idx)];
+          return null;
+        }
+        return s;
+      });
+      return {
+        ...cur,
+        slots: nextSlots,
+        ...(nextPlacements && Object.keys(nextPlacements).length > 0
+          ? { placements: nextPlacements }
+          : { placements: undefined }),
+      };
+    });
   };
 
   const openCreateTextBox = (slotIdx: number | null) => {
@@ -1909,8 +2078,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   {sheet.name}
                 </h2>
                 <p className="truncate text-[10px] text-slate-500 leading-tight">
-                  {filledCount} of {visibleCount} grid spaces filled · Insight {activeInsightIdx + 1} of{' '}
-                  {insights.length} · auto-updates live
+                  {isCanvas
+                    ? `${filledCount} ${filledCount === 1 ? 'card' : 'cards'} on canvas`
+                    : `${filledCount} of ${visibleCount} grid spaces filled`}{' '}
+                  · Insight {activeInsightIdx + 1} of {insights.length} · auto-updates live
                 </p>
               </div>
             </div>
@@ -2008,6 +2179,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     { id: '2-vertical', label: '2 Vertical', Icon: Columns2 },
                     { id: '2-horizontal', label: '2 Horizontal', Icon: Rows2 },
                     { id: '2x2', label: '2×2 Grid', Icon: LayoutGrid },
+                    { id: 'canvas', label: 'Canvas', Icon: Move },
                   ] as const
                 ).map(({ id, label, Icon }) => {
                   const active = activeInsight.layout === id;
@@ -2236,7 +2408,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </>
               )}
               <p className="px-1 text-[10px] text-slate-400 leading-snug">
-                Drag items into any grid slot, or drag between slots to swap positions.
+                {isCanvas
+                  ? 'Drag items anywhere onto the canvas, resize from corners, and overlap freely.'
+                  : 'Drag items into any grid slot, or drag between slots to swap positions.'}
               </p>
             </div>
           </aside>
@@ -2276,6 +2450,337 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               This insight page has no cards yet.
             </p>
           </div>
+        ) : isCanvas ? (
+          <DashboardCanvasStage
+            insightId={activeInsightId}
+            insightName={activeInsight.name}
+            slots={paddedSlots}
+            placements={canvasPlacements}
+            presenting={presenting}
+            hasDataSheets={dataSheets.length > 0}
+            hasLibraryItems={library.length > 0}
+            dragWidgetMime={DRAG_WIDGET_MIME}
+            isCardLocked={(ref) =>
+              !presenting && ref.kind === 'text-box' && ref.id === editingTextBoxId
+            }
+            onCommitPlacement={handleCommitCanvasPlacement}
+            onBringForward={handleBringForward}
+            onSendBack={handleSendBack}
+            onDropLibraryWidget={handleDropLibraryWidgetOnCanvas}
+            onQuickCreate={(kind) => {
+              if (kind === 'chart') openCreateChart(null);
+              else if (kind === 'pivot') openCreatePivot(null);
+              else if (kind === 'kpi') openCreateKpi(null);
+              else if (kind === 'cell-range') openCreateCellRange(null);
+              else openCreateTextBox(null);
+            }}
+            onCardClick={(_slotIdx, slotRef) => {
+              if (
+                !presenting &&
+                editingInlinePivotId !== null &&
+                slotRef.kind === 'inline-pivot' &&
+                editingInlinePivotId !== slotRef.id
+              ) {
+                setEditingInlinePivotId(slotRef.id);
+              }
+            }}
+            renderCard={(ctx: CanvasCardRenderCtx) => {
+              const { slotIdx, slotRef, isDragging, isResizing, isOverlapping, dragHandleProps, onBringForward: bringUp, onSendBack: sendDown } = ctx;
+              const resolved = resolveWidget(slotRef);
+              const isEditingThisPivot =
+                !presenting &&
+                resolved.ok &&
+                resolved.kind === 'pivot' &&
+                resolved.isInline &&
+                resolved.inlineId === editingInlinePivotId;
+              const isEditingThisTextBox =
+                !presenting &&
+                resolved.ok &&
+                resolved.kind === 'text-box' &&
+                resolved.inlineId === editingTextBoxId;
+
+              return (
+                <div
+                  className={`flex h-full w-full min-h-0 flex-col rounded-xl border bg-white overflow-hidden transition-colors ${
+                    isDragging || isResizing
+                      ? 'border-[#0D6E52] ring-2 ring-[#0D6E52]/30'
+                      : isEditingThisPivot || isEditingThisTextBox
+                        ? 'border-[#0D6E52] ring-2 ring-[#0D6E52]/25'
+                        : 'border-slate-200 shadow-xs'
+                  }`}
+                >
+                  {/* Canvas Card Header (pointer drag handle) */}
+                  <div
+                    onPointerDown={
+                      presenting || isEditingThisTextBox ? undefined : dragHandleProps.onPointerDown
+                    }
+                    className={`flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5 shrink-0 ${
+                      presenting || isEditingThisTextBox
+                        ? ''
+                        : isDragging
+                          ? 'cursor-grabbing'
+                          : 'cursor-grab'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {!presenting && (
+                        <GripVertical className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      )}
+                      {slotRef.kind === 'chart' || slotRef.kind === 'inline-chart' ? (
+                        <BarChart3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                      ) : slotRef.kind === 'text-box' ? (
+                        <Type className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                      ) : slotRef.kind === 'cell-range' ? (
+                        <Grid3x3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                      ) : slotRef.kind === 'kpi' ? (
+                        <Gauge className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                      ) : (
+                        <TableProperties className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+                      )}
+                      <span className="truncate text-xs font-semibold text-slate-900">
+                        {resolved.ok
+                          ? resolved.kind === 'chart'
+                            ? resolved.chart.title.trim() || 'Untitled chart'
+                            : resolved.kind === 'text-box'
+                              ? resolved.textBox.title.trim() || 'Text box'
+                              : resolved.kind === 'cell-range'
+                                ? resolved.cellRange.title.trim() || 'Cell range'
+                                : resolved.kind === 'kpi'
+                                  ? resolved.kpi.title.trim() || 'Key Metric'
+                                  : resolved.pivot.name
+                          : 'Missing object'}
+                      </span>
+                      {!presenting && resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
+                        <span
+                          className={`hidden sm:inline-block rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
+                            resolved.isInline
+                              ? 'bg-[#ECFDF5] text-[#065F46]'
+                              : 'bg-slate-200/70 text-slate-600'
+                          }`}
+                        >
+                          {resolved.sheet.name}
+                        </span>
+                      )}
+                      {resolved.ok &&
+                        resolved.dashFilterSummary &&
+                        resolved.dashFilterSummary.length > 0 && (
+                          <span
+                            className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#065F46] shrink-0"
+                            title={`Filtered by dashboard: ${resolved.dashFilterSummary
+                              .map((f) => `${f.tableName}.${f.field}`)
+                              .join(', ')}`}
+                          >
+                            <Filter className="h-3 w-3" />
+                            {resolved.dashFilterSummary.length}
+                          </span>
+                        )}
+                    </div>
+                    {!presenting && (
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {isOverlapping && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={bringUp}
+                              className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-800 cursor-pointer"
+                              title="Bring to front"
+                              aria-label="Bring to front"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={sendDown}
+                              className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-800 cursor-pointer"
+                              title="Send to back"
+                              aria-label="Send to back"
+                            >
+                              <ArrowDown className="h-3 w-3" />
+                            </button>
+                          </>
+                        )}
+                        {resolved.ok &&
+                          resolved.isInline &&
+                          resolved.kind === 'chart' &&
+                          slotRef.kind === 'inline-chart' && (
+                            <button
+                              type="button"
+                              onClick={() => openEditInlineChart(slotRef, slotIdx)}
+                              className="rounded p-1 text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                              title="Edit chart"
+                              aria-label="Edit chart"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        {resolved.ok &&
+                          resolved.isInline &&
+                          resolved.kind === 'pivot' &&
+                          slotRef.kind === 'inline-pivot' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingInlinePivotId((cur) =>
+                                  cur === slotRef.id ? null : slotRef.id,
+                                )
+                              }
+                              className={`rounded p-1 cursor-pointer ${
+                                isEditingThisPivot
+                                  ? 'bg-[#ECFDF5] text-[#065F46]'
+                                  : 'text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46]'
+                              }`}
+                              title="Edit pivot table"
+                              aria-label="Edit pivot table"
+                            >
+                              <SlidersHorizontal className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        {resolved.ok &&
+                          resolved.kind === 'text-box' &&
+                          slotRef.kind === 'text-box' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingTextBoxId((cur) =>
+                                  cur === slotRef.id ? null : slotRef.id,
+                                )
+                              }
+                              className={`rounded p-1 cursor-pointer ${
+                                isEditingThisTextBox
+                                  ? 'bg-[#ECFDF5] text-[#065F46]'
+                                  : 'text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46]'
+                              }`}
+                              title={isEditingThisTextBox ? 'Finish editing text' : 'Edit text box'}
+                              aria-label={isEditingThisTextBox ? 'Finish editing text' : 'Edit text box'}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        {resolved.ok &&
+                          resolved.kind === 'cell-range' &&
+                          slotRef.kind === 'cell-range' && (
+                            <button
+                              type="button"
+                              onClick={() => openEditCellRange(slotRef, slotIdx)}
+                              className="rounded p-1 text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                              title="Edit cell range"
+                              aria-label="Edit cell range"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        {resolved.ok &&
+                          resolved.kind === 'kpi' &&
+                          slotRef.kind === 'kpi' && (
+                            <button
+                              type="button"
+                              onClick={() => openEditKpi(slotRef, slotIdx)}
+                              className="rounded p-1 text-slate-500 hover:bg-[#ECFDF5] hover:text-[#065F46] cursor-pointer"
+                              title="Edit KPI card"
+                              aria-label="Edit KPI card"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        {resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToWidget(slotRef)}
+                            className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-[#065F46] cursor-pointer"
+                            title={`Go to source on ${resolved.sheet.name}`}
+                            aria-label={`Go to source on ${resolved.sheet.name}`}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => clearSlot(slotIdx)}
+                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                          title="Remove from canvas"
+                          aria-label="Remove from canvas"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Live Widget Card Body */}
+                  <div
+                    className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
+                      resolved.ok &&
+                      (resolved.kind === 'text-box' ||
+                        resolved.kind === 'cell-range' ||
+                        resolved.kind === 'kpi')
+                        ? ''
+                        : 'p-2'
+                    }`}
+                  >
+                    {!resolved.ok ? (
+                      <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-slate-500">
+                        <AlertTriangle className="h-6 w-6 text-amber-400 mb-1.5" />
+                        <p className="font-medium text-slate-700">{resolved.label}</p>
+                        {!presenting && (
+                          <button
+                            type="button"
+                            onClick={() => clearSlot(slotIdx)}
+                            className="mt-2 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Remove card
+                          </button>
+                        )}
+                      </div>
+                    ) : resolved.kind === 'text-box' ? (
+                      <DashboardTextBoxCard
+                        textBox={resolved.textBox}
+                        isEditing={isEditingThisTextBox}
+                        readOnly={presenting}
+                        onStartEdit={() => setEditingTextBoxId(resolved.inlineId)}
+                        onStopEdit={() =>
+                          setEditingTextBoxId((cur) => (cur === resolved.inlineId ? null : cur))
+                        }
+                        onChange={(next) => handleUpdateTextBox(resolved.inlineId, next)}
+                      />
+                    ) : resolved.kind === 'cell-range' ? (
+                      <DashboardCellRangeCard
+                        sheet={resolved.sheet}
+                        cellRange={resolved.cellRange}
+                        evalValues={evalCache.get(resolved.sheet.id) ?? EMPTY_EVAL}
+                        hiddenRows={resolved.hiddenRows}
+                      />
+                    ) : resolved.kind === 'kpi' ? (
+                      <DashboardKpiCard
+                        kpi={resolved.kpi}
+                        workbook={workbook}
+                        evalCache={evalCache}
+                      />
+                    ) : resolved.kind === 'chart' ? (
+                      <DashboardChartCardBody
+                        chart={resolved.chart}
+                        sheet={resolved.sheet}
+                        evalValues={evalCache.get(resolved.sheet.id) ?? EMPTY_EVAL}
+                        workbook={workbook}
+                        evalCache={evalCache}
+                      />
+                    ) : (
+                      <DashboardPivotCardBody
+                        pivot={resolved.pivot}
+                        workbook={workbook}
+                        evalCache={evalCache}
+                        isInline={resolved.isInline}
+                        onConfigure={
+                          !presenting && resolved.isInline && slotRef.kind === 'inline-pivot'
+                            ? () => setEditingInlinePivotId(slotRef.id)
+                            : undefined
+                        }
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            }}
+          />
         ) : (
         <div
           className={`grid flex-1 min-h-0 min-w-0 overflow-auto ${

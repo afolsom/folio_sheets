@@ -18,6 +18,20 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'dashboard-canvas-layout',
+    title: 'Flexible Auto-Fit Canvas Dashboard Layout',
+    date: 'Dec 28, 2026',
+    category: 'Dashboards',
+    summary:
+      'Added a fourth Canvas dashboard layout mode alongside 2 Vertical, 2 Horizontal, and 2×2 Grid so you can place unlimited objects, resize and overlap freely, and keep the entire page scaled to fit on screen.',
+    highlights: [
+      'Drop as many charts, pivot tables, KPI cards, cell ranges, and text boxes as you wish onto a 24-column flexible snap grid.',
+      'Drag cards by their headers and resize from the right edge, bottom edge, or corner handle—pointer tracking stays accurate at every zoom level.',
+      'The canvas expands automatically as cards are added or resized and scales uniformly so everything stays visible on screen during editing, Presentation Mode, and Landscape PDF/PNG/JPG exports.',
+      'Switching an existing 2-pane or 2×2 page to Canvas converts its cards into matching positions, and overlapping cards include Bring to front / Send to back layer controls.',
+    ],
+  },
+  {
     id: 'unified-dark-mode-and-save',
     title: 'Unified Dark Mode & Single Top Save Button for SQL IDE',
     date: 'Dec 28, 2026',

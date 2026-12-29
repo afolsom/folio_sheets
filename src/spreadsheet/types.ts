@@ -305,7 +305,20 @@ export interface SheetPivotTable {
   sortCols?: PivotColSort;
 }
 
-export type DashboardLayoutMode = '2-vertical' | '2-horizontal' | '2x2';
+export type DashboardLayoutMode = '2-vertical' | '2-horizontal' | '2x2' | 'canvas';
+
+export interface DashboardCanvasPlacement {
+  /** 0-based column index on the 24-column flexible grid */
+  x: number;
+  /** 0-based row index on the flexible grid */
+  y: number;
+  /** Width in grid columns (minimum 2) */
+  w: number;
+  /** Height in grid rows (minimum 2) */
+  h: number;
+  /** Layer order for overlapping cards (higher sits on top) */
+  zIndex: number;
+}
 
 export type DashboardTextSize = 'sm' | 'base' | 'lg' | 'xl' | '2xl';
 export type DashboardTextAlign = 'left' | 'center' | 'right';
@@ -452,6 +465,8 @@ export interface DashboardInsight {
   name: string;
   layout: DashboardLayoutMode;
   slots: (DashboardWidgetRef | null)[];
+  /** Optional flexible grid coordinates keyed by stringified slot index when layout === 'canvas' */
+  placements?: Record<string, DashboardCanvasPlacement>;
 }
 
 export interface DashboardTableFilter {
@@ -468,6 +483,8 @@ export interface DashboardConfig {
   layout: DashboardLayoutMode;
   /** Mirrors the currently active Insight slots for backward compatibility */
   slots: (DashboardWidgetRef | null)[];
+  /** Mirrors the currently active Insight placements when layout === 'canvas' */
+  placements?: Record<string, DashboardCanvasPlacement>;
   /** Ordered collection of report Insight pages inside this dashboard tab */
   insights?: DashboardInsight[];
   activeInsightId?: string;

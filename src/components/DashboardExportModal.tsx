@@ -13,6 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  computeCanvasBounds,
+  ensureCanvasPlacements,
+  placementToPixels,
+} from '../spreadsheet/dashboardCanvas';
 import type {
   DashboardCellRange,
   DashboardInsight,
@@ -108,12 +113,15 @@ const LIGHT_PRINT_VARS: React.CSSProperties = {
 const noop = () => {};
 
 function slotCountForLayout(layout: DashboardLayoutMode): number {
-  return layout === '2x2' ? 4 : 2;
+  if (layout === '2x2') return 4;
+  if (layout === 'canvas') return 0;
+  return 2;
 }
 
 function layoutLabel(layout: DashboardLayoutMode): string {
   if (layout === '2-vertical') return '2 Vertical';
   if (layout === '2-horizontal') return '2 Horizontal';
+  if (layout === 'canvas') return 'Canvas';
   return '2×2 Grid';
 }
 
@@ -377,12 +385,144 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
     }
   };
 
+  const renderExportCard = (slotRef: DashboardWidgetRef, key: string, extraStyle?: React.CSSProperties) => {
+    const resolved = resolveWidget(slotRef);
+    return (
+      <section
+        key={key}
+        style={extraStyle}
+        className="flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden"
+      >
+        <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
+          {slotRef.kind === 'chart' || slotRef.kind === 'inline-chart' ? (
+            <BarChart3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+          ) : slotRef.kind === 'text-box' ? (
+            <Type className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+          ) : slotRef.kind === 'cell-range' ? (
+            <Grid3x3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+          ) : slotRef.kind === 'kpi' ? (
+            <Gauge className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+          ) : (
+            <TableProperties className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
+          )}
+          <span className="truncate text-xs font-semibold text-slate-900">
+            {resolved.ok
+              ? resolved.kind === 'chart'
+                ? resolved.chart.title.trim() || 'Untitled chart'
+                : resolved.kind === 'text-box'
+                  ? resolved.textBox.title.trim() || 'Notes'
+                  : resolved.kind === 'cell-range'
+                    ? resolved.cellRange.title.trim() || 'Cell range'
+                    : resolved.kind === 'kpi'
+                      ? resolved.kpi.title.trim() || 'Key Metric'
+                      : resolved.pivot.name
+              : 'Missing object'}
+          </span>
+          {resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
+            <span className="ml-auto shrink-0 rounded bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-medium text-[#065F46]">
+              {resolved.sheet.name}
+            </span>
+          )}
+        </div>
+
+        <div
+          className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
+            resolved.ok &&
+            (resolved.kind === 'text-box' ||
+              resolved.kind === 'cell-range' ||
+              resolved.kind === 'kpi')
+              ? ''
+              : 'p-2.5'
+          }`}
+        >
+          {!resolved.ok ? (
+            <div className="flex h-full items-center justify-center p-4 text-xs text-slate-500">
+              {resolved.label}
+            </div>
+          ) : resolved.kind === 'text-box' ? (
+            <DashboardTextBoxCard
+              textBox={resolved.textBox}
+              isEditing={false}
+              onStartEdit={noop}
+              onStopEdit={noop}
+              onChange={noop}
+            />
+          ) : resolved.kind === 'cell-range' ? (
+            renderCellRangeBody(resolved.sheet, resolved.cellRange, resolved.hiddenRows)
+          ) : resolved.kind === 'kpi' ? (
+            renderKpiBody(resolved.kpi)
+          ) : resolved.kind === 'chart' ? (
+            renderChartBody(resolved.chart, resolved.sheet)
+          ) : (
+            renderPivotBody(resolved.pivot)
+          )}
+        </div>
+      </section>
+    );
+  };
+
   const renderExportGrid = (entry: {
     insight: DashboardInsight;
     pageNum: number;
     pageTotal: number;
   }) => {
     const { insight, pageNum, pageTotal } = entry;
+
+    if (insight.layout === 'canvas') {
+      const placements = ensureCanvasPlacements(insight.slots, insight.placements, 'canvas');
+      const bounds = computeCanvasBounds(insight.slots, placements);
+      const bodyW = EXPORT_STAGE_W - 40;
+      const bodyH = EXPORT_STAGE_H - 72 - 36;
+      const scale = Math.min(bodyW / bounds.stageW, bodyH / bounds.stageH);
+      const scaledW = Math.round(bounds.stageW * scale);
+      const scaledH = Math.round(bounds.stageH * scale);
+
+      return (
+        <div
+          className="flex flex-col bg-white text-slate-900 overflow-hidden"
+          style={{ ...LIGHT_PRINT_VARS, width: EXPORT_STAGE_W, height: EXPORT_STAGE_H }}
+        >
+          <header className="flex items-center justify-between gap-4 border-b-2 border-[#0D6E52] px-8 py-4 shrink-0 bg-white">
+            <h1 className="truncate text-[26px] font-bold tracking-tight text-slate-900 leading-tight">
+              {insight.name}
+            </h1>
+            <span className="shrink-0 text-sm font-semibold text-slate-500 tabular-nums">
+              Page {pageNum} of {pageTotal}
+            </span>
+          </header>
+
+          <main className="flex flex-1 min-h-0 items-center justify-center bg-slate-50 p-4 overflow-hidden">
+            <div style={{ width: scaledW, height: scaledH }} className="relative shrink-0">
+              <div
+                style={{
+                  width: bounds.stageW,
+                  height: bounds.stageH,
+                  transform: `scale(${scale})`,
+                  transformOrigin: 'top left',
+                }}
+                className="relative"
+              >
+                {insight.slots.map((slotRef, idx) => {
+                  if (!slotRef) return null;
+                  const p = placements[String(idx)];
+                  if (!p) return null;
+                  const px = placementToPixels(p);
+                  return renderExportCard(slotRef, `canvas-slot-${idx}`, {
+                    position: 'absolute',
+                    left: px.left,
+                    top: px.top,
+                    width: px.width,
+                    height: px.height,
+                    zIndex: p.zIndex,
+                  });
+                })}
+              </div>
+            </div>
+          </main>
+        </div>
+      );
+    }
+
     const count = slotCountForLayout(insight.layout);
     const slots = [...insight.slots];
     while (slots.length < count) slots.push(null);
@@ -420,78 +560,7 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
             if (!slotRef) {
               return <div key={`empty-${idx}`} aria-hidden="true" />;
             }
-            const resolved = resolveWidget(slotRef);
-            return (
-              <section
-                key={`slot-${idx}`}
-                className="flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden"
-              >
-                <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
-                  {slotRef.kind === 'chart' || slotRef.kind === 'inline-chart' ? (
-                    <BarChart3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
-                  ) : slotRef.kind === 'text-box' ? (
-                    <Type className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
-                  ) : slotRef.kind === 'cell-range' ? (
-                    <Grid3x3 className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
-                  ) : slotRef.kind === 'kpi' ? (
-                    <Gauge className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
-                  ) : (
-                    <TableProperties className="h-3.5 w-3.5 text-[#0D6E52] shrink-0" />
-                  )}
-                  <span className="truncate text-xs font-semibold text-slate-900">
-                    {resolved.ok
-                      ? resolved.kind === 'chart'
-                        ? resolved.chart.title.trim() || 'Untitled chart'
-                        : resolved.kind === 'text-box'
-                          ? resolved.textBox.title.trim() || 'Notes'
-                          : resolved.kind === 'cell-range'
-                            ? resolved.cellRange.title.trim() || 'Cell range'
-                            : resolved.kind === 'kpi'
-                              ? resolved.kpi.title.trim() || 'Key Metric'
-                              : resolved.pivot.name
-                      : 'Missing object'}
-                  </span>
-                  {resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
-                    <span className="ml-auto shrink-0 rounded bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-medium text-[#065F46]">
-                      {resolved.sheet.name}
-                    </span>
-                  )}
-                </div>
-
-                <div
-                  className={`flex-1 min-h-0 flex flex-col overflow-hidden ${
-                    resolved.ok &&
-                    (resolved.kind === 'text-box' ||
-                      resolved.kind === 'cell-range' ||
-                      resolved.kind === 'kpi')
-                      ? ''
-                      : 'p-2.5'
-                  }`}
-                >
-                  {!resolved.ok ? (
-                    <div className="flex h-full items-center justify-center p-4 text-xs text-slate-500">
-                      {resolved.label}
-                    </div>
-                  ) : resolved.kind === 'text-box' ? (
-                    <DashboardTextBoxCard
-                      textBox={resolved.textBox}
-                      isEditing={false}
-                      onStartEdit={noop}
-                      onStopEdit={noop}
-                      onChange={noop}
-                    />
-                  ) : resolved.kind === 'cell-range' ? (
-                    renderCellRangeBody(resolved.sheet, resolved.cellRange, resolved.hiddenRows)
-                  ) : resolved.kind === 'kpi' ? (
-                    renderKpiBody(resolved.kpi)
-                  ) : resolved.kind === 'chart' ? (
-                    renderChartBody(resolved.chart, resolved.sheet)
-                  ) : (
-                    renderPivotBody(resolved.pivot)
-                  )}
-                </div>
-              </section>
-            );
+            return renderExportCard(slotRef, `slot-${idx}`);
           })}
         </main>
       </div>
@@ -649,8 +718,11 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
                   const pageIndex = checked
                     ? orderedSelected.findIndex((item) => item.id === ins.id) + 1
                     : null;
+                  const isCanvasLayout = ins.layout === 'canvas';
                   const visibleCount = slotCountForLayout(ins.layout);
-                  const filled = ins.slots.slice(0, visibleCount).filter(Boolean).length;
+                  const filled = isCanvasLayout
+                    ? ins.slots.filter(Boolean).length
+                    : ins.slots.slice(0, visibleCount).filter(Boolean).length;
 
                   return (
                     <label
@@ -669,7 +741,10 @@ export const DashboardExportModal: React.FC<DashboardExportModalProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-semibold text-slate-800">{ins.name}</div>
                         <div className="text-[10px] text-slate-500">
-                          {layoutLabel(ins.layout)} · {filled} of {visibleCount} spaces filled
+                          {layoutLabel(ins.layout)} ·{' '}
+                          {isCanvasLayout
+                            ? `${filled} ${filled === 1 ? 'card' : 'cards'}`
+                            : `${filled} of ${visibleCount} spaces filled`}
                         </div>
                       </div>
                       {pageIndex !== null && (
