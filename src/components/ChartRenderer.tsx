@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import {
   type ChartDataset,
   computeNiceAxisScale,
@@ -74,10 +74,16 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
   emptyAction,
 }) => {
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
+  const reactId = useId();
+  const plotClipId = `chart-plot-clip-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const scale = useMemo(
-    () => computeNiceAxisScale(dataset.minValue, dataset.maxValue, 5),
-    [dataset.minValue, dataset.maxValue],
+    () =>
+      computeNiceAxisScale(dataset.minValue, dataset.maxValue, 5, {
+        min: chart.xAxisMin,
+        max: chart.xAxisMax,
+      }),
+    [dataset.minValue, dataset.maxValue, chart.xAxisMin, chart.xAxisMax],
   );
 
   const leftScale = useMemo(
@@ -110,6 +116,11 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
   }, [dataset, pieColors]);
 
   if (!dataset.hasData) {
+    const hasXFilter =
+      chart.type !== 'bar' &&
+      chart.type !== 'stacked-bar' &&
+      chart.type !== 'pie' &&
+      (chart.xAxisMin !== undefined || chart.xAxisMax !== undefined);
     return (
       <div
         className={`flex h-full flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/70 text-center ${
@@ -117,12 +128,14 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
         }`}
       >
         <p className={`${compact ? 'text-xs' : 'text-sm'} font-medium text-slate-700`}>
-          No numeric data in this range
+          {hasXFilter ? 'No data in this X-axis range' : 'No numeric data in this range'}
         </p>
         <p className={`mt-1 ${compact ? 'text-[11px]' : 'text-xs'} text-slate-500 max-w-[260px]`}>
-          {compact
-            ? 'Update the cells or edit the chart range.'
-            : 'Select a range with numbers (for example, labels in column A and values in column B).'}
+          {hasXFilter
+            ? 'Adjust or reset the X-axis min/max bounds to show more points.'
+            : compact
+              ? 'Update the cells or edit the chart range.'
+              : 'Select a range with numbers (for example, labels in column A and values in column B).'}
         </p>
         {emptyAction && <div className="mt-2.5">{emptyAction}</div>}
       </div>
@@ -130,6 +143,8 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
   }
 
   const isPie = chart.type === 'pie';
+  const isHorizontalBar = chart.type === 'bar' || chart.type === 'stacked-bar';
+  const isStackedBar = chart.type === 'stacked-bar';
   const isCartesianVertical =
     chart.type === 'column' ||
     chart.type === 'line' ||
@@ -160,7 +175,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
       }));
 
   const padLeft =
-    chart.type === 'bar'
+    isHorizontalBar
       ? 112
       : !showLeftAxis && showRightAxis
         ? 24
@@ -168,8 +183,8 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
           ? 72
           : 56;
   const padRight =
-    chart.type === 'bar'
-      ? 38
+    isHorizontalBar
+      ? 44
       : showRightAxis
         ? chart.yRightLabel
           ? 72
@@ -197,7 +212,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
 
   const numCats = dataset.categories.length;
   const numSeries = dataset.series.length;
-  const labelSkip = Math.max(1, Math.ceil(numCats / (chart.type === 'bar' ? 14 : 10)));
+  const labelSkip = Math.max(1, Math.ceil(numCats / (isHorizontalBar ? 14 : 10)));
 
   const setTip = (
     svgX: number,
@@ -654,9 +669,15 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
           );
         })()}
 
-        {/* HORIZONTAL BAR */}
-        {chart.type === 'bar' && (
+        {/* HORIZONTAL BAR / STACKED BAR */}
+        {isHorizontalBar && (
           <g>
+            <defs>
+              <clipPath id={plotClipId}>
+                <rect x={padLeft} y={padTop} width={plotW} height={plotH} />
+              </clipPath>
+            </defs>
+
             {/* Vertical gridlines & X ticks */}
             {scale.ticks.map((tick) => {
               const x = valueToX(tick);
@@ -703,9 +724,161 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
             {dataset.categories.map((cat, cIdx) => {
               const groupH = plotH / Math.max(1, numCats);
               const innerH = groupH * 0.7;
+              const centerY = padTop + (cIdx + 0.5) * groupH;
+
+              if (isStackedBar) {
+                const barH = Math.min(38, Math.max(6, innerH));
+                const by = centerY - barH / 2;
+                let posOffset = 0;
+                let negOffset = 0;
+                let posTotal = 0;
+                let negTotal = 0;
+                for (const s of dataset.series) {
+                  const v = s.values[cIdx];
+                  if (v === null || v === undefined || !Number.isFinite(v)) continue;
+                  if (v >= 0) posTotal += v;
+                  else negTotal += v;
+                }
+                const segments: Array<{
+                  sIdx: number;
+                  seriesName: string;
+                  color: string;
+                  val: number;
+                  xLeft: number;
+                  xRight: number;
+                  bw: number;
+                  catTotal: number;
+                }> = [];
+                for (let sIdx = 0; sIdx < dataset.series.length; sIdx++) {
+                  const series = dataset.series[sIdx];
+                  const val = series.values[cIdx];
+                  if (val === null || val === undefined || !Number.isFinite(val) || val === 0) continue;
+                  let startVal: number;
+                  let endVal: number;
+                  if (val >= 0) {
+                    startVal = posOffset;
+                    endVal = posOffset + val;
+                    posOffset = endVal;
+                  } else {
+                    endVal = negOffset;
+                    startVal = negOffset + val;
+                    negOffset = startVal;
+                  }
+                  const rawLeft = valueToX(startVal);
+                  const rawRight = valueToX(endVal);
+                  const bw = Math.max(0, rawRight - rawLeft);
+                  if (bw <= 0) continue;
+                  segments.push({
+                    sIdx,
+                    seriesName: series.name,
+                    color: series.color,
+                    val,
+                    xLeft: rawLeft,
+                    xRight: rawRight,
+                    bw,
+                    catTotal: val >= 0 ? posTotal : negTotal,
+                  });
+                }
+
+                const showPosTotal =
+                  chart.showValues && posTotal > 0 && posTotal >= scale.min && posTotal <= scale.max;
+                const showNegTotal =
+                  chart.showValues && negTotal < 0 && negTotal >= scale.min && negTotal <= scale.max;
+
+                return (
+                  <g key={`${cat}-${cIdx}`}>
+                    {(cIdx % labelSkip === 0 || cIdx === numCats - 1) && (
+                      <text
+                        x={padLeft - 8}
+                        y={centerY + 4}
+                        textAnchor="end"
+                        fontSize={11}
+                        fill="var(--fs-chart-label, #475569)"
+                      >
+                        {truncateLabel(cat, 15)}
+                      </text>
+                    )}
+                    <g clipPath={`url(#${plotClipId})`}>
+                      {segments.map((seg) => {
+                        const visLeft = Math.max(padLeft, seg.xLeft);
+                        const visRight = Math.min(padLeft + plotW, seg.xRight);
+                        const visW = Math.max(0, visRight - visLeft);
+                        const tipX = Math.max(padLeft, Math.min(padLeft + plotW, (seg.xLeft + seg.xRight) / 2));
+                        const tipText =
+                          numSeries > 1
+                            ? `${formatTooltipValue(seg.val)} (total ${formatTooltipValue(seg.catTotal)})`
+                            : formatTooltipValue(seg.val);
+                        return (
+                          <g key={`${seg.sIdx}-${cIdx}`}>
+                            <rect
+                              x={seg.xLeft}
+                              y={by}
+                              width={Math.max(1, seg.bw)}
+                              height={barH}
+                              fill={seg.color}
+                              stroke="var(--fs-chart-bg, #FFFFFF)"
+                              strokeWidth={segments.length > 1 ? 0.75 : 0}
+                              className="cursor-pointer transition-opacity hover:opacity-85"
+                              onMouseMove={() =>
+                                setTip(
+                                  tipX,
+                                  by + barH / 2,
+                                  cat,
+                                  tipText,
+                                  seg.color,
+                                  numSeries > 1 ? seg.seriesName : undefined,
+                                )
+                              }
+                            />
+                            {chart.showValues && numSeries > 1 && visW >= 32 && barH >= 14 && (
+                              <text
+                                x={(visLeft + visRight) / 2}
+                                y={by + barH / 2 + 3.5}
+                                textAnchor="middle"
+                                fontSize={9.5}
+                                fontWeight={600}
+                                fill="#FFFFFF"
+                                pointerEvents="none"
+                              >
+                                {formatAxisTick(seg.val)}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+                    </g>
+                    {showPosTotal && (
+                      <text
+                        x={Math.min(VB_W - 6, valueToX(posTotal) + 5)}
+                        y={centerY + 3.5}
+                        textAnchor="start"
+                        fontSize={10}
+                        fontWeight={600}
+                        fill="var(--fs-chart-value, #334155)"
+                        pointerEvents="none"
+                      >
+                        {formatAxisTick(posTotal)}
+                      </text>
+                    )}
+                    {showNegTotal && (
+                      <text
+                        x={Math.max(padLeft + 2, valueToX(negTotal) - 5)}
+                        y={centerY + 3.5}
+                        textAnchor="end"
+                        fontSize={10}
+                        fontWeight={600}
+                        fill="var(--fs-chart-value, #334155)"
+                        pointerEvents="none"
+                      >
+                        {formatAxisTick(negTotal)}
+                      </text>
+                    )}
+                  </g>
+                );
+              }
+
               const barGap = numSeries > 1 ? 2 : 0;
               const barH = Math.max(4, (innerH - barGap * (numSeries - 1)) / Math.max(1, numSeries));
-              const centerY = padTop + (cIdx + 0.5) * groupH;
 
               return (
                 <g key={`${cat}-${cIdx}`}>
@@ -727,9 +900,12 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                     const xLeft = val >= 0 ? zeroX : valueToX(val);
                     const xRight = val >= 0 ? valueToX(val) : zeroX;
                     const bw = Math.max(1.5, xRight - xLeft);
+                    const tipX = Math.max(padLeft, Math.min(padLeft + plotW, xRight));
+                    const valInRange = val >= scale.min && val <= scale.max;
                     return (
                       <g key={`${sIdx}-${cIdx}`}>
                         <rect
+                          clipPath={`url(#${plotClipId})`}
                           x={xLeft}
                           y={by}
                           width={bw}
@@ -739,7 +915,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                           className="cursor-pointer transition-opacity hover:opacity-80"
                           onMouseMove={() =>
                             setTip(
-                              xRight,
+                              tipX,
                               by + barH / 2,
                               cat,
                               formatTooltipValue(val),
@@ -748,7 +924,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({
                             )
                           }
                         />
-                        {chart.showValues && (
+                        {chart.showValues && valInRange && (
                           <text
                             x={val >= 0 ? xRight + 5 : xLeft - 5}
                             y={by + barH / 2 + 3.5}

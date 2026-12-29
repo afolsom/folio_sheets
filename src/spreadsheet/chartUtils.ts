@@ -217,6 +217,7 @@ function finalizeDataset(
   categories: string[],
   series: ChartSeries[],
   allowDualAxis: boolean,
+  isStacked = false,
 ): ChartDataset {
   let minVal = Infinity;
   let maxVal = -Infinity;
@@ -228,21 +229,44 @@ function finalizeDataset(
   let hasLeft = false;
   let hasRight = false;
 
-  for (const s of series) {
-    const useRight = allowDualAxis && s.yAxis === 'right';
-    for (const v of s.values) {
-      if (v === null || !Number.isFinite(v)) continue;
-      anyNumber = true;
-      if (v < minVal) minVal = v;
-      if (v > maxVal) maxVal = v;
-      if (useRight) {
-        hasRight = true;
-        if (v < rightMin) rightMin = v;
-        if (v > rightMax) rightMax = v;
-      } else {
-        hasLeft = true;
-        if (v < leftMin) leftMin = v;
-        if (v > leftMax) leftMax = v;
+  if (isStacked) {
+    const numCats = categories.length;
+    for (let cIdx = 0; cIdx < numCats; cIdx++) {
+      let posSum = 0;
+      let negSum = 0;
+      let catHasVal = false;
+      for (const s of series) {
+        const v = s.values[cIdx];
+        if (v === null || v === undefined || !Number.isFinite(v)) continue;
+        catHasVal = true;
+        anyNumber = true;
+        if (v >= 0) posSum += v;
+        else negSum += v;
+      }
+      if (!catHasVal) continue;
+      hasLeft = true;
+      if (negSum < minVal) minVal = negSum;
+      if (posSum > maxVal) maxVal = posSum;
+      if (negSum < leftMin) leftMin = negSum;
+      if (posSum > leftMax) leftMax = posSum;
+    }
+  } else {
+    for (const s of series) {
+      const useRight = allowDualAxis && s.yAxis === 'right';
+      for (const v of s.values) {
+        if (v === null || !Number.isFinite(v)) continue;
+        anyNumber = true;
+        if (v < minVal) minVal = v;
+        if (v > maxVal) maxVal = v;
+        if (useRight) {
+          hasRight = true;
+          if (v < rightMin) rightMin = v;
+          if (v > rightMax) rightMax = v;
+        } else {
+          hasLeft = true;
+          if (v < leftMin) leftMin = v;
+          if (v > leftMax) leftMax = v;
+        }
       }
     }
   }
@@ -267,6 +291,48 @@ function finalizeDataset(
     hasLeftAxis: hasLeft,
     hasRightAxis: hasRight,
     hasData: true,
+  };
+}
+
+function applyCategoryXAxisBounds(
+  categories: string[],
+  series: ChartSeries[],
+  xAxisMin?: number,
+  xAxisMax?: number,
+): { categories: string[]; series: ChartSeries[] } {
+  const hasMin = typeof xAxisMin === 'number' && Number.isFinite(xAxisMin);
+  const hasMax = typeof xAxisMax === 'number' && Number.isFinite(xAxisMax);
+  if (!hasMin && !hasMax) return { categories, series };
+  if (hasMin && hasMax && xAxisMin! > xAxisMax!) return { categories, series };
+
+  const parsedNums = categories.map((cat) => {
+    const trimmed = cat.trim();
+    if (!trimmed) return null;
+    const cleaned = trimmed.replace(/[$€£¥₹,\s]/g, '');
+    if (!cleaned || cleaned.endsWith('%')) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  });
+  const allNumeric = categories.length > 0 && parsedNums.every((n) => n !== null);
+
+  const keptIndices: number[] = [];
+  for (let i = 0; i < categories.length; i++) {
+    const coord = allNumeric ? (parsedNums[i] as number) : i + 1;
+    if (hasMin && coord < xAxisMin!) continue;
+    if (hasMax && coord > xAxisMax!) continue;
+    keptIndices.push(i);
+  }
+
+  if (keptIndices.length === categories.length) {
+    return { categories, series };
+  }
+
+  return {
+    categories: keptIndices.map((idx) => categories[idx]),
+    series: series.map((s) => ({
+      ...s,
+      values: keptIndices.map((idx) => (idx < s.values.length ? s.values[idx] : null)),
+    })),
   };
 }
 
@@ -685,7 +751,16 @@ export function extractChartDataset(
       };
     });
 
-    return finalizeDataset(categories, series, chart.type === 'combo');
+    const isHorizontalBar = chart.type === 'bar' || chart.type === 'stacked-bar';
+    const filtered = isHorizontalBar || chart.type === 'pie'
+      ? { categories, series }
+      : applyCategoryXAxisBounds(categories, series, chart.xAxisMin, chart.xAxisMax);
+    return finalizeDataset(
+      filtered.categories,
+      filtered.series,
+      chart.type === 'combo',
+      chart.type === 'stacked-bar',
+    );
   }
 
   // Custom series mode: separate X-axis range + per-series Y-axis ranges (cross-sheet aware)
@@ -785,7 +860,16 @@ export function extractChartDataset(
       s.values = keptIndices.map((idx) => (idx < s.values.length ? s.values[idx] : null));
     }
 
-    return finalizeDataset(categories, series, chart.type === 'combo');
+    const isHorizontalBar = chart.type === 'bar' || chart.type === 'stacked-bar';
+    const filtered = isHorizontalBar || chart.type === 'pie'
+      ? { categories, series }
+      : applyCategoryXAxisBounds(categories, series, chart.xAxisMin, chart.xAxisMax);
+    return finalizeDataset(
+      filtered.categories,
+      filtered.series,
+      chart.type === 'combo',
+      chart.type === 'stacked-bar',
+    );
   }
 
   // Quick range mode (default)
@@ -902,7 +986,16 @@ export function extractChartDataset(
     }
   }
 
-  return finalizeDataset(categories, series, chart.type === 'combo');
+  const isHorizontalBar = chart.type === 'bar' || chart.type === 'stacked-bar';
+  const filtered = isHorizontalBar || chart.type === 'pie'
+    ? { categories, series }
+    : applyCategoryXAxisBounds(categories, series, chart.xAxisMin, chart.xAxisMax);
+  return finalizeDataset(
+    filtered.categories,
+    filtered.series,
+    chart.type === 'combo',
+    chart.type === 'stacked-bar',
+  );
 }
 
 export interface AxisScale {
@@ -911,16 +1004,7 @@ export interface AxisScale {
   ticks: number[];
 }
 
-export function computeNiceAxisScale(rawMin: number, rawMax: number, targetTicks = 5): AxisScale {
-  const minBound = Math.min(0, rawMin);
-  const maxBound = Math.max(0, rawMax);
-  const span = maxBound - minBound;
-
-  if (!Number.isFinite(span) || span === 0) {
-    const base = maxBound > 0 ? maxBound : 10;
-    return { min: 0, max: base, ticks: [0, base / 2, base] };
-  }
-
+function computeNiceStep(span: number, targetTicks: number): number {
   const rawStep = span / Math.max(2, targetTicks - 1);
   const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
   const normalized = rawStep / magnitude;
@@ -930,8 +1014,65 @@ export function computeNiceAxisScale(rawMin: number, rawMax: number, targetTicks
   else if (normalized <= 2.5) niceNorm = 2.5;
   else if (normalized <= 5) niceNorm = 5;
   else niceNorm = 10;
+  return niceNorm * magnitude;
+}
 
-  const step = niceNorm * magnitude;
+export function computeNiceAxisScale(
+  rawMin: number,
+  rawMax: number,
+  targetTicks = 5,
+  override?: { min?: number; max?: number },
+): AxisScale {
+  const hasCustomMin = typeof override?.min === 'number' && Number.isFinite(override.min);
+  const hasCustomMax = typeof override?.max === 'number' && Number.isFinite(override.max);
+  const validPair = !hasCustomMin || !hasCustomMax || override!.min! < override!.max!;
+
+  if ((hasCustomMin || hasCustomMax) && validPair) {
+    let min: number;
+    let max: number;
+    if (hasCustomMin && hasCustomMax) {
+      min = override!.min!;
+      max = override!.max!;
+    } else if (hasCustomMin) {
+      min = override!.min!;
+      const rawHi = Number.isFinite(rawMax) ? rawMax : min;
+      const fallbackSpan = Math.max(1, Math.abs(min) * 0.25 || 10);
+      const hiBound = rawHi > min ? rawHi : min + fallbackSpan;
+      const stepHi = computeNiceStep(hiBound - min, targetTicks);
+      max = Math.ceil(hiBound / stepHi) * stepHi;
+      if (max <= min) max = min + stepHi;
+    } else {
+      max = override!.max!;
+      const autoLo = Math.min(0, Number.isFinite(rawMin) ? rawMin : 0);
+      const fallbackSpan = Math.max(1, Math.abs(max) * 0.25 || 10);
+      const loBound = autoLo < max ? autoLo : max - fallbackSpan;
+      const stepLo = computeNiceStep(max - loBound, targetTicks);
+      min = loBound < 0 ? Math.floor(loBound / stepLo) * stepLo : 0;
+      if (min >= max) min = max - stepLo;
+    }
+
+    const span = max - min;
+    const step = computeNiceStep(span, targetTicks);
+    const roundTick = (v: number) => (Math.abs(v) < 1e-10 ? 0 : Number(v.toPrecision(10)));
+    const ticks: number[] = [roundTick(min)];
+    const firstMultiple = Math.ceil((min + step * 0.25) / step) * step;
+    for (let v = firstMultiple; v <= max - step * 0.25; v += step) {
+      ticks.push(roundTick(v));
+    }
+    ticks.push(roundTick(max));
+    return { min, max, ticks };
+  }
+
+  const minBound = Math.min(0, rawMin);
+  const maxBound = Math.max(0, rawMax);
+  const span = maxBound - minBound;
+
+  if (!Number.isFinite(span) || span === 0) {
+    const base = maxBound > 0 ? maxBound : 10;
+    return { min: 0, max: base, ticks: [0, base / 2, base] };
+  }
+
+  const step = computeNiceStep(span, targetTicks);
   const min = minBound < 0 ? Math.floor(minBound / step) * step : 0;
   const max = maxBound > 0 ? Math.ceil(maxBound / step) * step : 0;
 

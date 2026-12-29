@@ -95,7 +95,7 @@ export interface SheetAutoFilter {
   columns: Record<number, string[]>;
 }
 
-export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'combo';
+export type ChartType = 'column' | 'bar' | 'stacked-bar' | 'line' | 'area' | 'pie' | 'combo';
 
 export type ChartSeriesRenderType = 'column' | 'line' | 'area';
 
@@ -200,6 +200,10 @@ export interface SheetChart {
   yLabel?: string;
   /** Optional label for the secondary right Y-axis when any series uses yAxis: 'right' */
   yRightLabel?: string;
+  /** Optional minimum X-axis bound (numeric scale on horizontal bar charts, or category filter on vertical charts) */
+  xAxisMin?: number;
+  /** Optional maximum X-axis bound (numeric scale on horizontal bar charts, or category filter on vertical charts) */
+  xAxisMax?: number;
   /** Optional floating card position & size over the spreadsheet canvas */
   layout?: ChartLayout;
 }

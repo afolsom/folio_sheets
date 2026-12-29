@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChartXAxisBounds } from './ChartXAxisBounds';
 import {
   ACCENT_SWATCHES,
   CHART_PALETTES,
@@ -68,6 +69,20 @@ const EMPTY_EVAL: Record<string, EvalValue> = {};
 const CHART_TYPES: Array<{ id: ChartType; label: string; icon: React.ReactNode }> = [
   { id: 'column', label: 'Column', icon: <BarChart3 className="h-4 w-4" /> },
   { id: 'bar', label: 'Bar', icon: <BarChart2 className="h-4 w-4 rotate-90" /> },
+  {
+    id: 'stacked-bar',
+    label: 'Stack Bar',
+    icon: (
+      <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="2" y="2.5" width="5.5" height="2.8" rx="0.6" fill="currentColor" />
+        <rect x="8.3" y="2.5" width="5.7" height="2.8" rx="0.6" fill="currentColor" opacity="0.5" />
+        <rect x="2" y="6.6" width="7.2" height="2.8" rx="0.6" fill="currentColor" />
+        <rect x="10" y="6.6" width="2.8" height="2.8" rx="0.6" fill="currentColor" opacity="0.5" />
+        <rect x="2" y="10.7" width="4" height="2.8" rx="0.6" fill="currentColor" />
+        <rect x="6.8" y="10.7" width="5.2" height="2.8" rx="0.6" fill="currentColor" opacity="0.5" />
+      </svg>
+    ),
+  },
   { id: 'line', label: 'Line', icon: <TrendingUp className="h-4 w-4" /> },
   { id: 'area', label: 'Area', icon: <Activity className="h-4 w-4" /> },
   { id: 'pie', label: 'Pie', icon: <PieChart className="h-4 w-4" /> },
@@ -475,7 +490,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
                 Chart type
               </label>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-4 gap-1.5">
                 {CHART_TYPES.map((ct) => {
                   const active = draft.type === ct.id;
                   return (
@@ -724,7 +739,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
                     className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1 text-base sm:text-xs text-slate-900 outline-none focus:border-[#0D6E52] focus:bg-white"
                   />
                 </div>
-                {draft.type !== 'bar' && (
+                {draft.type !== 'bar' && draft.type !== 'stacked-bar' && (
                   <div>
                     <label
                       htmlFor="chart-ylabel"
@@ -742,7 +757,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
                     />
                   </div>
                 )}
-                {draft.type !== 'bar' && dataset.hasRightAxis && (
+                {draft.type !== 'bar' && draft.type !== 'stacked-bar' && dataset.hasRightAxis && (
                   <div className="col-span-2">
                     <label
                       htmlFor="chart-yright-label"
@@ -762,6 +777,7 @@ export const ChartsModal: React.FC<ChartsModalProps> = ({
                     />
                   </div>
                 )}
+                <ChartXAxisBounds draft={draft} onChange={setDraft} idPrefix="chart" />
               </section>
             )}
 

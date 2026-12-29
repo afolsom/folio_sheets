@@ -3733,6 +3733,22 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                         next = { ...next, seriesConfigs: cleaned };
                       }
                     }
+                    if (
+                      next.xAxisMin !== undefined &&
+                      (typeof next.xAxisMin !== 'number' || !Number.isFinite(next.xAxisMin))
+                    ) {
+                      const { xAxisMin: _omitXMin, ...rest } = next;
+                      void _omitXMin;
+                      next = rest;
+                    }
+                    if (
+                      next.xAxisMax !== undefined &&
+                      (typeof next.xAxisMax !== 'number' || !Number.isFinite(next.xAxisMax))
+                    ) {
+                      const { xAxisMax: _omitXMax, ...rest } = next;
+                      void _omitXMax;
+                      next = rest;
+                    }
                     const l = next.layout;
                     const validLayout =
                       l &&
