@@ -6,6 +6,7 @@ import {
   FolderPlus,
   HardDrive,
   LayoutDashboard,
+  Mail,
   Moon,
   Sun,
   Table2,
@@ -307,6 +308,25 @@ export const HomePage: React.FC<HomePageProps> = ({
                 Browser Workspace works in every browser.
               </p>
             )}
+
+            <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 max-w-xl border-t border-slate-200 dark:border-slate-800 pt-4">
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                “Using AI so you don't have to”
+              </span>
+              <span className="mx-2 text-slate-300 dark:text-slate-700" aria-hidden="true">
+                ·
+              </span>
+              <span>Created in large part with Google AI Studio</span>
+              <span className="mx-2 text-slate-300 dark:text-slate-700" aria-hidden="true">
+                ·
+              </span>
+              <a
+                href="mailto:afolsomdev@gmail.com"
+                className="font-medium text-[#0D6E52] dark:text-emerald-400 hover:underline"
+              >
+                afolsomdev@gmail.com
+              </a>
+            </p>
           </div>
 
           {/* Right: Saved Root Folders Selector */}
@@ -618,12 +638,62 @@ export const HomePage: React.FC<HomePageProps> = ({
             ))}
           </div>
         </section>
+        {/* About & Support Section */}
+        <section
+          id="about"
+          aria-labelledby="about-heading"
+          className="border-t border-slate-200 dark:border-slate-800 py-12 sm:py-14 scroll-mt-14"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 md:gap-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8">
+            <div className="md:col-span-7 space-y-2.5">
+              <p className="text-xs font-semibold tracking-wide text-[#0D6E52] dark:text-emerald-400">
+                Using AI so you don't have to
+              </p>
+              <h2
+                id="about-heading"
+                className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100"
+              >
+                Built in large part with Google AI Studio
+              </h2>
+              <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400 max-w-[60ch]">
+                FolioSheets was designed and developed in large part using Google AI Studio—turning
+                AI-assisted development into a fast, private, offline-first spreadsheet workspace
+                you can use right in your browser without needing AI features inside your sheets.
+              </p>
+            </div>
+
+            <div className="md:col-span-5 flex flex-col justify-center md:items-end gap-2.5 md:border-l md:border-slate-200 dark:md:border-slate-800 md:pl-8">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Questions, feedback, or bug reports?
+              </div>
+              <a
+                href="mailto:afolsomdev@gmail.com"
+                className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-[#0D6E52] hover:text-[#0D6E52] dark:hover:text-emerald-400 transition-colors"
+              >
+                <Mail className="h-4 w-4 text-[#0D6E52] dark:text-emerald-400 shrink-0" />
+                <span>afolsomdev@gmail.com</span>
+              </a>
+            </div>
+          </div>
+        </section>
       </main>
 
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <div className="mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3 max-w-6xl px-4 sm:px-6 py-6 text-xs text-slate-500 dark:text-slate-400">
-          <span>FolioSheets · Local-first spreadsheets, dashboards, and SQLite</span>
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>FolioSheets · Created in large part with Google AI Studio</span>
+            <span aria-hidden="true">·</span>
+            <span className="italic text-slate-600 dark:text-slate-300">
+              Using AI so you don't have to
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-5">
+            <a
+              href="mailto:afolsomdev@gmail.com"
+              className="hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+            >
+              Support
+            </a>
             <button
               type="button"
               onClick={() => scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}

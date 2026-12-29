@@ -227,18 +227,20 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
   },
   {
     id: 'formulas-refs',
-    title: 'Formulas & Structured References',
+    title: 'Formulas, Dynamic Arrays & Structured References',
     category: 'Formulas',
     summary:
-      'Write spreadsheet formulas with live autocomplete, argument hints, click-to-pick references, dynamic arrays, and Table[Field] notation.',
+      'Write spreadsheet formulas with live autocomplete, argument hints, click-to-pick references, nested {...} array literals, dynamic arrays, and Table[Field] notation.',
     steps: [
       'Start any cell with = to launch function autocomplete and live argument signatures.',
       'While editing a formula, click or drag cells on the grid to insert their A1 references without losing focus.',
+      'Compose inline arrays using {...} with commas (,) to join side by side and semicolons (;) to stack vertically. You can nest {...} literals, cell ranges, or expressions inside one another (for example ={{1, 2}, {3, 4}} or =FLATTEN({{1, 2}, {3, 4}}, A1:B3)).',
       'Reference structured table columns by name using TableName[FieldName] (for example =SUM(Sales[Amount])). Copy references directly from Table → Manage.',
     ],
     tips: [
       'Click any function name in the autocomplete popup or signature bar to jump straight to its full entry in the Functions tab.',
-      'Dynamic array functions such as FILTER, SORT, UNIQUE, and SEQUENCE automatically spill into adjacent empty cells.',
+      'Dynamic array functions such as FILTER, SORT, UNIQUE, SEQUENCE, FLATTEN, HSTACK, and VSTACK automatically spill into adjacent empty cells.',
+      'When nested {...} literals, HSTACK, or VSTACK combine uneven rows or columns, missing slots are padded with #N/A (arrays exceeding 50,000 cells return #NUM!).',
     ],
   },
   {

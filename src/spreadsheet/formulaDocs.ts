@@ -428,22 +428,22 @@ export const FORMULA_DOCS: FormulaDoc[] = [
   {
     name: 'HSTACK',
     category: 'Dynamic Array',
-    summary: 'Combines arrays side by side horizontally.',
+    summary: 'Combines arrays side by side horizontally (uneven heights pad with #N/A).',
     example: '=HSTACK(A1:A5, B1:B5)',
     repeatGroupSize: 1,
     params: [
-      { name: 'array1', desc: 'First array or range' },
+      { name: 'array1', desc: 'First array, range, or {...} literal' },
       { name: 'array2', desc: 'Additional arrays appended to the right', optional: true, repeatable: true },
     ],
   },
   {
     name: 'VSTACK',
     category: 'Dynamic Array',
-    summary: 'Stacks arrays vertically top to bottom.',
+    summary: 'Stacks arrays vertically top to bottom (uneven widths pad with #N/A).',
     example: '=VSTACK(A1:B3, A6:B8)',
     repeatGroupSize: 1,
     params: [
-      { name: 'array1', desc: 'First array or range' },
+      { name: 'array1', desc: 'First array, range, or {...} literal' },
       { name: 'array2', desc: 'Additional arrays appended below', optional: true, repeatable: true },
     ],
   },

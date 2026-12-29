@@ -18,6 +18,20 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'nested-array-literals-flatten',
+    title: 'Nested Array Literals & Enhanced FLATTEN',
+    date: 'Dec 29, 2026',
+    category: 'Analysis',
+    summary:
+      'Use nested {...} array literals and ranges directly inside formulas—including FLATTEN—with automatic #N/A padding whenever rows or columns have uneven sizes.',
+    highlights: [
+      'Nest {...} literals, cell ranges, and expressions inside {...} using commas (,) to join horizontally and semicolons (;) to stack vertically (for example, ={{1, 2}, {3, 4}} or ={A1:B2; C1:D2}).',
+      'Uneven rows and columns inside nested {...} literals automatically pad missing slots with #N/A to match HSTACK/VSTACK behavior, while enforcing the 50,000-cell array limit with #NUM!.',
+      'FLATTEN now seamlessly flattens nested {...} array literals alongside ranges into a single vertical column (for example, =FLATTEN({{1, 2}, {3, 4}}, A1:B3)).',
+      'Updated the formula reference docs for FLATTEN, HSTACK, and VSTACK to reflect nested literal composition and #N/A padding.',
+    ],
+  },
+  {
     id: 'portable-cell-comments',
     title: 'Portable Threaded Cell Comments',
     date: 'Dec 29, 2026',
