@@ -1,6 +1,6 @@
 import { sanitizeSheetComments } from './commentUtils';
 import { sanitizeWorkbookDropdowns } from './dropdownUtils';
-import { parseCellRef } from './formulaEngine';
+import { parseCellRef, sanitizeConditionalFormats } from './formulaEngine';
 import { sanitizeNamedRanges } from './namedRangeUtils';
 import type { SelectionRange, SheetData, WorkbookData } from './types';
 
@@ -171,6 +171,7 @@ export async function decodeSnapshotPayload(encoded: string): Promise<ShareSnaps
 
   const sheets: SheetData[] = parsed.workbook.sheets.map((s) => {
     const comments = sanitizeSheetComments(s.comments);
+    const conditionalFormats = sanitizeConditionalFormats(s.conditionalFormats);
     return {
       ...s,
       rowCount: Math.max(1, Math.min(5000, Math.round(s.rowCount))),
@@ -185,6 +186,7 @@ export async function decodeSnapshotPayload(encoded: string): Promise<ShareSnaps
         ? { frozenCols: Math.max(0, Math.floor(s.frozenCols)) }
         : {}),
       ...(comments ? { comments } : { comments: undefined }),
+      ...(conditionalFormats ? { conditionalFormats } : { conditionalFormats: undefined }),
     };
   });
 

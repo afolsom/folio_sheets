@@ -2,6 +2,11 @@ import type {
   CellAddress,
   CellData,
   CellStyle,
+  ConditionalCellOperator,
+  ConditionalColorScalePreset,
+  ConditionalFormatRule,
+  ConditionalFormatStyle,
+  ConditionalRuleKind,
   DashboardCanvasPlacement,
   DashboardLayoutMode,
   DashboardTableFilter,
@@ -3430,6 +3435,157 @@ export const FORMULA_CATALOG = [
   { name: 'TIMEVALUE', signature: 'TIMEVALUE("14:30")', desc: 'Converts time text to day fraction' },
 ] as const;
 
+const VALID_CF_KINDS = new Set<ConditionalRuleKind>([
+  'cell-value',
+  'compare-cell',
+  'duplicate-values',
+  'duplicate-rows',
+  'unique-values',
+  'color-scale',
+  'data-bar',
+]);
+
+const VALID_CF_OPERATORS = new Set<ConditionalCellOperator>([
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+  'eq',
+  'neq',
+  'between',
+  'not_between',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'ends_with',
+  'is_blank',
+  'is_not_blank',
+]);
+
+const VALID_CF_COLOR_SCALE_PRESETS = new Set<ConditionalColorScalePreset>([
+  'green-yellow-red',
+  'red-yellow-green',
+  'white-green',
+  'white-blue',
+  'white-red',
+  'blue-white-red',
+]);
+
+export function sanitizeConditionalFormats(raw: unknown): ConditionalFormatRule[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const result: ConditionalFormatRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.id !== 'string' || r.id.length === 0) continue;
+    if (typeof r.kind !== 'string' || !VALID_CF_KINDS.has(r.kind as ConditionalRuleKind)) continue;
+    const rg = r.range as Record<string, unknown> | undefined;
+    if (
+      !rg ||
+      typeof rg !== 'object' ||
+      typeof rg.minRow !== 'number' ||
+      !Number.isFinite(rg.minRow) ||
+      typeof rg.maxRow !== 'number' ||
+      !Number.isFinite(rg.maxRow) ||
+      typeof rg.minCol !== 'number' ||
+      !Number.isFinite(rg.minCol) ||
+      typeof rg.maxCol !== 'number' ||
+      !Number.isFinite(rg.maxCol)
+    ) {
+      continue;
+    }
+    const r1 = Math.max(0, Math.floor(rg.minRow));
+    const r2 = Math.max(0, Math.floor(rg.maxRow));
+    const c1 = Math.max(0, Math.floor(rg.minCol));
+    const c2 = Math.max(0, Math.floor(rg.maxCol));
+    const rule: ConditionalFormatRule = {
+      id: r.id,
+      ...(typeof r.name === 'string' && r.name.length > 0 ? { name: r.name } : {}),
+      enabled: typeof r.enabled === 'boolean' ? r.enabled : true,
+      range: {
+        minRow: Math.min(r1, r2),
+        maxRow: Math.max(r1, r2),
+        minCol: Math.min(c1, c2),
+        maxCol: Math.max(c1, c2),
+      },
+      kind: r.kind as ConditionalRuleKind,
+    };
+    if (
+      typeof r.operator === 'string' &&
+      VALID_CF_OPERATORS.has(r.operator as ConditionalCellOperator)
+    ) {
+      rule.operator = r.operator as ConditionalCellOperator;
+    }
+    if (typeof r.value === 'string') rule.value = r.value;
+    if (typeof r.value2 === 'string') rule.value2 = r.value2;
+    if (r.refCell && typeof r.refCell === 'object') {
+      const rc = r.refCell as Record<string, unknown>;
+      if (
+        typeof rc.row === 'number' &&
+        Number.isFinite(rc.row) &&
+        typeof rc.col === 'number' &&
+        Number.isFinite(rc.col)
+      ) {
+        rule.refCell = {
+          row: Math.max(0, Math.floor(rc.row)),
+          col: Math.max(0, Math.floor(rc.col)),
+        };
+      }
+    }
+    if (typeof r.refSheetId === 'string' && r.refSheetId.length > 0) {
+      rule.refSheetId = r.refSheetId;
+    }
+    if (typeof r.refNamedRange === 'string' && r.refNamedRange.length > 0) {
+      rule.refNamedRange = r.refNamedRange;
+    }
+    if (typeof r.refLockRow === 'boolean') rule.refLockRow = r.refLockRow;
+    if (typeof r.refLockCol === 'boolean') rule.refLockCol = r.refLockCol;
+    if (r.style && typeof r.style === 'object') {
+      const st = r.style as Record<string, unknown>;
+      const cleanStyle: ConditionalFormatStyle = {};
+      if (typeof st.bg === 'string' && st.bg.length > 0) cleanStyle.bg = st.bg;
+      if (typeof st.color === 'string' && st.color.length > 0) cleanStyle.color = st.color;
+      if (typeof st.bold === 'boolean') cleanStyle.bold = st.bold;
+      if (typeof st.italic === 'boolean') cleanStyle.italic = st.italic;
+      if (Object.keys(cleanStyle).length > 0) rule.style = cleanStyle;
+    }
+    if (r.colorScale && typeof r.colorScale === 'object') {
+      const cs = r.colorScale as Record<string, unknown>;
+      if (
+        typeof cs.preset === 'string' &&
+        VALID_CF_COLOR_SCALE_PRESETS.has(cs.preset as ConditionalColorScalePreset) &&
+        typeof cs.minColor === 'string' &&
+        typeof cs.maxColor === 'string'
+      ) {
+        rule.colorScale = {
+          preset: cs.preset as ConditionalColorScalePreset,
+          minColor: cs.minColor,
+          ...(typeof cs.midColor === 'string' && cs.midColor.length > 0
+            ? { midColor: cs.midColor }
+            : {}),
+          maxColor: cs.maxColor,
+        };
+      }
+    }
+    if (r.dataBar && typeof r.dataBar === 'object') {
+      const db = r.dataBar as Record<string, unknown>;
+      if (typeof db.color === 'string' && db.color.length > 0) {
+        rule.dataBar = {
+          color: db.color,
+          ...(typeof db.negativeColor === 'string' && db.negativeColor.length > 0
+            ? { negativeColor: db.negativeColor }
+            : {}),
+          ...(typeof db.min === 'number' && Number.isFinite(db.min) ? { min: db.min } : {}),
+          ...(typeof db.max === 'number' && Number.isFinite(db.max) ? { max: db.max } : {}),
+          ...(typeof db.gradient === 'boolean' ? { gradient: db.gradient } : {}),
+        };
+      }
+    }
+    result.push(rule);
+  }
+  return result.length > 0 ? result : undefined;
+}
+
 export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 'tsv', sheetName: string): WorkbookData {
   if (ext === 'workbook') {
     const parsed = JSON.parse(content) as Partial<WorkbookData>;
@@ -3903,6 +4059,10 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                 };
               })()
             : {}),
+          ...(() => {
+            const conditionalFormats = sanitizeConditionalFormats(s.conditionalFormats);
+            return conditionalFormats ? { conditionalFormats } : {};
+          })(),
         })),
         activeSheetId: parsed.activeSheetId || parsed.sheets[0].id,
         updatedAt: parsed.updatedAt || new Date().toISOString(),
