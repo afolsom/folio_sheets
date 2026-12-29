@@ -10261,6 +10261,59 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [rangePickSession, confirmRangePick, cancelRangePick]);
 
+  // Keep formatting, formula, and mobile editing bars visible above the soft
+  // keyboard and Android password-manager / autofill accessory strip.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    let timer1: number | undefined;
+    let timer2: number | undefined;
+
+    const syncViewport = () => {
+      const scale = vv.scale || 1;
+      const isZoomed = Math.abs(scale - 1) > 0.05;
+      const heightDiff = window.innerHeight - vv.height;
+      const kbOpen = !isZoomed && (heightDiff > 32 || vv.offsetTop > 0);
+
+      if (kbOpen) {
+        root.style.setProperty('--fs-vvh', `${Math.round(vv.height)}px`);
+        root.style.setProperty('--fs-vv-top', `${Math.round(vv.offsetTop)}px`);
+        root.classList.add('fs-kb-open');
+      } else {
+        root.classList.remove('fs-kb-open');
+        root.style.removeProperty('--fs-vvh');
+        root.style.removeProperty('--fs-vv-top');
+      }
+    };
+
+    const scheduleSync = () => {
+      syncViewport();
+      window.clearTimeout(timer1);
+      window.clearTimeout(timer2);
+      timer1 = window.setTimeout(syncViewport, 120);
+      timer2 = window.setTimeout(syncViewport, 350);
+    };
+
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
+    window.addEventListener('focusin', scheduleSync);
+    window.addEventListener('focusout', scheduleSync);
+
+    return () => {
+      window.clearTimeout(timer1);
+      window.clearTimeout(timer2);
+      vv.removeEventListener('resize', syncViewport);
+      vv.removeEventListener('scroll', syncViewport);
+      window.removeEventListener('focusin', scheduleSync);
+      window.removeEventListener('focusout', scheduleSync);
+      root.classList.remove('fs-kb-open');
+      root.style.removeProperty('--fs-vvh');
+      root.style.removeProperty('--fs-vv-top');
+    };
+  }, []);
+
   const handleJumpToDashboardWidget = useCallback(
     (ref: DashboardWidgetRef) => {
       if (!doc) return;
@@ -11554,8 +11607,18 @@ export default function App() {
                   rangePickSession ? 'pointer-events-none opacity-55' : ''
                 }`}
               >
-                <form onSubmit={handleAddressJump} className="shrink-0">
+                <form onSubmit={handleAddressJump} autoComplete="off" className="shrink-0">
                   <input
+                    type="text"
+                    name="fs-cell-ref"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
                     value={addressDraft}
                     onChange={(e) => setAddressDraft(e.target.value.toUpperCase())}
                     onBlur={() => setAddressDraft(selectedColsDisplayLabel)}
@@ -11577,6 +11640,16 @@ export default function App() {
 
                 <input
                   ref={formulaBarRef}
+                  type="text"
+                  name="fs-formula-bar"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
                   value={formulaBarValue}
                   enterKeyHint="done"
                   onFocus={() => {
@@ -11910,7 +11983,7 @@ export default function App() {
 
               {/* Mobile Formula Quick-Key Strip (visible while editing on narrow screens) */}
               {editingCell && (
-                <div className="sm:hidden flex shrink-0 items-center gap-1 overflow-x-auto no-scrollbar border-t border-slate-200 bg-slate-50 px-2 py-1.5">
+                <div className="md:hidden flex shrink-0 items-center gap-1 overflow-x-auto no-scrollbar border-t border-slate-200 bg-slate-50 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] md:pb-1.5">
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
@@ -12087,7 +12160,11 @@ export default function App() {
               )}
 
               {/* Bottom Sheet Tabs & Selection Summary Bar */}
-              <footer className="flex h-auto min-h-[44px] sm:min-h-0 sm:h-9 shrink-0 items-center justify-between border-t border-slate-200 bg-slate-50 px-2 py-1 sm:py-0 pb-[max(0.25rem,env(safe-area-inset-bottom))] sm:pb-0 gap-2">
+              <footer
+                className={`${
+                  editingCell ? 'hidden sm:flex' : 'flex'
+                } h-auto min-h-[44px] sm:min-h-0 sm:h-9 shrink-0 items-center justify-between border-t border-slate-200 bg-slate-50 px-2 py-1 sm:py-0 pb-[max(0.25rem,env(safe-area-inset-bottom))] sm:pb-0 gap-2`}
+              >
                 <div
                   ref={sheetTabsBarRef}
                   className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0"

@@ -78,6 +78,21 @@ html.dark {
     overflow: hidden;
   }
 
+  html.fs-kb-open,
+  html.fs-kb-open body {
+    height: var(--fs-vvh, 100dvh);
+    overflow: hidden;
+  }
+
+  html.fs-kb-open #root {
+    position: fixed;
+    top: var(--fs-vv-top, 0px);
+    left: 0;
+    right: 0;
+    height: var(--fs-vvh, 100dvh);
+    overflow: hidden;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #f8fafc;

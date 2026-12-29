@@ -2314,6 +2314,12 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                             parseDateOrTimestamp(editValue) !== null)) ? (
                           <input
                             ref={inputRef}
+                            name="fs-cell-temporal"
+                            autoComplete="off"
+                            data-lpignore="true"
+                            data-1p-ignore="true"
+                            data-bwignore="true"
+                            data-form-type="other"
                             type={
                               temporalFmt === 'date'
                                 ? 'date'
@@ -2349,6 +2355,16 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         ) : (
                           <input
                             ref={inputRef}
+                            type="text"
+                            name="fs-cell-editor"
+                            autoComplete="off"
+                            autoCorrect="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            data-lpignore="true"
+                            data-1p-ignore="true"
+                            data-bwignore="true"
+                            data-form-type="other"
                             value={editValue}
                             enterKeyHint="done"
                             onFocus={onCellInputFocus}
