@@ -1,7 +1,9 @@
 import {
   ArrowRight,
   ChevronRight,
+  Code2,
   Database,
+  ExternalLink,
   Folder,
   FolderPlus,
   HardDrive,
@@ -25,7 +27,9 @@ import {
   type SavedRootFolder,
   supportsLocalFolderAccess,
 } from '../storage/fileSystem';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { DocsBrowser } from './FunctionDocsModal';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HomePageProps {
   backend: StorageBackend;
@@ -105,6 +109,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [connecting, setConnecting] = useState(false);
 
   const localSupported = useMemo(() => supportsLocalFolderAccess(), []);
+  const { isInstalled } = usePWAInstall();
   const sortedRoots = useMemo(
     () => [...savedRoots].sort((a, b) => b.lastUsedAt - a.lastUsedAt),
     [savedRoots],
@@ -301,6 +306,16 @@ export const HomePage: React.FC<HomePageProps> = ({
                 <ChevronRight className="h-4 w-4" />
               </button>
             </div>
+
+            {!isInstalled && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 max-w-xl">
+                <PWAInstallButton />
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  For the best offline performance, install FolioSheets as a Chrome web app so it
+                  launches quickly and works reliably without an internet connection.
+                </p>
+              </div>
+            )}
 
             {!localSupported && (
               <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 max-w-lg">
@@ -568,17 +583,35 @@ export const HomePage: React.FC<HomePageProps> = ({
               </p>
             </div>
 
-            <div className="md:col-span-5 flex flex-col justify-center md:items-end gap-2.5 md:border-l md:border-slate-200 dark:md:border-slate-800 md:pl-8">
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Questions, feedback, or bug reports?
+            <div className="md:col-span-5 flex flex-col justify-center md:items-end gap-4 md:border-l md:border-slate-200 dark:md:border-slate-800 md:pl-8">
+              <div className="flex flex-col md:items-end gap-2">
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Questions, feedback, or bug reports?
+                </div>
+                <a
+                  href="mailto:afolsomdev@gmail.com"
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-[#0D6E52] hover:text-[#0D6E52] dark:hover:text-emerald-400 transition-colors"
+                >
+                  <Mail className="h-4 w-4 text-[#0D6E52] dark:text-emerald-400 shrink-0" />
+                  <span>afolsomdev@gmail.com</span>
+                </a>
               </div>
-              <a
-                href="mailto:afolsomdev@gmail.com"
-                className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-[#0D6E52] hover:text-[#0D6E52] dark:hover:text-emerald-400 transition-colors"
-              >
-                <Mail className="h-4 w-4 text-[#0D6E52] dark:text-emerald-400 shrink-0" />
-                <span>afolsomdev@gmail.com</span>
-              </a>
+
+              <div className="flex flex-col md:items-end gap-2">
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400 md:text-right">
+                  Want to inspect how FolioSheets works? View the app&apos;s code on GitHub.
+                </div>
+                <a
+                  href="https://github.com/afolsom/folio_sheets"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-[#0D6E52] hover:text-[#0D6E52] dark:hover:text-emerald-400 transition-colors"
+                >
+                  <Code2 className="h-4 w-4 text-[#0D6E52] dark:text-emerald-400 shrink-0" />
+                  <span>github.com/afolsom/folio_sheets</span>
+                  <ExternalLink className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                </a>
+              </div>
             </div>
           </div>
         </section>
