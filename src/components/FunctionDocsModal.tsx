@@ -166,6 +166,8 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Clicking another pivot table while the Pivot Editor drawer is open automatically switches the settings panel to the newly selected pivot.',
       'Pivot anchors, rendered bounds, and range-based sources (including cross-sheet references) automatically shift when rows or columns are inserted or deleted.',
       'When pasting a copy, FolioSheets automatically suggests an open location and checks the full footprint so you do not overwrite the original or neighboring pivots.',
+      'Duplicating a worksheet automatically copies all pivot tables on that tab and rebinds their same-sheet source ranges to the new sheet.',
+      'Worksheet pivot tables automatically adapt to both Light Mode and Dark Mode.',
     ],
   },
   {
@@ -349,6 +351,40 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     ],
   },
   {
+    id: 'cell-links',
+    title: 'Editable & Clickable Cell Links',
+    category: 'Editing',
+    summary:
+      'Add clickable web, email, and phone links inside cells using the toolbar, keyboard shortcut, auto-detected URLs, or the HYPERLINK() function.',
+    steps: [
+      'Select a cell and click the Link button on the first toolbar row (directly to the right of Merge), right-click the cell and choose Insert/Edit link, or press Ctrl/⌘+K.',
+      'Enter optional display text and a destination URL (http://, https://, mailto:, or tel:). Check the live validation and safe link preview, then click Save.',
+      'Alternatively, type a full URL directly into a cell for automatic detection, or write a formula such as =HYPERLINK("https://example.com", "Open site").',
+      'When a linked cell is selected, use the floating Open, Copy, Edit, and Remove bar to launch, copy, modify, or unlink it without leaving the sheet.',
+    ],
+    tips: [
+      'Only safe http:, https:, mailto:, and tel: links are permitted; unsafe schemes are blocked on both save and load.',
+      'Explicit cell links stay intact when applying formatting, borders, dropdown changes, or internal copy/cut/paste.',
+    ],
+  },
+  {
+    id: 'find-replace',
+    title: 'Find & Replace',
+    category: 'Editing',
+    summary:
+      'Search and replace across a selection, the current sheet, chosen tabs, or the entire workbook with formula awareness, regex support, and a clickable match list.',
+    steps: [
+      'Press Ctrl/⌘+F or Ctrl/⌘+H (or click Find in the toolbar) to open the Find & Replace panel.',
+      'Choose a scope: Selected range, This sheet, Selected sheets (with a sheet checklist), or Workbook.',
+      'Use Look in to target Values only, Formulas only, or Values & formulas.',
+      'Toggle Match case, Match entire cell, or Use regex (replacement supports $1, $2 capture groups), then click any row in the match list to jump straight to that cell.',
+    ],
+    tips: [
+      'When Look in is set to Values only, formula cells are safely skipped during replace so you do not overwrite formulas accidentally.',
+      'Use Replace or Replace All to update matches and undo anytime with Ctrl/⌘+Z.',
+    ],
+  },
+  {
     id: 'charts',
     title: 'Charts & Floating Visuals',
     category: 'Visuals',
@@ -357,11 +393,13 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     steps: [
       'Select a data range (or click inside a contiguous data region) and click Charts in the toolbar.',
       'Switch between Quick range, Custom series, and Table modes. In Table mode, pick a structured table, choose an X-axis field (and optional Series split), sort X-axis A → Z or Z → A, and calculate values using aggregations, inline formulas, or saved table metrics.',
-      'Choose from column, bar, line, area, pie, donut, or scatter charts and customize titles, legends, colors, gridlines, and data labels.',
+      'Choose from column, bar, stacked bar, line, area, pie, or combo charts and customize titles, legends, colors, gridlines, data labels, and numeric left/right Y-axis min/max bounds.',
       'Drag chart cards anywhere on the canvas, resize them from the corner handle, or right-click a chart to edit, duplicate, or delete it.',
     ],
     tips: [
       'By default, charts hide blank/empty/"" X-axis entries and series with blank headers—use the chart settings toggles whenever you want to include them.',
+      'Chart cell ranges automatically shift when rows or columns are inserted or deleted.',
+      'Duplicating a worksheet automatically copies all charts on that tab and rebinds their same-sheet ranges to the new sheet.',
       'Table-mode calculated charts stay live as your structured table grows or as linked saved metrics are updated.',
     ],
   },
@@ -413,6 +451,23 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'On mobile, new sessions start on the Home page without prompting to reopen a previous folder—you only grant access when you pick a folder.',
       'Workbook file extensions are hidden in the sidebar for a cleaner list while remaining intact on disk so other apps can read them (.csv, .tsv, .db, and .sql extensions stay visible, and full names appear on hover).',
       'All workbooks and calculations run locally with no account required, and the app can be installed for offline use.',
+    ],
+  },
+  {
+    id: 'tutorial-starter-workspace',
+    title: 'Tutorial Starter Workspace',
+    category: 'Workspace',
+    summary:
+      'Explore FolioSheets hands-on using the built-in tutorial files included in the offline Browser Workspace.',
+    steps: [
+      'Open Browser Workspace from the Home page (or the sidebar root switcher) to browse the preloaded starter files.',
+      'Open Welcome & Tutorial.lgrid.json and walk through its 5 tabs: Start Here (links, comments, and guided tour), Sales Data (SQL-linked structured table with calculated fields, saved metrics, and Order Status dropdowns), Analysis (pivot tables, stacked bar and combo charts, and conditional formatting), Assumptions & Lists (named ranges, dropdowns, and dynamic array formulas using structured references like SalesOrders[Category]), and Executive Dashboard (3 Insight pages including a Canvas layout).',
+      'Inspect Data/Shop Metrics.db in the SQLite Database Editor and open Queries/Sales Orders.sql or Queries/Regional Summary.sql in the SQL IDE—including side-by-side split view with the workbook.',
+      'Check Templates/Project Tracker.csv for a ready-to-import CSV example.',
+    ],
+    tips: [
+      'You can refresh the SalesOrders table on Sales Data directly from Queries/Sales Orders.sql after modifying data in Data/Shop Metrics.db.',
+      'Existing custom files in your Browser Workspace are preserved whenever starter materials are updated.',
     ],
   },
 ];

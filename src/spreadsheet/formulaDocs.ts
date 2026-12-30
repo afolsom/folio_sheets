@@ -596,6 +596,16 @@ export const FORMULA_DOCS: FormulaDoc[] = [
       { name: 'search_mode', desc: '1 = first-to-last (default), -1 = last-to-first, 2 = binary ascending, -2 = binary descending', optional: true },
     ],
   },
+  {
+    name: 'HYPERLINK',
+    category: 'Lookup',
+    summary: 'Creates a clickable link inside a cell pointing to a safe web URL, mailto: email, or tel: phone number with optional custom display text.',
+    example: '=HYPERLINK("https://example.com", "Open site")',
+    params: [
+      { name: 'url', desc: 'Target address (http://, https://, mailto:, or tel:)' },
+      { name: 'link_label', desc: 'Display text shown in the cell (defaults to url if omitted or blank)', optional: true },
+    ],
+  },
 
   // --- Math Helpers ---
   {

@@ -18,6 +18,73 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'editable-clickable-cell-links',
+    title: 'Editable & Clickable Cell Links',
+    date: 'Dec 30, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Add clickable web, email, and phone links directly inside spreadsheet cells via the toolbar, right-click menu, Ctrl/⌘+K, auto-detected URLs, or the new HYPERLINK() formula.',
+    highlights: [
+      'Click the Link button on the first toolbar row (directly to the right of Merge), right-click a cell, or press Ctrl/⌘+K to add or edit a cell’s display text and URL.',
+      'Links support http://, https://, mailto:, and tel: addresses with automatic validation and safe previewing—unsafe schemes are blocked on both save and load.',
+      'Use =HYPERLINK(url, [label]) for formula-driven links, or type a full URL directly into a cell for automatic detection.',
+      'Selecting a linked cell shows a floating action bar with one-click Open, Copy, Edit, and Remove controls, and cell links stay intact across formatting, borders, dropdown changes, and copy/cut/paste.',
+    ],
+  },
+  {
+    id: 'browser-workspace-tutorial-starter',
+    title: 'Interactive Browser Workspace Tutorial Materials',
+    date: 'Dec 30, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Replaced the basic starter files in the offline Browser Workspace with a complete hands-on tutorial kit demonstrating SQLite, .sql queries, structured tables, pivots, charts, dashboards, and formulas.',
+    highlights: [
+      'Added Welcome & Tutorial.lgrid.json with 5 guided tabs: Start Here, Sales Data, Analysis, Assumptions & Lists, and Executive Dashboard.',
+      'Bundled a real SQLite database (Data/Shop Metrics.db) with customers, products, orders, and a vw_order_details view, paired with linked SQL files (Queries/Sales Orders.sql and Queries/Regional Summary.sql) and Templates/Project Tracker.csv.',
+      'Showcases a refreshable SQL-linked table with calculated fields and saved metrics, color-coded dropdowns, named ranges, dynamic array formulas, conditional formatting, threaded comments, cell links, two pivot tables, two charts, and a 3-page dashboard featuring a Canvas layout.',
+      'Added a quick note on the Home page introducing the tutorial materials; existing user-created files in Browser Workspace are preserved during the starter upgrade.',
+    ],
+  },
+  {
+    id: 'enhanced-find-replace',
+    title: 'Enhanced Find & Replace',
+    date: 'Dec 30, 2026',
+    category: 'Analysis',
+    summary:
+      'Expanded Find & Replace into a scoped, formula-aware search tool supporting regex, exact cell matching, case sensitivity, and a clickable match list.',
+    highlights: [
+      'Choose where to search: Selected range, This sheet, Selected sheets (with a sheet picker), or the entire Workbook.',
+      'Choose what to search and modify with Look in: Values only, Formulas only, or Values & formulas.',
+      'Added Match case, Match entire cell, and Use regex toggles (including $1, $2 capture-group replacements), plus a clickable list of matching cells to jump directly to any result.',
+      'Press Ctrl/⌘+F or Ctrl/⌘+H anywhere in a workbook to open Find & Replace.',
+    ],
+  },
+  {
+    id: 'chart-pivot-upgrades-and-dark-mode',
+    title: 'Stacked Bar Charts, Y-Axis Bounds, Sheet Duplication & Pivot Dark Mode',
+    date: 'Dec 30, 2026',
+    category: 'Dashboards',
+    summary:
+      'Added stacked horizontal bar charts, numeric Y-axis bounds, full dark mode styling for worksheet pivot tables, automatic chart range shifting, and complete pivot/chart cloning when duplicating sheets.',
+    highlights: [
+      'Added the Stacked bar chart type and configurable numeric min/max bounds for both the primary (left) and secondary (right) Y-axes (removed unused X-axis bounds).',
+      'Duplicating a worksheet now clones all pivot tables and charts onto the new copy and automatically rebinds their same-sheet cell ranges and source references.',
+      'Chart cell ranges now shift automatically when rows or columns are inserted or deleted.',
+      'Worksheet pivot tables now adapt cleanly between Dark Mode and Light Mode alongside the rest of the app.',
+    ],
+  },
+  {
+    id: 'mobile-keyboard-toolbar-fix',
+    title: 'Mobile Keyboard & Editing Bar Fix',
+    date: 'Dec 30, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Improved mobile editing ergonomics so the formatting toolbar and formula bar stay visible above on-screen keyboards and autofill strips.',
+    highlights: [
+      'Switched viewport handling to resize content cleanly with the virtual keyboard and suppressed password-manager/autofill suggestions on cell, formula, and address bar inputs.',
+    ],
+  },
+  {
     id: 'nested-array-literals-flatten',
     title: 'Nested Array Literals & Enhanced FLATTEN',
     date: 'Dec 29, 2026',
