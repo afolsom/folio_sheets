@@ -1,5 +1,18 @@
 import { createEmptyWorkbook } from '../spreadsheet/formulaEngine';
-import { createSampleBudgetWorkbook, SAMPLE_PROJECT_TRACKER_CSV } from '../spreadsheet/sampleData';
+import {
+  SAMPLE_PROJECT_TRACKER_CSV,
+  STARTER_CSV_PATH,
+  STARTER_DB_FILE_NAME,
+  STARTER_DB_INIT_SQL,
+  STARTER_DB_PATH,
+  STARTER_REGIONAL_SQL,
+  STARTER_REGIONAL_SQL_PATH,
+  STARTER_SALES_SQL,
+  STARTER_SALES_SQL_PATH,
+  STARTER_WORKBOOK_PATH,
+  createStarterTutorialWorkbook,
+} from '../spreadsheet/sampleData';
+import { SqliteSession } from '../spreadsheet/sqliteClient';
 import type { FileKind, StorageBackend, WorkspaceEntry } from '../spreadsheet/types';
 
 // Minimal TypeScript augmentations for File System Access API
@@ -30,6 +43,8 @@ const STORE_META = 'meta';
 const ROOT_HANDLE_KEY = 'local-root-dir';
 const LAST_OPENED_KEY = 'last-opened-file';
 const VFS_SEEDED_KEY = 'vfs-seeded';
+const VFS_STARTER_VERSION_KEY = 'vfs-starter-version';
+const STARTER_VERSION = 2;
 
 interface VfsRecord {
   path: string;
@@ -857,38 +872,123 @@ export async function listLocalTree(
 
 // --- Browser Workspace (IndexedDB Virtual File System) ---
 
+const LEGACY_STARTER_PATHS = new Set([
+  'Monthly Budget.lgrid.json',
+  'Templates',
+  'Templates/Project Tracker.csv',
+]);
+
+async function buildStarterSqliteBytes(): Promise<Uint8Array | null> {
+  let session: SqliteSession | null = null;
+  try {
+    session = await SqliteSession.createEmpty(STARTER_DB_FILE_NAME, STARTER_DB_PATH);
+    session.runQuery(STARTER_DB_INIT_SQL);
+    session.setFieldDropdown('status', {
+      enabled: true,
+      options: ['Fulfilled', 'Shipped', 'Processing', 'Refunded'],
+    });
+    session.setFieldDropdown('region', {
+      enabled: true,
+      options: ['North', 'South', 'East', 'West'],
+    });
+    session.setFieldDropdown('segment', {
+      enabled: true,
+      options: ['Enterprise', 'SMB', 'Consumer'],
+    });
+    session.setFieldDropdown('category', {
+      enabled: true,
+      options: ['Hardware', 'Software', 'Services', 'Accessories'],
+    });
+    const rawBytes = session.exportBytes();
+    const copy = new Uint8Array(rawBytes.byteLength);
+    copy.set(rawBytes);
+    return copy;
+  } catch (err) {
+    console.warn('Could not seed starter SQLite database:', err);
+    return null;
+  } finally {
+    session?.close();
+  }
+}
+
 async function seedBrowserWorkspaceIfEmpty(): Promise<void> {
-  const alreadySeeded = await idbGet<boolean>(STORE_META, VFS_SEEDED_KEY);
-  if (alreadySeeded) return;
+  const starterVersion = await idbGet<number>(STORE_META, VFS_STARTER_VERSION_KEY);
+  if (starterVersion === STARTER_VERSION) return;
 
   const existing = await idbGetAll<VfsRecord>(STORE_VFS);
-  if (existing.length > 0) {
-    await idbPut<boolean>(STORE_META, true, VFS_SEEDED_KEY);
-    return;
+  const existingPaths = new Set(existing.map((r) => r.path));
+  const onlyLegacyDefaults =
+    existing.length > 0 && existing.every((r) => LEGACY_STARTER_PATHS.has(r.path));
+
+  // Replace the old v1 starter materials cleanly when no custom user files exist
+  if (onlyLegacyDefaults) {
+    for (const r of existing) {
+      await idbDelete(STORE_VFS, r.path);
+    }
+    existingPaths.clear();
   }
 
   const now = Date.now();
-  const sampleContent = JSON.stringify(createSampleBudgetWorkbook(), null, 2);
-  await idbPut<VfsRecord>(STORE_VFS, {
-    path: 'Monthly Budget.lgrid.json',
-    type: 'file',
-    content: sampleContent,
-    size: sampleContent.length,
-    lastModified: now,
-  });
-  await idbPut<VfsRecord>(STORE_VFS, {
-    path: 'Templates',
-    type: 'directory',
-    lastModified: now,
-  });
-  await idbPut<VfsRecord>(STORE_VFS, {
-    path: 'Templates/Project Tracker.csv',
-    type: 'file',
-    content: SAMPLE_PROJECT_TRACKER_CSV,
-    size: SAMPLE_PROJECT_TRACKER_CSV.length,
-    lastModified: now,
-  });
+  const dbBytes = await buildStarterSqliteBytes();
+
+  // Only skip paths that already exist if the user has custom files of their own
+  const shouldWrite = (filePath: string) => onlyLegacyDefaults || !existingPaths.has(filePath);
+
+  if (dbBytes && shouldWrite(STARTER_DB_PATH)) {
+    const buffer = new ArrayBuffer(dbBytes.byteLength);
+    new Uint8Array(buffer).set(dbBytes);
+    await putVfsFileWithParents({
+      path: STARTER_DB_PATH,
+      type: 'file',
+      binary: buffer,
+      size: buffer.byteLength,
+      lastModified: now,
+    });
+  }
+
+  if (shouldWrite(STARTER_SALES_SQL_PATH)) {
+    await putVfsFileWithParents({
+      path: STARTER_SALES_SQL_PATH,
+      type: 'file',
+      content: STARTER_SALES_SQL,
+      size: STARTER_SALES_SQL.length,
+      lastModified: now,
+    });
+  }
+
+  if (shouldWrite(STARTER_REGIONAL_SQL_PATH)) {
+    await putVfsFileWithParents({
+      path: STARTER_REGIONAL_SQL_PATH,
+      type: 'file',
+      content: STARTER_REGIONAL_SQL,
+      size: STARTER_REGIONAL_SQL.length,
+      lastModified: now,
+    });
+  }
+
+  if (shouldWrite(STARTER_WORKBOOK_PATH)) {
+    const workbookContent = JSON.stringify(createStarterTutorialWorkbook(), null, 2);
+    await putVfsFileWithParents({
+      path: STARTER_WORKBOOK_PATH,
+      type: 'file',
+      content: workbookContent,
+      size: workbookContent.length,
+      lastModified: now,
+    });
+  }
+
+  if (shouldWrite(STARTER_CSV_PATH)) {
+    await putVfsFileWithParents({
+      path: STARTER_CSV_PATH,
+      type: 'file',
+      content: SAMPLE_PROJECT_TRACKER_CSV,
+      size: SAMPLE_PROJECT_TRACKER_CSV.length,
+      lastModified: now,
+    });
+  }
+
   await idbPut<boolean>(STORE_META, true, VFS_SEEDED_KEY);
+  await idbPut<number>(STORE_META, STARTER_VERSION, VFS_STARTER_VERSION_KEY);
 }
 
 function buildTreeFromVfs(records: VfsRecord[]): WorkspaceEntry[] {
