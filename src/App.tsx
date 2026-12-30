@@ -358,6 +358,7 @@ import {
   suggestTableNameFromLabel,
 } from './spreadsheet/tableUtils';
 import {
+  cloneChartForSheetCopy,
   collectChartReferencedSheetIds,
   computeDefaultChartLayout,
   duplicateChart,
@@ -367,6 +368,13 @@ import {
   shiftDashboardChartsOnDelete,
   shiftDashboardChartsOnInsert,
 } from './spreadsheet/chartUtils';
+import {
+  applyReplaceAll,
+  applyReplaceSingle,
+  findAllMatches,
+  type FindMatchItem,
+  type FindReplaceOptions,
+} from './spreadsheet/findReplace';
 import {
   deriveSqlDumpFileName,
   findDuplicateQueryColumns,
@@ -8776,53 +8784,74 @@ export default function App() {
   const handleSortCol = (asc: boolean) => sortColAt(selection.start.col, asc);
 
   // --- Find & Replace ---
-  const handleFindNext = (query: string): boolean => {
-    if (!activeSheet || !query) return false;
-    const q = query.toLowerCase();
-    const curIndex = selection.start.row * activeSheet.colCount + selection.start.col;
-    let firstMatch: CellAddress | null = null;
+  const findReplaceSheets = useMemo(
+    () =>
+      doc
+        ? doc.workbook.sheets
+            .filter((s) => !s.dashboard)
+            .map((s) => ({ id: s.id, name: s.name }))
+        : [],
+    [doc],
+  );
 
-    for (let r = 0; r < activeSheet.rowCount; r++) {
-      for (let c = 0; c < activeSheet.colCount; c++) {
-        const k = cellKey(r, c);
-        const cell = activeSheet.cells[k];
-        const evalVal = evaluated[k];
-        if (!cell && evalVal == null) continue;
-        const raw = cell?.raw ?? '';
-        const disp = formatDisplayValue(evalVal ?? null, cell?.style);
-        if (raw.toLowerCase().includes(q) || disp.toLowerCase().includes(q)) {
-          if (!firstMatch) firstMatch = { row: r, col: c };
-          if (r * activeSheet.colCount + c > curIndex) {
-            setSelection({ start: { row: r, col: c }, end: { row: r, col: c } });
-            return true;
-          }
-        }
-      }
-    }
-    if (firstMatch) {
-      setSelection({ start: firstMatch, end: firstMatch });
-      return true;
-    }
-    return false;
-  };
+  const activeSelectionRange = useMemo(() => normalizeRange(selection), [selection]);
 
-  const handleReplaceAll = (query: string, replacement: string): number => {
-    if (!activeSheet || !query) return 0;
-    let count = 0;
-    const q = query.toLowerCase();
-    const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    updateActiveSheet((sheet) => {
-      const cells = { ...sheet.cells };
-      for (const [k, cell] of Object.entries(cells)) {
-        if (cell.raw.toLowerCase().includes(q)) {
-          cells[k] = { ...cell, raw: cell.raw.replace(re, replacement) };
-          count++;
-        }
+  const handleComputeFindMatches = useCallback(
+    (options: FindReplaceOptions) => {
+      if (!doc || !activeSheet) return { matches: [] as FindMatchItem[] };
+      return findAllMatches(doc.workbook, activeSheet.id, evaluated, options);
+    },
+    [doc, activeSheet, evaluated],
+  );
+
+  const handleJumpToFindMatch = useCallback(
+    (match: FindMatchItem) => {
+      if (!doc) return;
+      if (doc.workbook.activeSheetId !== match.sheetId) {
+        updateWorkbook((wb) => ({ ...wb, activeSheetId: match.sheetId }), false);
       }
-      return { ...sheet, cells };
-    });
-    return count;
-  };
+      setSelection({
+        start: { row: match.row, col: match.col },
+        end: { row: match.row, col: match.col },
+      });
+    },
+    [doc, updateWorkbook],
+  );
+
+  const handleReplaceOne = useCallback(
+    (match: FindMatchItem, options: FindReplaceOptions) => {
+      if (!doc) return { replaced: false, skippedFormula: false };
+      const res = applyReplaceSingle(doc.workbook, match, options);
+      if (res.replaced) {
+        updateWorkbook(() => res.workbook, true);
+      }
+      return {
+        replaced: res.replaced,
+        skippedFormula: res.skippedFormula,
+        error: res.error,
+      };
+    },
+    [doc, updateWorkbook],
+  );
+
+  const handleReplaceAll = useCallback(
+    (options: FindReplaceOptions) => {
+      if (!doc || !activeSheet) {
+        return { replacedCount: 0, skippedFormulas: 0, affectedSheets: 0 };
+      }
+      const res = applyReplaceAll(doc.workbook, activeSheet.id, evaluated, options);
+      if (res.replacedCount > 0) {
+        updateWorkbook(() => res.workbook, true);
+      }
+      return {
+        replacedCount: res.replacedCount,
+        skippedFormulas: res.skippedFormulas,
+        affectedSheets: res.affectedSheets,
+        error: res.error,
+      };
+    },
+    [doc, activeSheet, evaluated, updateWorkbook],
+  );
 
   // --- Global Keyboard Shortcuts (single mounted listener via ref to avoid churn) ---
   const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -8882,6 +8911,12 @@ export default function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setModal({ type: 'find-replace' });
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'h' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setModal({ type: 'find-replace', focusReplace: true });
         return;
       }
 
@@ -10665,18 +10700,133 @@ export default function App() {
       copyName = `${source.name} Copy ${n}`;
       n++;
     }
+    const newSheetId = `sheet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const clone: SheetData = {
       ...JSON.parse(JSON.stringify(source)),
-      id: `sheet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: newSheetId,
       name: copyName,
     };
+
+    // Give copied structured tables fresh IDs so they never collide with the original sheet.
+    const tableIdMap = new Map<string, string>();
+    if (clone.tables && clone.tables.length > 0) {
+      clone.tables = clone.tables.map((t) => {
+        const nextId = createTableId();
+        tableIdMap.set(t.id, nextId);
+        return { ...t, id: nextId };
+      });
+    }
+
+    // Clone every pivot table with fresh IDs and rebind same-sheet sources to the copy.
+    if (clone.pivots && clone.pivots.length > 0) {
+      clone.pivots = clone.pivots.map((pivot) => {
+        const copied = clonePivotTable(pivot, {
+          name: pivot.name,
+          anchor: pivot.anchor,
+        });
+        const remappedSource =
+          copied.source.sheetId === source.id
+            ? copied.source.kind === 'table'
+              ? {
+                  ...copied.source,
+                  sheetId: newSheetId,
+                  tableId: tableIdMap.get(copied.source.tableId) ?? copied.source.tableId,
+                }
+              : {
+                  ...copied.source,
+                  sheetId: newSheetId,
+                }
+            : copied.source;
+        return {
+          ...copied,
+          ...(pivot.lastBounds ? { lastBounds: { ...pivot.lastBounds } } : {}),
+          source: remappedSource,
+        };
+      });
+    }
+
+    // Clone every chart with fresh IDs and rebind same-sheet ranges/tables to the copy.
+    if (clone.charts && clone.charts.length > 0) {
+      clone.charts = clone.charts.map((chart) =>
+        cloneChartForSheetCopy(chart, source.id, newSheetId, tableIdMap),
+      );
+    }
+
+    // Clone inline dashboard pivot and chart widgets with fresh IDs (keeping active slots in sync with insights).
+    if (clone.dashboard) {
+      const inlinePivotMap = new Map<string, { slotId: string; pivot: SheetPivotTable }>();
+      const inlineChartMap = new Map<string, { slotId: string; chart: SheetChart }>();
+      const cloneSlotList = (slots: NonNullable<SheetData['dashboard']>['slots']) =>
+        slots.map((slot) => {
+          if (!slot) return slot;
+          if (slot.kind === 'inline-pivot') {
+            let mapped = inlinePivotMap.get(slot.id);
+            if (!mapped) {
+              mapped = {
+                slotId: `dpivot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                pivot: clonePivotTable(slot.pivot, {
+                  name: slot.pivot.name,
+                  anchor: slot.pivot.anchor,
+                }),
+              };
+              inlinePivotMap.set(slot.id, mapped);
+            }
+            return {
+              ...slot,
+              id: mapped.slotId,
+              pivot: mapped.pivot,
+            };
+          }
+          if (slot.kind === 'inline-chart') {
+            let mapped = inlineChartMap.get(slot.id);
+            if (!mapped) {
+              mapped = {
+                slotId: `dchart-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                chart: cloneChartForSheetCopy(slot.chart, source.id, newSheetId, tableIdMap),
+              };
+              inlineChartMap.set(slot.id, mapped);
+            }
+            return {
+              ...slot,
+              id: mapped.slotId,
+              chart: mapped.chart,
+            };
+          }
+          return slot;
+        });
+
+      clone.dashboard = {
+        ...clone.dashboard,
+        slots: cloneSlotList(clone.dashboard.slots),
+        ...(clone.dashboard.insights
+          ? {
+              insights: clone.dashboard.insights.map((ins) => ({
+                ...ins,
+                slots: cloneSlotList(ins.slots),
+              })),
+            }
+          : {}),
+      };
+    }
+
     updateWorkbook((wb) => {
       const idx = wb.sheets.findIndex((s) => s.id === sheetId);
       const next = [...wb.sheets];
       next.splice(idx >= 0 ? idx + 1 : next.length, 0, clone);
       return { ...wb, sheets: next, activeSheetId: clone.id };
     });
-    showToast(`Duplicated "${source.name}"`);
+    const copiedParts: string[] = [];
+    const pivotCount = clone.pivots?.length ?? 0;
+    const chartCount = clone.charts?.length ?? 0;
+    if (chartCount > 0) copiedParts.push(`${chartCount} chart${chartCount === 1 ? '' : 's'}`);
+    if (pivotCount > 0) {
+      copiedParts.push(`${pivotCount} pivot table${pivotCount === 1 ? '' : 's'}`);
+    }
+    showToast(
+      copiedParts.length > 0
+        ? `Duplicated "${source.name}" (copied ${copiedParts.join(' and ')})`
+        : `Duplicated "${source.name}"`,
+    );
   };
 
   const handleCellContextMenu = useCallback(
@@ -12731,7 +12881,12 @@ export default function App() {
         onDeleteEntry={(entry) => void handleDeleteEntry(entry)}
         onExportCsv={handleExportCsv}
         onSaveAs={(opts) => void handleSaveAs(opts)}
-        onFindNext={handleFindNext}
+        findReplaceSheets={findReplaceSheets}
+        activeSheetId={activeSheet?.id ?? ''}
+        activeSelectionRange={activeSelectionRange}
+        onComputeFindMatches={handleComputeFindMatches}
+        onJumpToFindMatch={handleJumpToFindMatch}
+        onReplaceOne={handleReplaceOne}
         onReplaceAll={handleReplaceAll}
         onImportCsvChoice={(mode, fileName, content, delimiter) =>
           void handleImportCsvChoice(mode, fileName, content, delimiter)

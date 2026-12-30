@@ -1236,6 +1236,75 @@ export function duplicateChart(
   };
 }
 
+/**
+ * Deep-clones a chart with fresh chart & series IDs for a duplicated worksheet,
+ * rebinding any source references pointing at `sourceSheetId` to `targetSheetId`
+ * while preserving the exact same cell range coordinates and card layout.
+ */
+export function cloneChartForSheetCopy(
+  chart: SheetChart,
+  sourceSheetId: string,
+  targetSheetId: string,
+  tableIdMap?: Map<string, string>,
+): SheetChart {
+  const nextSourceSheetId =
+    chart.sourceSheetId === sourceSheetId ? targetSheetId : chart.sourceSheetId;
+
+  const nextXAxisRange = chart.xAxisRange
+    ? {
+        ...chart.xAxisRange,
+        range: { ...chart.xAxisRange.range },
+        ...(chart.xAxisRange.sourceSheetId === sourceSheetId
+          ? { sourceSheetId: targetSheetId }
+          : {}),
+      }
+    : undefined;
+
+  const nextSeriesConfigs = chart.seriesConfigs
+    ? chart.seriesConfigs.map((sc) => ({
+        ...sc,
+        id: createChartSeriesId(),
+        ...(sc.range ? { range: { ...sc.range } } : {}),
+        ...(sc.sourceSheetId === sourceSheetId ? { sourceSheetId: targetSheetId } : {}),
+      }))
+    : undefined;
+
+  let nextTableAggregate = chart.tableAggregate;
+  if (chart.tableAggregate) {
+    const ownerRef = chart.tableAggregate.tableSheetId ?? chart.sourceSheetId ?? sourceSheetId;
+    if (ownerRef === sourceSheetId) {
+      const mappedTableId = tableIdMap?.get(chart.tableAggregate.tableId);
+      nextTableAggregate = {
+        ...chart.tableAggregate,
+        tableSheetId: targetSheetId,
+        ...(mappedTableId ? { tableId: mappedTableId } : {}),
+        ...(chart.tableAggregate.values
+          ? { values: chart.tableAggregate.values.map((v) => ({ ...v })) }
+          : {}),
+        ...(chart.tableAggregate.filters
+          ? {
+              filters: chart.tableAggregate.filters.map((f) => ({
+                ...f,
+                allowedValues: f.allowedValues ? [...f.allowedValues] : null,
+              })),
+            }
+          : {}),
+      };
+    }
+  }
+
+  return {
+    ...chart,
+    id: `chart-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    ...(nextSourceSheetId !== undefined ? { sourceSheetId: nextSourceSheetId } : {}),
+    range: { ...chart.range },
+    ...(nextXAxisRange ? { xAxisRange: nextXAxisRange } : {}),
+    ...(nextSeriesConfigs ? { seriesConfigs: nextSeriesConfigs } : {}),
+    ...(nextTableAggregate ? { tableAggregate: nextTableAggregate } : {}),
+    ...(chart.layout ? { layout: { ...chart.layout } } : {}),
+  };
+}
+
 function countStrictlyBefore(sortedAsc: number[], value: number): number {
   let lo = 0;
   let hi = sortedAsc.length;

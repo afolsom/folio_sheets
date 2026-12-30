@@ -1,6 +1,7 @@
 import { Download, FileCode2, Folder, FileSpreadsheet, FileText, HardDrive, X } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
-import type { FileKind, WorkspaceEntry } from '../spreadsheet/types';
+import type { FindMatchItem, FindReplaceOptions } from '../spreadsheet/findReplace';
+import type { FileKind, NormalizedRange, WorkspaceEntry } from '../spreadsheet/types';
 import {
   baseNameOf,
   collectAllFolders,
@@ -12,6 +13,7 @@ import {
   stripSpreadsheetExtension,
   supportsSaveFilePicker,
 } from '../storage/fileSystem';
+import { FindReplacePanel, type FindReplaceSheetOption } from './FindReplacePanel';
 
 export type ModalState =
   | { type: 'none' }
@@ -22,7 +24,7 @@ export type ModalState =
   | { type: 'delete'; entry: WorkspaceEntry }
   | { type: 'export-csv' }
   | { type: 'save-as'; currentPath: string; currentName: string; currentType: FileKind; sheetCount: number; isPreview?: boolean }
-  | { type: 'find-replace' }
+  | { type: 'find-replace'; focusReplace?: boolean }
   | { type: 'import-options'; fileName: string; rowCount: number; content: string; delimiter: string };
 
 interface WorkspaceModalsProps {
@@ -41,8 +43,18 @@ interface WorkspaceModalsProps {
     fileName: string;
     fileType: 'workbook' | 'csv';
   }) => void;
-  onFindNext: (query: string) => boolean;
-  onReplaceAll: (query: string, replacement: string) => number;
+  findReplaceSheets: FindReplaceSheetOption[];
+  activeSheetId: string;
+  activeSelectionRange: NormalizedRange;
+  onComputeFindMatches: (options: FindReplaceOptions) => { matches: FindMatchItem[]; error?: string };
+  onJumpToFindMatch: (match: FindMatchItem) => void;
+  onReplaceOne: (
+    match: FindMatchItem,
+    options: FindReplaceOptions,
+  ) => { replaced: boolean; skippedFormula: boolean; error?: string };
+  onReplaceAll: (
+    options: FindReplaceOptions,
+  ) => { replacedCount: number; skippedFormulas: number; affectedSheets: number; error?: string };
   onImportCsvChoice: (mode: 'replace-sheet' | 'new-sheet' | 'new-file', fileName: string, content: string, delimiter: string) => void;
 }
 
@@ -65,7 +77,12 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
   onDeleteEntry,
   onExportCsv,
   onSaveAs,
-  onFindNext,
+  findReplaceSheets,
+  activeSheetId,
+  activeSelectionRange,
+  onComputeFindMatches,
+  onJumpToFindMatch,
+  onReplaceOne,
   onReplaceAll,
   onImportCsvChoice,
 }) => {
@@ -73,9 +90,6 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
   const [fileType, setFileType] = useState<'workbook' | 'csv' | 'sql'>('workbook');
   const [destDir, setDestDir] = useState('');
   const [saveDest, setSaveDest] = useState<'workspace' | 'device'>('workspace');
-  const [findQuery, setFindQuery] = useState('');
-  const [replaceText, setReplaceText] = useState('');
-  const [findStatus, setFindStatus] = useState('');
 
   useEffect(() => {
     if (modal.type === 'new-file') {
@@ -94,8 +108,6 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
       setDestDir(parentDirOf(modal.entry.path));
     } else if (modal.type === 'rename') {
       setName(getSidebarDisplayName(modal.entry.name, modal.entry.type));
-    } else if (modal.type === 'find-replace') {
-      setFindStatus('');
     }
   }, [modal]);
 
@@ -127,7 +139,9 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl border border-slate-200"
+        className={`w-full ${
+          modal.type === 'find-replace' ? 'max-w-lg max-h-[90dvh] overflow-y-auto' : 'max-w-md'
+        } rounded-xl bg-white p-5 shadow-xl border border-slate-200`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* NEW FILE */}
@@ -702,66 +716,17 @@ export const WorkspaceModals: React.FC<WorkspaceModalsProps> = ({
 
         {/* FIND & REPLACE */}
         {modal.type === 'find-replace' && (
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-semibold text-slate-900">Find and replace</h3>
-              <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-100 text-slate-400 cursor-pointer">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Find</label>
-                <input
-                  autoFocus
-                  value={findQuery}
-                  onChange={(e) => setFindQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && findQuery) {
-                      const found = onFindNext(findQuery);
-                      setFindStatus(found ? 'Jumped to next match' : 'No matching cells found');
-                    }
-                  }}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0D6E52] focus:outline-none"
-                  placeholder="Text or value..."
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Replace with</label>
-                <input
-                  value={replaceText}
-                  onChange={(e) => setReplaceText(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0D6E52] focus:outline-none"
-                  placeholder="Replacement text..."
-                />
-              </div>
-              {findStatus && <p className="text-xs text-slate-600">{findStatus}</p>}
-            </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={!findQuery}
-                onClick={() => {
-                  const found = onFindNext(findQuery);
-                  setFindStatus(found ? 'Jumped to next match' : 'No matching cells found');
-                }}
-                className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
-              >
-                Find next
-              </button>
-              <button
-                type="button"
-                disabled={!findQuery}
-                onClick={() => {
-                  const count = onReplaceAll(findQuery, replaceText);
-                  setFindStatus(count > 0 ? `Replaced ${count} cell${count === 1 ? '' : 's'}` : 'No matches replaced');
-                }}
-                className="rounded-lg bg-[#0D6E52] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A5842] disabled:opacity-40 cursor-pointer"
-              >
-                Replace all
-              </button>
-            </div>
-          </div>
+          <FindReplacePanel
+            sheets={findReplaceSheets}
+            activeSheetId={activeSheetId}
+            activeRange={activeSelectionRange}
+            focusReplace={modal.focusReplace}
+            onClose={onClose}
+            onComputeMatches={onComputeFindMatches}
+            onJumpToMatch={onJumpToFindMatch}
+            onReplaceOne={onReplaceOne}
+            onReplaceAll={onReplaceAll}
+          />
         )}
       </div>
     </div>
