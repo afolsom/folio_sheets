@@ -23,6 +23,7 @@ import type {
   ChartSeriesRenderType,
   ChartTableAggregateConfig,
   ChartType,
+  DashboardConfig,
   EvalValue,
   NormalizedRange,
   SheetChart,
@@ -1233,4 +1234,285 @@ export function duplicateChart(
       zIndex: getNextChartZIndex(allCharts),
     }),
   };
+}
+
+function countStrictlyBefore(sortedAsc: number[], value: number): number {
+  let lo = 0;
+  let hi = sortedAsc.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sortedAsc[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function countUpTo(sortedAsc: number[], value: number): number {
+  let lo = 0;
+  let hi = sortedAsc.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sortedAsc[mid] <= value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function shiftSpanForInsert(
+  min: number,
+  max: number,
+  insertAt: number,
+  count: number,
+): { min: number; max: number } | null {
+  if (count <= 0 || insertAt > max) return null;
+  return {
+    min: insertAt <= min ? min + count : min,
+    max: max + count,
+  };
+}
+
+function shiftSpanForDelete(
+  min: number,
+  max: number,
+  deletedAsc: number[],
+): { min: number; max: number } | null {
+  if (deletedAsc.length === 0) return null;
+  const delUpToMax = countUpTo(deletedAsc, max);
+  if (delUpToMax === 0) return null;
+  const delBeforeMin = countStrictlyBefore(deletedAsc, min);
+  const deletedInside = delUpToMax - delBeforeMin;
+  const spanLen = max - min + 1;
+
+  if (deletedInside >= spanLen) {
+    const shifted = min - delBeforeMin;
+    const clamped = shifted > 0 ? shifted - 1 : 0;
+    return clamped === min && clamped === max ? null : { min: clamped, max: clamped };
+  }
+
+  const nextMin = min - delBeforeMin;
+  const nextMax = max - delUpToMax;
+  if (nextMin === min && nextMax === max) return null;
+  return { min: nextMin, max: nextMax };
+}
+
+function shiftRangeOnInsert(
+  range: NormalizedRange,
+  axis: 'row' | 'col',
+  insertAt: number,
+  count: number,
+): NormalizedRange {
+  if (axis === 'row') {
+    const next = shiftSpanForInsert(range.minRow, range.maxRow, insertAt, count);
+    return next ? { ...range, minRow: next.min, maxRow: next.max } : range;
+  }
+  const next = shiftSpanForInsert(range.minCol, range.maxCol, insertAt, count);
+  return next ? { ...range, minCol: next.min, maxCol: next.max } : range;
+}
+
+function shiftRangeOnDelete(
+  range: NormalizedRange,
+  axis: 'row' | 'col',
+  deletedAsc: number[],
+): NormalizedRange {
+  if (axis === 'row') {
+    const next = shiftSpanForDelete(range.minRow, range.maxRow, deletedAsc);
+    return next ? { ...range, minRow: next.min, maxRow: next.max } : range;
+  }
+  const next = shiftSpanForDelete(range.minCol, range.maxCol, deletedAsc);
+  return next ? { ...range, minCol: next.min, maxCol: next.max } : range;
+}
+
+function shiftChartRanges(
+  chart: SheetChart,
+  defaultSourceSheetId: string,
+  affectedSheetId: string,
+  shiftRange: (range: NormalizedRange) => NormalizedRange,
+): SheetChart {
+  const baseSheetId = chart.sourceSheetId ?? defaultSourceSheetId;
+  let changed = false;
+
+  let nextRange = chart.range;
+  if (baseSheetId === affectedSheetId) {
+    const shifted = shiftRange(chart.range);
+    if (shifted !== chart.range) {
+      nextRange = shifted;
+      changed = true;
+    }
+  }
+
+  let nextXAxisRange = chart.xAxisRange;
+  if (chart.xAxisRange?.range) {
+    const xSheetId = chart.xAxisRange.sourceSheetId ?? baseSheetId;
+    if (xSheetId === affectedSheetId) {
+      const shifted = shiftRange(chart.xAxisRange.range);
+      if (shifted !== chart.xAxisRange.range) {
+        nextXAxisRange = { ...chart.xAxisRange, range: shifted };
+        changed = true;
+      }
+    }
+  }
+
+  let nextSeriesConfigs = chart.seriesConfigs;
+  if (chart.seriesConfigs && chart.seriesConfigs.length > 0) {
+    let scChanged = false;
+    const mapped = chart.seriesConfigs.map((sc) => {
+      if (!sc.range) return sc;
+      const scSheetId = sc.sourceSheetId ?? baseSheetId;
+      if (scSheetId !== affectedSheetId) return sc;
+      const shifted = shiftRange(sc.range);
+      if (shifted === sc.range) return sc;
+      scChanged = true;
+      return { ...sc, range: shifted };
+    });
+    if (scChanged) {
+      nextSeriesConfigs = mapped;
+      changed = true;
+    }
+  }
+
+  if (!changed) return chart;
+  return {
+    ...chart,
+    range: nextRange,
+    ...(nextXAxisRange !== chart.xAxisRange ? { xAxisRange: nextXAxisRange } : {}),
+    ...(nextSeriesConfigs !== chart.seriesConfigs ? { seriesConfigs: nextSeriesConfigs } : {}),
+  };
+}
+
+function shiftChartsList(
+  charts: SheetChart[] | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  shiftRange: (range: NormalizedRange) => NormalizedRange,
+): SheetChart[] | undefined {
+  if (!charts || charts.length === 0) return charts;
+  let changed = false;
+  const next = charts.map((chart) => {
+    const shifted = shiftChartRanges(chart, ownerSheetId, affectedSheetId, shiftRange);
+    if (shifted !== chart) changed = true;
+    return shifted;
+  });
+  return changed ? next : charts;
+}
+
+function shiftDashboardInlineCharts(
+  dashboard: DashboardConfig | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  shiftRange: (range: NormalizedRange) => NormalizedRange,
+): DashboardConfig | undefined {
+  if (!dashboard) return dashboard;
+
+  const shiftSlots = (slots: DashboardConfig['slots']) => {
+    let slotsChanged = false;
+    const nextSlots = slots.map((slot) => {
+      if (!slot || slot.kind !== 'inline-chart') return slot;
+      const defaultSourceId = slot.chart.sourceSheetId ?? slot.sourceSheetId ?? ownerSheetId;
+      const nextChart = shiftChartRanges(slot.chart, defaultSourceId, affectedSheetId, shiftRange);
+      if (nextChart === slot.chart) return slot;
+      slotsChanged = true;
+      return { ...slot, chart: nextChart };
+    });
+    return slotsChanged ? nextSlots : slots;
+  };
+
+  const nextSlots = shiftSlots(dashboard.slots);
+  let nextInsights = dashboard.insights;
+  if (dashboard.insights && dashboard.insights.length > 0) {
+    let insightsChanged = false;
+    const mapped = dashboard.insights.map((ins) => {
+      const shifted = shiftSlots(ins.slots);
+      if (shifted === ins.slots) return ins;
+      insightsChanged = true;
+      return { ...ins, slots: shifted };
+    });
+    if (insightsChanged) {
+      nextInsights = mapped;
+    }
+  }
+
+  if (nextSlots === dashboard.slots && nextInsights === dashboard.insights) {
+    return dashboard;
+  }
+  return {
+    ...dashboard,
+    slots: nextSlots,
+    ...(nextInsights !== dashboard.insights ? { insights: nextInsights } : {}),
+  };
+}
+
+/**
+ * Updates worksheet chart ranges (`range`, `xAxisRange.range`, and `seriesConfigs[].range`)
+ * when `count` rows or columns are inserted at `insertAt` on `affectedSheetId`.
+ * Pure and reference-stable: returns the original `charts` array if nothing changes.
+ */
+export function shiftChartsOnInsert(
+  charts: SheetChart[] | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  axis: 'row' | 'col',
+  insertAt: number,
+  count = 1,
+): SheetChart[] | undefined {
+  const n = Math.max(0, Math.floor(count));
+  if (n === 0 || !charts || charts.length === 0) return charts;
+  return shiftChartsList(charts, ownerSheetId, affectedSheetId, (r) =>
+    shiftRangeOnInsert(r, axis, insertAt, n),
+  );
+}
+
+/**
+ * Updates worksheet chart ranges (`range`, `xAxisRange.range`, and `seriesConfigs[].range`)
+ * when rows or columns at sorted unique ascending indices `deletedAsc` are deleted on `affectedSheetId`.
+ * Pure and reference-stable: returns the original `charts` array if nothing changes.
+ */
+export function shiftChartsOnDelete(
+  charts: SheetChart[] | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  axis: 'row' | 'col',
+  deletedAsc: number[],
+): SheetChart[] | undefined {
+  if (!charts || charts.length === 0 || deletedAsc.length === 0) return charts;
+  return shiftChartsList(charts, ownerSheetId, affectedSheetId, (r) =>
+    shiftRangeOnDelete(r, axis, deletedAsc),
+  );
+}
+
+/**
+ * Updates inline chart widgets inside a dashboard (`slots` and `insights[].slots`)
+ * when `count` rows or columns are inserted at `insertAt` on `affectedSheetId`.
+ * Pure and reference-stable: returns the original `dashboard` object if nothing changes.
+ */
+export function shiftDashboardChartsOnInsert(
+  dashboard: DashboardConfig | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  axis: 'row' | 'col',
+  insertAt: number,
+  count = 1,
+): DashboardConfig | undefined {
+  const n = Math.max(0, Math.floor(count));
+  if (n === 0 || !dashboard) return dashboard;
+  return shiftDashboardInlineCharts(dashboard, ownerSheetId, affectedSheetId, (r) =>
+    shiftRangeOnInsert(r, axis, insertAt, n),
+  );
+}
+
+/**
+ * Updates inline chart widgets inside a dashboard (`slots` and `insights[].slots`)
+ * when rows or columns at sorted unique ascending indices `deletedAsc` are deleted on `affectedSheetId`.
+ * Pure and reference-stable: returns the original `dashboard` object if nothing changes.
+ */
+export function shiftDashboardChartsOnDelete(
+  dashboard: DashboardConfig | undefined,
+  ownerSheetId: string,
+  affectedSheetId: string,
+  axis: 'row' | 'col',
+  deletedAsc: number[],
+): DashboardConfig | undefined {
+  if (!dashboard || deletedAsc.length === 0) return dashboard;
+  return shiftDashboardInlineCharts(dashboard, ownerSheetId, affectedSheetId, (r) =>
+    shiftRangeOnDelete(r, axis, deletedAsc),
+  );
 }

@@ -362,6 +362,10 @@ import {
   computeDefaultChartLayout,
   duplicateChart,
   getNextChartZIndex,
+  shiftChartsOnDelete,
+  shiftChartsOnInsert,
+  shiftDashboardChartsOnDelete,
+  shiftDashboardChartsOnInsert,
 } from './spreadsheet/chartUtils';
 import {
   deriveSqlDumpFileName,
@@ -7788,10 +7792,28 @@ export default function App() {
                 }
               }
               const nextTables = adjustTableFormulas(sheet.tables, sheet.name, true);
+              const shiftedCharts = shiftChartsOnInsert(
+                sheet.charts,
+                sheet.id,
+                activeId,
+                'row',
+                insertAt,
+                n,
+              );
+              const shiftedDashboard = shiftDashboardChartsOnInsert(
+                sheet.dashboard,
+                sheet.id,
+                activeId,
+                'row',
+                insertAt,
+                n,
+              );
               if (
                 shiftedPivots === sheet.pivots &&
                 !cellsChanged &&
-                nextTables === sheet.tables
+                nextTables === sheet.tables &&
+                shiftedCharts === sheet.charts &&
+                shiftedDashboard === sheet.dashboard
               ) {
                 return sheet;
               }
@@ -7800,6 +7822,8 @@ export default function App() {
                 cells: nextCells,
                 pivots: shiftedPivots,
                 ...(nextTables ? { tables: nextTables } : { tables: undefined }),
+                ...(shiftedCharts !== sheet.charts ? { charts: shiftedCharts } : {}),
+                ...(shiftedDashboard !== sheet.dashboard ? { dashboard: shiftedDashboard } : {}),
               };
             }
             const cells: Record<string, CellData> = {};
@@ -7867,6 +7891,15 @@ export default function App() {
               }
             }
             const comments = shiftCommentsOnInsertRow(sheet.comments, insertAt, n);
+            const charts = shiftChartsOnInsert(sheet.charts, sheet.id, activeId, 'row', insertAt, n);
+            const dashboard = shiftDashboardChartsOnInsert(
+              sheet.dashboard,
+              sheet.id,
+              activeId,
+              'row',
+              insertAt,
+              n,
+            );
             return {
               ...sheet,
               rowCount: sheet.rowCount + n,
@@ -7880,6 +7913,8 @@ export default function App() {
               ...(conditionalFormats
                 ? { conditionalFormats }
                 : { conditionalFormats: undefined }),
+              ...(charts !== sheet.charts ? { charts } : {}),
+              ...(dashboard !== sheet.dashboard ? { dashboard } : {}),
             };
           }),
         };
@@ -8013,10 +8048,26 @@ export default function App() {
                 }
               }
               const nextTables = adjustTableFormulas(sheet.tables, sheet.name, true);
+              const shiftedCharts = shiftChartsOnDelete(
+                sheet.charts,
+                sheet.id,
+                activeId,
+                'row',
+                validAsc,
+              );
+              const shiftedDashboard = shiftDashboardChartsOnDelete(
+                sheet.dashboard,
+                sheet.id,
+                activeId,
+                'row',
+                validAsc,
+              );
               if (
                 shiftedPivots === sheet.pivots &&
                 !cellsChanged &&
-                nextTables === sheet.tables
+                nextTables === sheet.tables &&
+                shiftedCharts === sheet.charts &&
+                shiftedDashboard === sheet.dashboard
               ) {
                 return sheet;
               }
@@ -8025,6 +8076,8 @@ export default function App() {
                 cells: nextCells,
                 pivots: shiftedPivots,
                 ...(nextTables ? { tables: nextTables } : { tables: undefined }),
+                ...(shiftedCharts !== sheet.charts ? { charts: shiftedCharts } : {}),
+                ...(shiftedDashboard !== sheet.dashboard ? { dashboard: shiftedDashboard } : {}),
               };
             }
             // Single-pass cell & rowHeight remap: O(cellCount) regardless of how many rows are deleted
@@ -8084,6 +8137,14 @@ export default function App() {
               Math.min(sheet.frozenRows - deletedFrozenRows, nextSheetRowCount - 1),
             );
             const comments = shiftCommentsOnDeleteRows(sheet.comments, delSet, countBefore);
+            const charts = shiftChartsOnDelete(sheet.charts, sheet.id, activeId, 'row', validAsc);
+            const dashboard = shiftDashboardChartsOnDelete(
+              sheet.dashboard,
+              sheet.id,
+              activeId,
+              'row',
+              validAsc,
+            );
             return {
               ...sheet,
               rowCount: nextSheetRowCount,
@@ -8098,6 +8159,8 @@ export default function App() {
               ...(conditionalFormats
                 ? { conditionalFormats }
                 : { conditionalFormats: undefined }),
+              ...(charts !== sheet.charts ? { charts } : {}),
+              ...(dashboard !== sheet.dashboard ? { dashboard } : {}),
             };
           }),
         };
@@ -8194,10 +8257,28 @@ export default function App() {
                 }
               }
               const nextTables = adjustTableFormulas(sheet.tables, sheet.name, true);
+              const shiftedCharts = shiftChartsOnInsert(
+                sheet.charts,
+                sheet.id,
+                activeId,
+                'col',
+                insertAt,
+                n,
+              );
+              const shiftedDashboard = shiftDashboardChartsOnInsert(
+                sheet.dashboard,
+                sheet.id,
+                activeId,
+                'col',
+                insertAt,
+                n,
+              );
               if (
                 shiftedPivots === sheet.pivots &&
                 !cellsChanged &&
-                nextTables === sheet.tables
+                nextTables === sheet.tables &&
+                shiftedCharts === sheet.charts &&
+                shiftedDashboard === sheet.dashboard
               ) {
                 return sheet;
               }
@@ -8206,6 +8287,8 @@ export default function App() {
                 cells: nextCells,
                 pivots: shiftedPivots,
                 ...(nextTables ? { tables: nextTables } : { tables: undefined }),
+                ...(shiftedCharts !== sheet.charts ? { charts: shiftedCharts } : {}),
+                ...(shiftedDashboard !== sheet.dashboard ? { dashboard: shiftedDashboard } : {}),
               };
             }
             const cells: Record<string, CellData> = {};
@@ -8263,6 +8346,15 @@ export default function App() {
               n,
             );
             const comments = shiftCommentsOnInsertCol(sheet.comments, insertAt, n);
+            const charts = shiftChartsOnInsert(sheet.charts, sheet.id, activeId, 'col', insertAt, n);
+            const dashboard = shiftDashboardChartsOnInsert(
+              sheet.dashboard,
+              sheet.id,
+              activeId,
+              'col',
+              insertAt,
+              n,
+            );
             return {
               ...sheet,
               colCount: sheet.colCount + n,
@@ -8276,6 +8368,8 @@ export default function App() {
               ...(conditionalFormats
                 ? { conditionalFormats }
                 : { conditionalFormats: undefined }),
+              ...(charts !== sheet.charts ? { charts } : {}),
+              ...(dashboard !== sheet.dashboard ? { dashboard } : {}),
             };
           }),
         };
@@ -8410,10 +8504,26 @@ export default function App() {
                 }
               }
               const nextTables = adjustTableFormulas(sheet.tables, sheet.name, true);
+              const shiftedCharts = shiftChartsOnDelete(
+                sheet.charts,
+                sheet.id,
+                activeId,
+                'col',
+                validAsc,
+              );
+              const shiftedDashboard = shiftDashboardChartsOnDelete(
+                sheet.dashboard,
+                sheet.id,
+                activeId,
+                'col',
+                validAsc,
+              );
               if (
                 shiftedPivots === sheet.pivots &&
                 !cellsChanged &&
-                nextTables === sheet.tables
+                nextTables === sheet.tables &&
+                shiftedCharts === sheet.charts &&
+                shiftedDashboard === sheet.dashboard
               ) {
                 return sheet;
               }
@@ -8422,6 +8532,8 @@ export default function App() {
                 cells: nextCells,
                 pivots: shiftedPivots,
                 ...(nextTables ? { tables: nextTables } : { tables: undefined }),
+                ...(shiftedCharts !== sheet.charts ? { charts: shiftedCharts } : {}),
+                ...(shiftedDashboard !== sheet.dashboard ? { dashboard: shiftedDashboard } : {}),
               };
             }
             // Single-pass cell & colWidth remap: O(cellCount) regardless of how many columns are deleted
@@ -8488,6 +8600,14 @@ export default function App() {
               Math.min(prevFrozenCols - deletedFrozenCols, nextSheetColCount - 1),
             );
             const comments = shiftCommentsOnDeleteCols(sheet.comments, delSet, countBefore);
+            const charts = shiftChartsOnDelete(sheet.charts, sheet.id, activeId, 'col', validAsc);
+            const dashboard = shiftDashboardChartsOnDelete(
+              sheet.dashboard,
+              sheet.id,
+              activeId,
+              'col',
+              validAsc,
+            );
             return {
               ...sheet,
               colCount: nextSheetColCount,
@@ -8502,6 +8622,8 @@ export default function App() {
               ...(conditionalFormats
                 ? { conditionalFormats }
                 : { conditionalFormats: undefined }),
+              ...(charts !== sheet.charts ? { charts } : {}),
+              ...(dashboard !== sheet.dashboard ? { dashboard } : {}),
             };
           }),
         };
