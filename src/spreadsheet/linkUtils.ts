@@ -4,7 +4,7 @@ const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const EXPLICIT_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const BARE_DOMAIN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}(?:[/:?#].*)?$/i;
-const AUTO_URL_RE = /^(?:https?:\/\/\S+|www\.[^\s/$.?#].\S*|mailto:[^\s@]+@[^\s@]+\.[^\s@]+|tel:[+\d().\-\s]{5,})$/i;
+const AUTO_URL_RE = /^(?:https?:\/\/\S+|www\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9-]{2,}\S*|mailto:[^\s@]+@[^\s@]+\.[^\s@]+|tel:[+\d().\-\s]{5,})$/i;
 
 /**
  * Validates and normalizes a URL string for safe rendering in `<a href>`.

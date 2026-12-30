@@ -16,7 +16,7 @@ import {
   Trash2,
   TrendingUp,
 } from 'lucide-react';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useRef, useState } from 'react';
 import {
   CHANGELOG_CATEGORIES,
   CHANGELOG_ENTRIES,
@@ -29,8 +29,11 @@ import {
   supportsLocalFolderAccess,
 } from '../storage/fileSystem';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { DocsBrowser } from './FunctionDocsModal';
 import { PWAInstallButton } from './PWAInstallButton';
+
+const DocsBrowser = lazy(() =>
+  import('./FunctionDocsModal').then((m) => ({ default: m.DocsBrowser })),
+);
 
 interface HomePageProps {
   backend: StorageBackend;
@@ -659,7 +662,15 @@ export const HomePage: React.FC<HomePageProps> = ({
             </p>
           </div>
 
-          <DocsBrowser variant="embedded" initialTab="features" />
+          <Suspense
+            fallback={
+              <div className="flex h-[680px] w-full items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs text-slate-400">
+                Loading documentation…
+              </div>
+            }
+          >
+            <DocsBrowser variant="embedded" initialTab="features" />
+          </Suspense>
         </section>
 
         {/* Changelog Section */}

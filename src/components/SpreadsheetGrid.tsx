@@ -685,6 +685,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     evalCache,
   ]);
 
+  const headerH = isTouch ? 34 : 28;
+  const defaultRowH = isTouch ? 36 : DEFAULT_ROW_HEIGHT;
+
   useEffect(() => {
     if (!activeCellLink) {
       setLinkPopoverRect(null);
@@ -696,43 +699,52 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       return;
     }
     const activeKey = cellKey(selection.start.row, selection.start.col);
+    let rafId: number | null = null;
     const updatePosition = () => {
+      rafId = null;
       const td = container.querySelector(`[data-cell="${activeKey}"]`) as HTMLElement | null;
       if (!td) {
-        setLinkPopoverRect(null);
+        setLinkPopoverRect((prev) => (prev === null ? prev : null));
         return;
       }
       const cRect = container.getBoundingClientRect();
       const tRect = td.getBoundingClientRect();
       const visible =
-        tRect.bottom > cRect.top + 28 &&
+        tRect.bottom > cRect.top + headerH &&
         tRect.top < cRect.bottom &&
         tRect.right > cRect.left + ROW_HEADER_WIDTH &&
         tRect.left < cRect.right;
       if (!visible) {
-        setLinkPopoverRect(null);
+        setLinkPopoverRect((prev) => (prev === null ? prev : null));
         return;
       }
       const popoverH = 38;
       const spaceBelow = window.innerHeight - tRect.bottom;
-      const placement: 'below' | 'above' = spaceBelow < popoverH + 20 && tRect.top > popoverH + 20 ? 'above' : 'below';
+      const placement: 'below' | 'above' =
+        spaceBelow < popoverH + 20 && tRect.top > popoverH + 20 ? 'above' : 'below';
       const top = placement === 'below' ? tRect.bottom + 4 : tRect.top - popoverH - 4;
       const maxLeft = Math.max(8, window.innerWidth - 316);
       const left = Math.min(Math.max(8, tRect.left), maxLeft);
-      setLinkPopoverRect({ top, left, placement });
+      setLinkPopoverRect((prev) =>
+        prev && prev.top === top && prev.left === left && prev.placement === placement
+          ? prev
+          : { top, left, placement },
+      );
+    };
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updatePosition);
     };
 
     updatePosition();
-    container.addEventListener('scroll', updatePosition, { passive: true });
-    window.addEventListener('resize', updatePosition);
+    container.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', scheduleUpdate);
     return () => {
-      container.removeEventListener('scroll', updatePosition);
-      window.removeEventListener('resize', updatePosition);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      container.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
     };
-  }, [activeCellLink, selection.start.row, selection.start.col, sheet.colWidths, sheet.rowHeights]);
-
-  const headerH = isTouch ? 34 : 28;
-  const defaultRowH = isTouch ? 36 : DEFAULT_ROW_HEIGHT;
+  }, [activeCellLink, selection.start.row, selection.start.col, sheet.colWidths, sheet.rowHeights, headerH]);
 
   // Precomputed cumulative pixel offsets enable O(log N) layout-free touch hit-testing
   const colOffsets = useMemo(() => {
@@ -2369,7 +2381,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     ? getDropdownColorPreset(dropdownOpt.color)
                     : undefined;
                   const cellLink =
-                    !isEditing && !isTableHeaderCell && !dropdownPreset
+                    !isEditing &&
+                    !isTableHeaderCell &&
+                    !dropdownPreset &&
+                    (cell?.link || cell?.raw || display)
                       ? resolveCellLink(cell, display, sheet, evaluated, workbook, evalCache)
                       : null;
                   const showDropdownTrigger = Boolean(

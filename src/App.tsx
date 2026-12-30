@@ -59,21 +59,14 @@ import {
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CellCommentPopover, CommentHoverCard } from './components/CellCommentPopover';
 import { CellDropdownPopover } from './components/CellDropdownPopover';
-import { CommentsPanel } from './components/CommentsPanel';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
-import {
-  DropdownFromRangeModal,
-  type DropdownFromRangeCommitPayload,
-} from './components/DropdownFromRangeModal';
-import { DropdownManagerBar } from './components/DropdownManagerBar';
+import type { DropdownFromRangeCommitPayload } from './components/DropdownFromRangeModal';
 import { FileSidebar } from './components/FileSidebar';
 import { FilterPopover } from './components/FilterPopover';
 import {
   TableColumnFormatPopover,
   getTableFormatMeta,
 } from './components/TableColumnFormatPopover';
-import { NameManagerModal } from './components/NameManagerModal';
-import { ConditionalFormatModal } from './components/ConditionalFormatModal';
 import {
   countOpenWorkbookComments,
   createCommentId,
@@ -106,7 +99,6 @@ import { FloatingRangePickerBar } from './components/FloatingRangePickerBar';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
 import { HomePage } from './components/HomePage';
-import { LinkModal } from './components/LinkModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
 import { type SplitPaneHandle, SplitPaneViewer } from './components/SplitPaneViewer';
@@ -245,6 +237,36 @@ const DashboardView = lazyWithRetry(
 const SendToSqliteModal = lazyWithRetry(
   () => import('./components/SendToSqliteModal').then((m) => ({ default: m.SendToSqliteModal })),
   'SendToSqliteModal',
+);
+const CommentsPanel = lazyWithRetry(
+  () => import('./components/CommentsPanel').then((m) => ({ default: m.CommentsPanel })),
+  'CommentsPanel',
+);
+const DropdownManagerBar = lazyWithRetry(
+  () => import('./components/DropdownManagerBar').then((m) => ({ default: m.DropdownManagerBar })),
+  'DropdownManagerBar',
+);
+const DropdownFromRangeModal = lazyWithRetry(
+  () =>
+    import('./components/DropdownFromRangeModal').then((m) => ({
+      default: m.DropdownFromRangeModal,
+    })),
+  'DropdownFromRangeModal',
+);
+const NameManagerModal = lazyWithRetry(
+  () => import('./components/NameManagerModal').then((m) => ({ default: m.NameManagerModal })),
+  'NameManagerModal',
+);
+const ConditionalFormatModal = lazyWithRetry(
+  () =>
+    import('./components/ConditionalFormatModal').then((m) => ({
+      default: m.ConditionalFormatModal,
+    })),
+  'ConditionalFormatModal',
+);
+const LinkModal = lazyWithRetry(
+  () => import('./components/LinkModal').then((m) => ({ default: m.LinkModal })),
+  'LinkModal',
 );
 
 const EMPTY_HIDDEN_ROWS = new Set<number>();
@@ -587,7 +609,8 @@ export default function App() {
   const [linkModalState, setLinkModalState] = useState<{
     open: boolean;
     addr: CellAddress | null;
-  }>({ open: false, addr: null });
+    sheetId: string | null;
+  }>({ open: false, addr: null, sheetId: null });
   const [commentsPanelOpen, setCommentsPanelOpen] = useState(false);
   const [commentAuthor, setCommentAuthor] = useState<string>(() => loadSavedCommentAuthor());
   const [activeCommentTarget, setActiveCommentTarget] = useState<{
@@ -7174,7 +7197,7 @@ export default function App() {
       setSelection({ start: target, end: target });
       setSelectedCols([]);
       setSelectedRows([]);
-      setLinkModalState({ open: true, addr: target });
+      setLinkModalState({ open: true, addr: target, sheetId: activeSheet.id });
     },
     [activeSheet, editingCell, commitEdit, selection.start],
   );
@@ -7183,6 +7206,10 @@ export default function App() {
     (displayText: string, rawUrl: string) => {
       const target = linkModalState.addr;
       if (!activeSheet || !target) return;
+      if (linkModalState.sheetId && linkModalState.sheetId !== activeSheet.id) {
+        setLinkModalState({ open: false, addr: null, sheetId: null });
+        return;
+      }
       const safeUrl = sanitizeCellLinkUrl(rawUrl);
       if (!safeUrl) {
         showToast('Enter a valid link (http, https, mailto, or tel).', 'err');
@@ -7198,20 +7225,24 @@ export default function App() {
         else delete cells[k];
         return { ...sheet, cells };
       });
-      setLinkModalState({ open: false, addr: null });
+      setLinkModalState({ open: false, addr: null, sheetId: null });
       showToast(`Saved link in ${k}`);
     },
-    [activeSheet, linkModalState.addr, updateActiveSheet, showToast],
+    [activeSheet, linkModalState.addr, linkModalState.sheetId, updateActiveSheet, showToast],
   );
 
   const handleRemoveLink = useCallback(
     (addr?: CellAddress) => {
       const target = addr ?? linkModalState.addr ?? selection.start;
       if (!activeSheet || !target) return;
+      if (!addr && linkModalState.sheetId && linkModalState.sheetId !== activeSheet.id) {
+        setLinkModalState({ open: false, addr: null, sheetId: null });
+        return;
+      }
       const k = cellKey(target.row, target.col);
       const existing = activeSheet.cells[k];
       if (!existing) {
-        setLinkModalState({ open: false, addr: null });
+        setLinkModalState({ open: false, addr: null, sheetId: null });
         return;
       }
       const isFormulaLink = /^\s*=\s*HYPERLINK\s*\(/i.test(existing.raw);
@@ -7232,10 +7263,18 @@ export default function App() {
         else delete cells[k];
         return { ...sheet, cells };
       });
-      setLinkModalState({ open: false, addr: null });
+      setLinkModalState({ open: false, addr: null, sheetId: null });
       showToast(`Removed link from ${k}`);
     },
-    [activeSheet, linkModalState.addr, selection.start, evaluated, updateActiveSheet, showToast],
+    [
+      activeSheet,
+      linkModalState.addr,
+      linkModalState.sheetId,
+      selection.start,
+      evaluated,
+      updateActiveSheet,
+      showToast,
+    ],
   );
 
   const handleCreateDropdown = useCallback(
@@ -10824,14 +10863,92 @@ export default function App() {
       name: copyName,
     };
 
-    // Give copied structured tables fresh IDs so they never collide with the original sheet.
+    // Give copied structured tables fresh IDs and unique names so they never collide across sheets.
     const tableIdMap = new Map<string, string>();
+    const tableNameMap = new Map<string, string>();
+    const usedTableNamesLower = new Set<string>();
+    for (const s of doc.workbook.sheets) {
+      for (const t of s.tables ?? []) {
+        usedTableNamesLower.add(t.name.toLowerCase());
+      }
+    }
     if (clone.tables && clone.tables.length > 0) {
       clone.tables = clone.tables.map((t) => {
         const nextId = createTableId();
         tableIdMap.set(t.id, nextId);
-        return { ...t, id: nextId };
+        let nextName = t.name;
+        let suffix = 2;
+        while (usedTableNamesLower.has(nextName.toLowerCase())) {
+          nextName = `${t.name}_${suffix}`;
+          suffix++;
+        }
+        usedTableNamesLower.add(nextName.toLowerCase());
+        if (nextName !== t.name) {
+          tableNameMap.set(t.name, nextName);
+        }
+        return { ...t, id: nextId, name: nextName };
       });
+    }
+
+    // Rewrite structured table references inside the copied sheet's formulas and column templates.
+    if (tableNameMap.size > 0) {
+      const rewriteFormulas = (formula: string) => {
+        let next = formula;
+        for (const [oldName, newName] of tableNameMap.entries()) {
+          next = renameTableInFormula(next, oldName, newName);
+        }
+        return next;
+      };
+      for (const [ck, cell] of Object.entries(clone.cells)) {
+        if (cell.raw.startsWith('=')) {
+          const rewritten = rewriteFormulas(cell.raw);
+          if (rewritten !== cell.raw) {
+            clone.cells[ck] = { ...cell, raw: rewritten };
+          }
+        }
+      }
+      if (clone.tables) {
+        clone.tables = clone.tables.map((t) => {
+          let nextCalc = t.calculatedFields;
+          if (t.calculatedFields) {
+            nextCalc = {};
+            for (const [colIdx, cf] of Object.entries(t.calculatedFields)) {
+              nextCalc[Number(colIdx)] = cf.formula
+                ? { ...cf, formula: rewriteFormulas(cf.formula) }
+                : cf;
+            }
+          }
+          const nextTableSql = t.sqlSource
+            ? {
+                ...t.sqlSource,
+                tableId: t.id,
+                tableName: t.name,
+              }
+            : undefined;
+          return {
+            ...t,
+            ...(nextCalc ? { calculatedFields: nextCalc } : {}),
+            ...(nextTableSql ? { sqlSource: nextTableSql } : {}),
+          };
+        });
+      }
+      if (clone.sqlSource?.tableId && tableIdMap.has(clone.sqlSource.tableId)) {
+        const mappedId = tableIdMap.get(clone.sqlSource.tableId)!;
+        const mappedName =
+          clone.sqlSource.tableName && tableNameMap.has(clone.sqlSource.tableName)
+            ? tableNameMap.get(clone.sqlSource.tableName)!
+            : clone.sqlSource.tableName;
+        clone.sqlSource = {
+          ...clone.sqlSource,
+          tableId: mappedId,
+          ...(mappedName ? { tableName: mappedName } : {}),
+        };
+      }
+    } else if (clone.sqlSource?.tableId && tableIdMap.has(clone.sqlSource.tableId)) {
+      clone.sqlSource = {
+        ...clone.sqlSource,
+        tableId: tableIdMap.get(clone.sqlSource.tableId)!,
+      };
     }
 
     // Clone every pivot table with fresh IDs and rebind same-sheet sources to the copy.
@@ -10848,6 +10965,9 @@ export default function App() {
                   ...copied.source,
                   sheetId: newSheetId,
                   tableId: tableIdMap.get(copied.source.tableId) ?? copied.source.tableId,
+                  ...(copied.source.tableName && tableNameMap.has(copied.source.tableName)
+                    ? { tableName: tableNameMap.get(copied.source.tableName)! }
+                    : {}),
                 }
               : {
                   ...copied.source,
@@ -10865,7 +10985,7 @@ export default function App() {
     // Clone every chart with fresh IDs and rebind same-sheet ranges/tables to the copy.
     if (clone.charts && clone.charts.length > 0) {
       clone.charts = clone.charts.map((chart) =>
-        cloneChartForSheetCopy(chart, source.id, newSheetId, tableIdMap),
+        cloneChartForSheetCopy(chart, source.id, newSheetId, tableIdMap, tableNameMap),
       );
     }
 
@@ -10899,7 +11019,13 @@ export default function App() {
             if (!mapped) {
               mapped = {
                 slotId: `dchart-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-                chart: cloneChartForSheetCopy(slot.chart, source.id, newSheetId, tableIdMap),
+                chart: cloneChartForSheetCopy(
+                  slot.chart,
+                  source.id,
+                  newSheetId,
+                  tableIdMap,
+                  tableNameMap,
+                ),
               };
               inlineChartMap.set(slot.id, mapped);
             }
@@ -11879,25 +12005,27 @@ export default function App() {
               </div>
 
               {dropdownManagerOpen && (
-                <DropdownManagerBar
-                  dropdowns={workbookDropdowns}
-                  activeDropdownId={activeDropdownId}
-                  anchorRect={dropdownAnchorRect}
-                  selectedCellCount={selectionDropdownStats.count}
-                  selectionHasDropdown={selectionDropdownStats.hasDropdown}
-                  usageCounts={dropdownUsageCounts}
-                  onSelectDropdown={setActiveDropdownId}
-                  onCreateDropdown={handleCreateDropdown}
-                  onRenameDropdown={handleRenameDropdown}
-                  onAddOption={handleAddDropdownOption}
-                  onUpdateOption={handleUpdateDropdownOption}
-                  onDeleteOption={handleDeleteDropdownOption}
-                  onDeleteDropdown={handleDeleteDropdown}
-                  onApplyToSelection={handleApplyDropdownToSelection}
-                  onRemoveFromSelection={handleRemoveDropdownFromSelection}
-                  onOpenFromRange={handleOpenDropdownFromRange}
-                  onClose={() => setDropdownManagerOpen(false)}
-                />
+                <Suspense fallback={null}>
+                  <DropdownManagerBar
+                    dropdowns={workbookDropdowns}
+                    activeDropdownId={activeDropdownId}
+                    anchorRect={dropdownAnchorRect}
+                    selectedCellCount={selectionDropdownStats.count}
+                    selectionHasDropdown={selectionDropdownStats.hasDropdown}
+                    usageCounts={dropdownUsageCounts}
+                    onSelectDropdown={setActiveDropdownId}
+                    onCreateDropdown={handleCreateDropdown}
+                    onRenameDropdown={handleRenameDropdown}
+                    onAddOption={handleAddDropdownOption}
+                    onUpdateOption={handleUpdateDropdownOption}
+                    onDeleteOption={handleDeleteDropdownOption}
+                    onDeleteDropdown={handleDeleteDropdown}
+                    onApplyToSelection={handleApplyDropdownToSelection}
+                    onRemoveFromSelection={handleRemoveDropdownFromSelection}
+                    onOpenFromRange={handleOpenDropdownFromRange}
+                    onClose={() => setDropdownManagerOpen(false)}
+                  />
+                </Suspense>
               )}
 
               {/* Shared Snapshot Preview Banner */}
@@ -12340,17 +12468,19 @@ export default function App() {
                 editSelectAllSeq={editSelectAllSeq}
               />
               {commentsPanelOpen && (
-                <CommentsPanel
-                  workbook={doc.workbook}
-                  activeSheetId={activeSheet.id}
-                  activeCellLabel={cellKey(selection.start.row, selection.start.col)}
-                  defaultAuthor={commentAuthor}
-                  onChangeDefaultAuthor={handleChangeCommentAuthor}
-                  onJumpToComment={handleJumpToComment}
-                  onAddCommentAtActiveCell={() => handleOpenCommentForCell(selection.start)}
-                  onToggleResolveComment={handleToggleResolveComment}
-                  onClose={() => setCommentsPanelOpen(false)}
-                />
+                <Suspense fallback={null}>
+                  <CommentsPanel
+                    workbook={doc.workbook}
+                    activeSheetId={activeSheet.id}
+                    activeCellLabel={cellKey(selection.start.row, selection.start.col)}
+                    defaultAuthor={commentAuthor}
+                    onChangeDefaultAuthor={handleChangeCommentAuthor}
+                    onJumpToComment={handleJumpToComment}
+                    onAddCommentAtActiveCell={() => handleOpenCommentForCell(selection.start)}
+                    onToggleResolveComment={handleToggleResolveComment}
+                    onClose={() => setCommentsPanelOpen(false)}
+                  />
+                </Suspense>
               )}
               {editorPivotLocation && (
                 <Suspense fallback={null}>
@@ -13353,21 +13483,22 @@ export default function App() {
         )}
       </Suspense>
 
-      {dropdownFromRangeState.open && (
-        <DropdownFromRangeModal
-          open={dropdownFromRangeState.open}
-          initialMode={dropdownFromRangeState.mode}
-          initialTargetDropdownId={dropdownFromRangeState.targetDropdownId}
-          dropdowns={workbookDropdowns}
-          ranges={dropdownFromRangeState.ranges}
-          extraction={dropdownFromRangeState.extraction}
-          onConfirm={handleCommitDropdownFromRange}
-          onClose={() => setDropdownFromRangeState((prev) => ({ ...prev, open: false }))}
-        />
-      )}
+      <Suspense fallback={null}>
+        {dropdownFromRangeState.open && (
+          <DropdownFromRangeModal
+            open={dropdownFromRangeState.open}
+            initialMode={dropdownFromRangeState.mode}
+            initialTargetDropdownId={dropdownFromRangeState.targetDropdownId}
+            dropdowns={workbookDropdowns}
+            ranges={dropdownFromRangeState.ranges}
+            extraction={dropdownFromRangeState.extraction}
+            onConfirm={handleCommitDropdownFromRange}
+            onClose={() => setDropdownFromRangeState((prev) => ({ ...prev, open: false }))}
+          />
+        )}
 
-      {nameManagerOpen && doc && (
-        <NameManagerModal
+        {nameManagerOpen && doc && (
+          <NameManagerModal
           open={nameManagerOpen}
           workbook={doc.workbook}
           activeSheetId={doc.workbook.activeSheetId}
@@ -13400,7 +13531,11 @@ export default function App() {
         />
       )}
 
-      {linkModalState.open && activeSheet && !activeSheet.dashboard && linkModalState.addr && (() => {
+      {linkModalState.open &&
+        activeSheet &&
+        !activeSheet.dashboard &&
+        linkModalState.addr &&
+        (!linkModalState.sheetId || linkModalState.sheetId === activeSheet.id) && (() => {
         const linkAddr = linkModalState.addr;
         const linkKey = cellKey(linkAddr.row, linkAddr.col);
         const linkCell = activeSheet.cells[linkKey];
@@ -13425,7 +13560,7 @@ export default function App() {
             initialUrl={resolved?.url ?? ''}
             hasExistingLink={Boolean(resolved && resolved.source !== 'auto')}
             isFormulaLink={isFormulaLink}
-            onClose={() => setLinkModalState({ open: false, addr: null })}
+            onClose={() => setLinkModalState({ open: false, addr: null, sheetId: null })}
             onSave={handleSaveLink}
             onRemove={() => handleRemoveLink(linkAddr)}
           />
@@ -13490,6 +13625,7 @@ export default function App() {
           }}
         />
       )}
+      </Suspense>
 
       {/* Range Filter Column Popover */}
       {openFilterMenu && activeSheet && activeAutoFilter && (

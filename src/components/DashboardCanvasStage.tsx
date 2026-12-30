@@ -328,8 +328,20 @@ export const DashboardCanvasStage: React.FC<DashboardCanvasStageProps> = ({
     e.preventDefault();
     try {
       const ref = JSON.parse(raw) as DashboardWidgetRef;
-      const cell = clientToGrid(e.clientX, e.clientY);
-      onDropLibraryWidget(ref, cell.x, cell.y);
+      if (
+        ref &&
+        typeof ref === 'object' &&
+        (ref.kind === 'chart' ||
+          ref.kind === 'pivot' ||
+          ref.kind === 'inline-chart' ||
+          ref.kind === 'inline-pivot' ||
+          ref.kind === 'text-box' ||
+          ref.kind === 'cell-range' ||
+          ref.kind === 'kpi')
+      ) {
+        const cell = clientToGrid(e.clientX, e.clientY);
+        onDropLibraryWidget(ref, cell.x, cell.y);
+      }
     } catch {
       // Ignore invalid drag payload
     }

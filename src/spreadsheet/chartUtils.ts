@@ -1246,6 +1246,7 @@ export function cloneChartForSheetCopy(
   sourceSheetId: string,
   targetSheetId: string,
   tableIdMap?: Map<string, string>,
+  tableNameMap?: Map<string, string>,
 ): SheetChart {
   const nextSourceSheetId =
     chart.sourceSheetId === sourceSheetId ? targetSheetId : chart.sourceSheetId;
@@ -1274,10 +1275,14 @@ export function cloneChartForSheetCopy(
     const ownerRef = chart.tableAggregate.tableSheetId ?? chart.sourceSheetId ?? sourceSheetId;
     if (ownerRef === sourceSheetId) {
       const mappedTableId = tableIdMap?.get(chart.tableAggregate.tableId);
+      const mappedTableName = chart.tableAggregate.tableName
+        ? tableNameMap?.get(chart.tableAggregate.tableName)
+        : undefined;
       nextTableAggregate = {
         ...chart.tableAggregate,
         tableSheetId: targetSheetId,
         ...(mappedTableId ? { tableId: mappedTableId } : {}),
+        ...(mappedTableName ? { tableName: mappedTableName } : {}),
         ...(chart.tableAggregate.values
           ? { values: chart.tableAggregate.values.map((v) => ({ ...v })) }
           : {}),

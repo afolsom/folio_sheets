@@ -140,7 +140,7 @@ export default defineConfig(() => {
               },
               {
                 name: 'spreadsheet-engine',
-                test: /[\\/]src[\\/]spreadsheet[\\/](formulaEngine|dateFunctions|formulaDocs|pivotBy|pivotTableUtils|tableUtils|chartUtils|filterUtils|mergeUtils|navigation|sampleData|shareLink)\.ts$/,
+                test: /[\\/]src[\\/]spreadsheet[\\/](formulaEngine|dateFunctions|formulaDocs|pivotBy|pivotTableUtils|tableUtils|chartUtils|filterUtils|mergeUtils|navigation|shareLink)\.ts$/,
                 priority: 20,
               },
             ],
