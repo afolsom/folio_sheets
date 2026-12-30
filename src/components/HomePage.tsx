@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  BookOpen,
   ChevronRight,
   Code2,
   Database,
@@ -408,6 +409,30 @@ export const HomePage: React.FC<HomePageProps> = ({
                   </div>
                   <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
                 </button>
+
+                {/* Starter tutorial materials note */}
+                <div className="flex items-start gap-2.5 bg-[#ECFDF5]/60 dark:bg-emerald-950/25 px-5 py-3">
+                  <BookOpen className="h-4 w-4 shrink-0 text-[#0D6E52] dark:text-emerald-400 mt-0.5" />
+                  <div className="min-w-0 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                      New to FolioSheets?
+                    </span>{' '}
+                    Your Browser Workspace includes interactive tutorial materials:{' '}
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      Welcome &amp; Tutorial.lgrid.json
+                    </span>
+                    , a sample SQLite database (
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      Data/Shop Metrics.db
+                    </span>
+                    ), and linked queries in{' '}
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      Queries/
+                    </span>{' '}
+                    covering SQL tables, calculated fields, pivots, charts, dropdowns, conditional
+                    formatting, named ranges, links, comments, and a Canvas dashboard.
+                  </div>
+                </div>
 
                 {/* Pending permission reconnect prompt if applicable */}
                 {pendingReconnectName && (
