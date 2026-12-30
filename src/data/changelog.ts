@@ -39,7 +39,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     summary:
       'Replaced the basic starter files in the offline Browser Workspace with a complete hands-on tutorial kit demonstrating SQLite, .sql queries, structured tables, pivots, charts, dashboards, and formulas.',
     highlights: [
-      'Added Welcome & Tutorial.lgrid.json with 5 guided tabs: Start Here, Sales Data, Analysis, Assumptions & Lists, and Executive Dashboard.',
+      'Added Welcome & Tutorial.lgrid.json with 7 guided tabs: Start Here, Sales Data, Analysis, Assumptions & Lists, Executive Dashboard, Send New Table, and Insert Into Existing.',
       'Bundled a real SQLite database (Data/Shop Metrics.db) with customers, products, orders, and a vw_order_details view, paired with linked SQL files (Queries/Sales Orders.sql and Queries/Regional Summary.sql) and Templates/Project Tracker.csv.',
       'Showcases a refreshable SQL-linked table with calculated fields and saved metrics, color-coded dropdowns, named ranges, dynamic array formulas, conditional formatting, threaded comments, cell links, two pivot tables, two charts, and a 3-page dashboard featuring a Canvas layout.',
       'Added a quick note on the Home page introducing the tutorial materials; existing user-created files in Browser Workspace are preserved during the starter upgrade.',

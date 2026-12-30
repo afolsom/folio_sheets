@@ -461,7 +461,7 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Explore FolioSheets hands-on using the built-in tutorial files included in the offline Browser Workspace.',
     steps: [
       'Open Browser Workspace from the Home page (or the sidebar root switcher) to browse the preloaded starter files.',
-      'Open Welcome & Tutorial.lgrid.json and walk through its 5 tabs: Start Here (links, comments, and guided tour), Sales Data (SQL-linked structured table with calculated fields, saved metrics, and Order Status dropdowns), Analysis (pivot tables, stacked bar and combo charts, and conditional formatting), Assumptions & Lists (named ranges, dropdowns, and dynamic array formulas using structured references like SalesOrders[Category]), and Executive Dashboard (3 Insight pages including a Canvas layout).',
+      'Open Welcome & Tutorial.lgrid.json and walk through its 7 tabs: Start Here (links, comments, and guided tour), Sales Data (SQL-linked structured table with calculated fields, saved metrics, and Order Status dropdowns), Analysis (pivot tables, stacked bar and combo charts, and conditional formatting), Assumptions & Lists (named ranges, dropdowns, and dynamic array formulas using structured references like SalesOrders[Category]), Executive Dashboard (3 Insight pages including a Canvas layout), Send New Table (create a new SQLite table from RegionalCampaigns), and Insert Into Existing (append validated NewCustomers rows into Data/Shop Metrics.db customers).',
       'Inspect Data/Shop Metrics.db in the SQLite Database Editor and open Queries/Sales Orders.sql or Queries/Regional Summary.sql in the SQL IDE—including side-by-side split view with the workbook.',
       'Check Templates/Project Tracker.csv for a ready-to-import CSV example.',
     ],

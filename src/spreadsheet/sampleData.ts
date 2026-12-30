@@ -259,14 +259,20 @@ const SALES_SHEET_ID = 'sheet-sales-data';
 const ANALYSIS_SHEET_ID = 'sheet-analysis';
 const ASSUMPTIONS_SHEET_ID = 'sheet-assumptions';
 const DASHBOARD_SHEET_ID = 'sheet-dashboard';
+const SEND_NEW_TABLE_SHEET_ID = 'sheet-send-new-table';
+const INSERT_EXISTING_SHEET_ID = 'sheet-insert-existing';
 
 const SALES_TABLE_ID = 'tbl-sales-orders';
+const CAMPAIGNS_TABLE_ID = 'tbl-regional-campaigns';
+const NEW_CUSTOMERS_TABLE_ID = 'tbl-new-customers';
 const METRIC_MARGIN_ID = 'met-profit-margin';
 const METRIC_UNIT_PROFIT_ID = 'met-profit-per-unit';
 
 const DD_ORDER_STATUS_ID = 'dd-order-status';
 const DD_TOUR_STATUS_ID = 'dd-tour-status';
 const DD_PRIORITY_ID = 'dd-priority';
+const DD_REGION_ID = 'dd-region';
+const DD_SEGMENT_ID = 'dd-segment';
 
 const PIVOT_REGION_CAT_ID = 'piv-region-category';
 const PIVOT_SEGMENT_ID = 'piv-segment-perf';
@@ -392,9 +398,25 @@ function buildStartHereSheet(): SheetData {
       note: 'Drag & resize Canvas cards',
     },
     {
-      target: 'Dropdowns (D10:E17)',
+      target: 'Send New Table tab',
+      feature: 'Create SQLite Table',
+      action: 'Right-click inside RegionalCampaigns → Send table to SQLite… to create a brand-new table inside Data/Shop Metrics.db.',
+      status: 'Not Started',
+      priority: 'Must Try',
+      note: 'Try editing types & PK',
+    },
+    {
+      target: 'Insert Into Existing tab',
+      feature: 'Insert Into SQLite Table',
+      action: 'Right-click inside NewCustomers → Send table to SQLite… → Insert into existing → choose customers (4/4 auto-matched).',
+      status: 'Not Started',
+      priority: 'Must Try',
+      note: 'Validates CHECK rules',
+    },
+    {
+      target: 'Dropdowns (D10:E19)',
       feature: 'Colored Pill Dropdowns',
-      action: 'Click any cell arrow in Tour Status, Priority, or Sales Data → Status to choose an option.',
+      action: 'Click any cell arrow in Tour Status, Priority, Region, Segment, or Sales Data → Status to choose an option.',
       status: 'Exploring',
       priority: 'Core',
       note: 'Manage via toolbar Dropdowns',
@@ -434,54 +456,68 @@ function buildStartHereSheet(): SheetData {
   });
 
   // Link & Formula Showcase
-  cells.A20 = { raw: 'Quick Links & Shortcut Examples', style: { bold: true, color: '#0F172A' } };
-  cells.A21 = { raw: 'Link Type', style: { bold: true, bg: '#F1F5F9', color: '#334155' } };
-  cells.B21 = { raw: 'Example Cell', style: { bold: true, bg: '#F1F5F9', color: '#334155' } };
-  cells.C21 = { raw: 'How It Works', style: { bold: true, bg: '#F1F5F9', color: '#334155' } };
+  cells.A22 = { raw: 'Quick Links & Shortcut Examples', style: { bold: true, color: '#0F172A' } };
+  cells.A23 = { raw: 'Link Type', style: { bold: true, bg: '#F1F5F9', color: '#334155' } };
+  cells.B23 = { raw: 'Example Cell', style: { bold: true, bg: '#F1F5F9', color: '#334155' } };
+  cells.C23 = { raw: 'How It Works', style: { bold: true, bg: '#F1F5F9', color: '#334155' } };
 
-  cells.A22 = { raw: 'Editable cell link', style: { borders: { bottom: '#E2E8F0' } } };
-  cells.B22 = { raw: 'FolioSheets Repository', link: 'https://github.com/afolsom/folio_sheets', style: { borders: { bottom: '#E2E8F0' } } };
-  cells.C22 = { raw: 'Select the cell to see Open / Copy / Edit / Remove controls, or press Ctrl/⌘+K.', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.A24 = { raw: 'Editable cell link', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.B24 = { raw: 'FolioSheets Repository', link: 'https://github.com/afolsom/folio_sheets', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.C24 = { raw: 'Select the cell to see Open / Copy / Edit / Remove controls, or press Ctrl/⌘+K.', style: { borders: { bottom: '#E2E8F0' } } };
 
-  cells.A23 = { raw: 'HYPERLINK() formula', style: { borders: { bottom: '#E2E8F0' } } };
-  cells.B23 = { raw: '=HYPERLINK("https://www.sqlite.org/docs.html","SQLite Reference")', style: { borders: { bottom: '#E2E8F0' } } };
-  cells.C23 = { raw: 'Formula-driven clickable link with a custom label.', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.A25 = { raw: 'HYPERLINK() formula', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.B25 = { raw: '=HYPERLINK("https://www.sqlite.org/docs.html","SQLite Reference")', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.C25 = { raw: 'Formula-driven clickable link with a custom label.', style: { borders: { bottom: '#E2E8F0' } } };
 
-  cells.A24 = { raw: 'Auto-detected URL', style: { borders: { bottom: '#E2E8F0' } } };
-  cells.B24 = { raw: 'https://www.sqlite.org/lang_aggfunc.html', style: { borders: { bottom: '#E2E8F0' } } };
-  cells.C24 = { raw: 'Plain web URLs are automatically clickable inside cells.', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.A26 = { raw: 'Auto-detected URL', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.B26 = { raw: 'https://www.sqlite.org/lang_aggfunc.html', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.C26 = { raw: 'Plain web URLs are automatically clickable inside cells.', style: { borders: { bottom: '#E2E8F0' } } };
 
-  cells.A25 = { raw: 'Email link (mailto:)', style: { borders: { bottom: '#E2E8F0' } } };
-  cells.B25 = { raw: 'Contact Support', link: 'mailto:afolsomdev@gmail.com', style: { borders: { bottom: '#E2E8F0' } } };
-  cells.C25 = { raw: 'Supports https:, http:, mailto:, and tel: addresses safely.', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.A27 = { raw: 'Email link (mailto:)', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.B27 = { raw: 'Contact Support', link: 'mailto:afolsomdev@gmail.com', style: { borders: { bottom: '#E2E8F0' } } };
+  cells.C27 = { raw: 'Supports https:, http:, mailto:, and tel: addresses safely.', style: { borders: { bottom: '#E2E8F0' } } };
 
   // Keyboard shortcuts cheat-sheet
-  cells.A27 = { raw: 'Handy Shortcuts', style: { bold: true, color: '#0F172A' } };
-  cells.A28 = { raw: 'Ctrl/⌘ + F / H', style: { bold: true, bg: '#F8FAFC' } };
-  cells.B28 = { raw: 'Find & Replace (range, sheets, workbook, regex)', style: { bg: '#F8FAFC' } };
-  cells.A29 = { raw: 'Ctrl/⌘ + K', style: { bold: true } };
-  cells.B29 = { raw: 'Insert or edit link in the active cell' };
-  cells.A30 = { raw: 'Ctrl/⌘ + Shift + M', style: { bold: true, bg: '#F8FAFC' } };
-  cells.B30 = { raw: 'Add a threaded comment on the active cell', style: { bg: '#F8FAFC' } };
-  cells.A31 = { raw: 'Ctrl/⌘ + S', style: { bold: true } };
-  cells.B31 = { raw: 'Save workbook changes immediately' };
+  cells.A29 = { raw: 'Handy Shortcuts', style: { bold: true, color: '#0F172A' } };
+  cells.A30 = { raw: 'Ctrl/⌘ + F / H', style: { bold: true, bg: '#F8FAFC' } };
+  cells.B30 = { raw: 'Find & Replace (range, sheets, workbook, regex)', style: { bg: '#F8FAFC' } };
+  cells.A31 = { raw: 'Ctrl/⌘ + K', style: { bold: true } };
+  cells.B31 = { raw: 'Insert or edit link in the active cell' };
+  cells.A32 = { raw: 'Ctrl/⌘ + Shift + M', style: { bold: true, bg: '#F8FAFC' } };
+  cells.B32 = { raw: 'Add a threaded comment on the active cell', style: { bg: '#F8FAFC' } };
+  cells.A33 = { raw: 'Ctrl/⌘ + S', style: { bold: true } };
+  cells.B33 = { raw: 'Save workbook changes immediately' };
 
   return {
     id: START_SHEET_ID,
     name: 'Start Here',
-    rowCount: 38,
+    rowCount: 40,
     colCount: 14,
     frozenRows: 1,
-    colWidths: { 0: 196, 1: 185, 2: 390, 3: 132, 4: 112, 5: 206 },
-    rowHeights: { 0: 36, 1: 42, 4: 32, 9: 40, 10: 40, 11: 44, 12: 44, 13: 40, 14: 44, 15: 40, 16: 44 },
+    colWidths: { 0: 196, 1: 185, 2: 410, 3: 132, 4: 112, 5: 206 },
+    rowHeights: {
+      0: 36,
+      1: 42,
+      4: 32,
+      9: 40,
+      10: 40,
+      11: 44,
+      12: 44,
+      13: 40,
+      14: 44,
+      15: 44,
+      16: 44,
+      17: 40,
+      18: 44,
+    },
     merges: [
       { minRow: 0, maxRow: 0, minCol: 0, maxCol: 5 },
       { minRow: 1, maxRow: 1, minCol: 0, maxCol: 5 },
       { minRow: 5, maxRow: 5, minCol: 0, maxCol: 5 },
-      { minRow: 27, maxRow: 27, minCol: 1, maxCol: 3 },
-      { minRow: 28, maxRow: 28, minCol: 1, maxCol: 3 },
       { minRow: 29, maxRow: 29, minCol: 1, maxCol: 3 },
       { minRow: 30, maxRow: 30, minCol: 1, maxCol: 3 },
+      { minRow: 31, maxRow: 31, minCol: 1, maxCol: 3 },
+      { minRow: 32, maxRow: 32, minCol: 1, maxCol: 3 },
     ],
     cells,
     comments: {
@@ -1548,6 +1584,386 @@ function buildDashboardSheet(): SheetData {
   };
 }
 
+function buildSendNewTableSheet(): SheetData {
+  const cells: Record<string, CellData> = {
+    A1: {
+      raw: 'Send to SQLite — Create a New Database Table',
+      style: { bold: true, bg: '#0369A1', color: '#FFFFFF', align: 'left' },
+    },
+    A2: {
+      raw: 'Right-click anywhere inside the RegionalCampaigns table below → choose "Send table to SQLite…" → pick Data/Shop Metrics.db → choose "Create new table".',
+      style: { italic: true, bg: '#F0F9FF', color: '#075985', wrap: true },
+    },
+
+    // Summary strip powered by structured table references
+    A4: { raw: 'Campaigns', style: { bold: true, bg: '#F8FAFC', color: '#475569', borders: { top: '#CBD5E1', left: '#CBD5E1', right: '#CBD5E1' } } },
+    C4: { raw: 'Total Budget', style: { bold: true, bg: '#F8FAFC', color: '#475569', borders: { top: '#CBD5E1', left: '#CBD5E1', right: '#CBD5E1' } } },
+    E4: { raw: 'Total Leads', style: { bold: true, bg: '#F8FAFC', color: '#475569', borders: { top: '#CBD5E1', left: '#CBD5E1', right: '#CBD5E1' } } },
+    G4: { raw: 'Conversions', style: { bold: true, bg: '#F8FAFC', color: '#475569', borders: { top: '#CBD5E1', left: '#CBD5E1', right: '#CBD5E1' } } },
+    I4: { raw: 'Avg Conv. Rate', style: { bold: true, bg: '#F8FAFC', color: '#475569', borders: { top: '#CBD5E1', left: '#CBD5E1', right: '#CBD5E1' } } },
+
+    A5: {
+      raw: '=COUNTA(RegionalCampaigns[campaign_id])',
+      style: { bold: true, numFormat: 'number', decimals: 0, bg: '#F0F9FF', color: '#075985', borders: { bottom: '#0369A1', left: '#CBD5E1', right: '#CBD5E1' } },
+    },
+    C5: {
+      raw: '=SUM(RegionalCampaigns[budget])',
+      style: { bold: true, numFormat: 'currency', decimals: 0, bg: '#F0F9FF', color: '#075985', borders: { bottom: '#0369A1', left: '#CBD5E1', right: '#CBD5E1' } },
+    },
+    E5: {
+      raw: '=SUM(RegionalCampaigns[leads])',
+      style: { bold: true, numFormat: 'number', decimals: 0, bg: '#F0F9FF', color: '#075985', borders: { bottom: '#0369A1', left: '#CBD5E1', right: '#CBD5E1' } },
+    },
+    G5: {
+      raw: '=SUM(RegionalCampaigns[conversions])',
+      style: { bold: true, numFormat: 'number', decimals: 0, bg: '#F0F9FF', color: '#075985', borders: { bottom: '#0369A1', left: '#CBD5E1', right: '#CBD5E1' } },
+    },
+    I5: {
+      raw: '=IF(SUM(RegionalCampaigns[leads])>0,SUM(RegionalCampaigns[conversions])/SUM(RegionalCampaigns[leads]),0)',
+      style: { bold: true, numFormat: 'percent', decimals: 1, bg: '#ECFDF5', color: '#065F46', borders: { bottom: '#0D6E52', left: '#CBD5E1', right: '#CBD5E1' } },
+    },
+  };
+
+  const headers = [
+    'campaign_id',
+    'campaign_name',
+    'region',
+    'channel',
+    'launch_date',
+    'budget',
+    'leads',
+    'conversions',
+    'conversion_rate',
+  ];
+  headers.forEach((h, c) => {
+    cells[cellKey(6, c)] = {
+      raw: h,
+      style: { bold: true, align: c >= 5 ? 'right' : 'left' },
+    };
+  });
+
+  const campaigns: Array<[string, string, string, string, string, number, number, number]> = [
+    ['CMP-201', 'Winter Dock Upgrade', 'North', 'Email', '2026-01-12', 4200, 148, 22],
+    ['CMP-202', 'Spring Retail Push', 'South', 'Search', '2026-01-24', 6500, 230, 34],
+    ['CMP-203', 'Clinic Analytics Webinar', 'East', 'Event', '2026-02-05', 5100, 175, 29],
+    ['CMP-204', 'West Coast Partner Kit', 'West', 'Partner', '2026-02-14', 7800, 290, 41],
+    ['CMP-205', 'SMB Sync Trial Drive', 'North', 'Social', '2026-02-26', 3600, 162, 16],
+    ['CMP-206', 'Security Audit Offer', 'East', 'Email', '2026-03-04', 5900, 198, 35],
+    ['CMP-207', 'Sunbelt Trade Show', 'South', 'Event', '2026-03-11', 8400, 315, 48],
+    ['CMP-208', 'Accessories Bundle Promo', 'West', 'Search', '2026-03-19', 2900, 124, 15],
+  ];
+
+  campaigns.forEach((row, i) => {
+    const r = 7 + i;
+    const excelRow = r + 1;
+    cells[cellKey(r, 0)] = { raw: row[0], style: { align: 'left' } };
+    cells[cellKey(r, 1)] = { raw: row[1], style: { align: 'left' } };
+    cells[cellKey(r, 2)] = { raw: row[2], dropdownId: DD_REGION_ID };
+    cells[cellKey(r, 3)] = { raw: row[3], style: { align: 'left' } };
+    cells[cellKey(r, 4)] = { raw: row[4], style: { numFormat: 'date' } };
+    cells[cellKey(r, 5)] = { raw: String(row[5]), style: { numFormat: 'currency', decimals: 0, align: 'right' } };
+    cells[cellKey(r, 6)] = { raw: String(row[6]), style: { numFormat: 'number', decimals: 0, align: 'right' } };
+    cells[cellKey(r, 7)] = { raw: String(row[7]), style: { numFormat: 'number', decimals: 0, align: 'right' } };
+    cells[cellKey(r, 8)] = {
+      raw: `=IF(G${excelRow}>0,H${excelRow}/G${excelRow},0)`,
+      style: { numFormat: 'percent', decimals: 1, align: 'right' },
+    };
+  });
+
+  // Step-by-step walkthrough card
+  cells.A17 = { raw: 'Step-by-Step: Send as a New SQLite Table', style: { bold: true, color: '#0F172A' } };
+  const steps: Array<[string, string]> = [
+    ['Step 1', 'Right-click any cell inside RegionalCampaigns (A7:I15) and choose "Send table to SQLite…".'],
+    ['Step 2', 'Under Target Database, select Data/Shop Metrics.db (or create a brand-new .db file) and keep mode on "Create new table".'],
+    ['Step 3', 'Review inferred SQLite types (TEXT, REAL, INTEGER). Try marking campaign_id as Primary Key (PK), or uncheck "Use" on conversion_rate if you prefer computing it in SQL queries.'],
+    ['Step 4', 'Check the live 5-row preview, then click "Create table & insert". Open Data/Shop Metrics.db in SQLite Explorer to inspect your new table and run queries on it!'],
+    ['Tip', 'No structured table required: you can also highlight any plain range of cells and right-click → "Send range to SQLite…".'],
+  ];
+  steps.forEach(([label, text], idx) => {
+    const r = 18 + idx;
+    const zebra = idx % 2 === 0 ? '#F8FAFC' : '#FFFFFF';
+    cells[`A${r}`] = { raw: label, style: { bold: true, bg: zebra, color: label === 'Tip' ? '#0D6E52' : '#0369A1', borders: { bottom: '#E2E8F0' } } };
+    cells[`B${r}`] = { raw: text, style: { bg: zebra, wrap: true, borders: { bottom: '#E2E8F0' } } };
+  });
+
+  const table: SheetTable = {
+    id: CAMPAIGNS_TABLE_ID,
+    name: 'RegionalCampaigns',
+    range: { minRow: 6, maxRow: 14, minCol: 0, maxCol: 8 },
+    hasHeaders: true,
+    showTotalsRow: false,
+    bandedRows: true,
+    style: 'ocean',
+    calculatedFields: {
+      8: { formula: '=IF(G8>0,H8/G8,0)', baseRow: 7 },
+    },
+    columnFormats: {
+      4: 'date',
+      5: 'currency',
+      6: 'number',
+      7: 'number',
+      8: 'percent',
+    },
+    columnDropdowns: {
+      2: DD_REGION_ID,
+    },
+  };
+
+  const conditionalFormats: ConditionalFormatRule[] = [
+    {
+      id: 'cf-campaigns-budget-bar',
+      name: 'Campaign Budget Bars',
+      kind: 'data-bar',
+      range: { minRow: 7, maxRow: 14, minCol: 5, maxCol: 5 },
+      enabled: true,
+      dataBar: {
+        color: '#0284C7',
+        gradient: true,
+      },
+    },
+    {
+      id: 'cf-campaigns-conv-scale',
+      name: 'Conversion Rate Heat Map',
+      kind: 'color-scale',
+      range: { minRow: 7, maxRow: 14, minCol: 8, maxCol: 8 },
+      enabled: true,
+      colorScale: {
+        preset: 'red-yellow-green',
+        minColor: '#FEF3C7',
+        midColor: '#FDE68A',
+        maxColor: '#34D399',
+      },
+    },
+  ];
+
+  return {
+    id: SEND_NEW_TABLE_SHEET_ID,
+    name: 'Send New Table',
+    rowCount: 30,
+    colCount: 12,
+    frozenRows: 7,
+    colWidths: {
+      0: 118,
+      1: 215,
+      2: 96,
+      3: 98,
+      4: 112,
+      5: 108,
+      6: 84,
+      7: 104,
+      8: 128,
+    },
+    rowHeights: { 0: 36, 1: 42, 4: 30, 16: 28, 17: 34, 18: 36, 19: 42, 20: 42, 21: 34 },
+    merges: [
+      { minRow: 0, maxRow: 0, minCol: 0, maxCol: 8 },
+      { minRow: 1, maxRow: 1, minCol: 0, maxCol: 8 },
+      { minRow: 17, maxRow: 17, minCol: 1, maxCol: 8 },
+      { minRow: 18, maxRow: 18, minCol: 1, maxCol: 8 },
+      { minRow: 19, maxRow: 19, minCol: 1, maxCol: 8 },
+      { minRow: 20, maxRow: 20, minCol: 1, maxCol: 8 },
+      { minRow: 21, maxRow: 21, minCol: 1, maxCol: 8 },
+    ],
+    cells,
+    tables: [table],
+    conditionalFormats,
+    comments: {
+      A7: {
+        id: 'cmt-send-new-table',
+        createdAt: '2026-03-30T10:00:00.000Z',
+        resolved: false,
+        messages: [
+          {
+            id: 'msg-send-new-1',
+            author: 'Guide',
+            text: 'Right-click anywhere inside this RegionalCampaigns table and pick "Send table to SQLite…" → Create new table in Data/Shop Metrics.db!',
+            createdAt: '2026-03-30T10:00:00.000Z',
+          },
+        ],
+      },
+    },
+  };
+}
+
+function buildInsertExistingSheet(): SheetData {
+  const cells: Record<string, CellData> = {
+    A1: {
+      raw: 'Send to SQLite — Insert Into an Existing Table',
+      style: { bold: true, bg: '#4338CA', color: '#FFFFFF', align: 'left' },
+    },
+    A2: {
+      raw: 'Right-click inside NewCustomers below → "Send table to SQLite…" → Data/Shop Metrics.db → "Insert into existing" → choose "customers". Column headers match 4/4 automatically.',
+      style: { italic: true, bg: '#EEF2FF', color: '#3730A3', wrap: true },
+    },
+    A4: {
+      raw: 'New Customers Ready to Insert (Matches "customers" Table)',
+      style: { bold: true, color: '#0F172A' },
+    },
+    F4: {
+      raw: 'Pre-Insert Validation Check',
+      style: { bold: true, color: '#0F172A' },
+    },
+  };
+
+  const headers = ['customer_id', 'customer_name', 'region', 'segment'];
+  headers.forEach((h, c) => {
+    cells[cellKey(5, c)] = {
+      raw: h,
+      style: { bold: true, align: c === 0 ? 'right' : 'left' },
+    };
+  });
+
+  // Continues directly after SEED_CUSTOMERS IDs 1–12 and satisfies all SQLite CHECK constraints.
+  const newCustomers: Array<[number, string, string, string]> = [
+    [13, 'Great Lakes Mobility', 'North', 'Enterprise'],
+    [14, 'Redwood Dental Group', 'West', 'SMB'],
+    [15, 'Peachtree Outdoors', 'South', 'Consumer'],
+    [16, 'Chesapeake Labs', 'East', 'Enterprise'],
+    [17, 'Summit Coffee Works', 'West', 'SMB'],
+    [18, 'Blue Ridge Crafts', 'South', 'Consumer'],
+  ];
+
+  newCustomers.forEach((row, i) => {
+    const r = 6 + i;
+    cells[cellKey(r, 0)] = { raw: String(row[0]), style: { numFormat: 'number', decimals: 0, align: 'right' } };
+    cells[cellKey(r, 1)] = { raw: row[1], style: { align: 'left' } };
+    cells[cellKey(r, 2)] = { raw: row[2], dropdownId: DD_REGION_ID };
+    cells[cellKey(r, 3)] = { raw: row[3], dropdownId: DD_SEGMENT_ID };
+  });
+
+  // Live pre-insert validation summary matching Data/Shop Metrics.db `customers` constraints
+  cells.F6 = { raw: 'Check', style: { bold: true, bg: '#F1F5F9', color: '#334155', borders: { bottom: '#CBD5E1' } } };
+  cells.G6 = { raw: 'Status', style: { bold: true, bg: '#F1F5F9', color: '#334155', align: 'center', borders: { bottom: '#CBD5E1' } } };
+  cells.H6 = { raw: 'Rule / Expected', style: { bold: true, bg: '#F1F5F9', color: '#334155', borders: { bottom: '#CBD5E1' } } };
+
+  const validationRows: Array<[string, string, string, boolean]> = [
+    ['Rows ready', '=COUNTA(NewCustomers[customer_name])', '6 new records', false],
+    ['Distinct regions', '=COUNTA(UNIQUE(NewCustomers[region]))', '1 to 4 regions', false],
+    ['IDs > seed max (12)', '=IF(MIN(NewCustomers[customer_id])>12,"Pass","Conflict")', 'Avoids PK collision', true],
+    ['region CHECK rule', '=IF(COUNTIFS(NewCustomers[region],"<>North",NewCustomers[region],"<>South",NewCustomers[region],"<>East",NewCustomers[region],"<>West")=0,"Pass","Invalid")', 'North/South/East/West', true],
+    ['segment CHECK rule', '=IF(COUNTIFS(NewCustomers[segment],"<>Enterprise",NewCustomers[segment],"<>SMB",NewCustomers[segment],"<>Consumer")=0,"Pass","Invalid")', 'Enterprise/SMB/Consumer', true],
+  ];
+  validationRows.forEach(([label, formula, note, isStatus], idx) => {
+    const r = 7 + idx;
+    const zebra = idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF';
+    cells[`F${r}`] = { raw: label, style: { bg: zebra, borders: { bottom: '#E2E8F0' } } };
+    cells[`G${r}`] = {
+      raw: formula,
+      style: {
+        bold: true,
+        bg: zebra,
+        align: isStatus ? 'center' : 'right',
+        ...(isStatus ? {} : { numFormat: 'number', decimals: 0 }),
+        borders: { bottom: '#E2E8F0' },
+      },
+    };
+    cells[`H${r}`] = { raw: note, style: { bg: zebra, color: '#64748B', borders: { bottom: '#E2E8F0' } } };
+  });
+
+  // Step-by-step walkthrough card
+  cells.A14 = { raw: 'Step-by-Step: Insert Into an Existing SQLite Table', style: { bold: true, color: '#0F172A' } };
+  const steps: Array<[string, string]> = [
+    ['Step 1', 'Right-click any cell inside NewCustomers (A6:D12) and choose "Send table to SQLite…".'],
+    ['Step 2', 'Select Data/Shop Metrics.db, switch mode to "Insert into existing", and choose the "customers" table.'],
+    ['Step 3', 'Confirm all 4 columns auto-matched (customer_id, customer_name, region, segment). Optional: change customer_id to "(skip / default)" to let SQLite auto-assign IDs.'],
+    ['Step 4', 'Click "Insert 6 rows", then click "Open in SQLite Explorer" to verify customers now has 18 rows (IDs 1–18).'],
+    ['Bonus', 'Try editing a region or segment dropdown above first—every option matches the database CHECK constraints so inserts stay clean.'],
+  ];
+  steps.forEach(([label, text], idx) => {
+    const r = 15 + idx;
+    const zebra = idx % 2 === 0 ? '#F8FAFC' : '#FFFFFF';
+    cells[`A${r}`] = { raw: label, style: { bold: true, bg: zebra, color: label === 'Bonus' ? '#0D6E52' : '#4338CA', borders: { bottom: '#E2E8F0' } } };
+    cells[`B${r}`] = { raw: text, style: { bg: zebra, wrap: true, borders: { bottom: '#E2E8F0' } } };
+  });
+
+  const table: SheetTable = {
+    id: NEW_CUSTOMERS_TABLE_ID,
+    name: 'NewCustomers',
+    range: { minRow: 5, maxRow: 11, minCol: 0, maxCol: 3 },
+    hasHeaders: true,
+    showTotalsRow: false,
+    bandedRows: true,
+    style: 'indigo',
+    columnFormats: {
+      0: 'number',
+    },
+    columnDropdowns: {
+      2: DD_REGION_ID,
+      3: DD_SEGMENT_ID,
+    },
+  };
+
+  const conditionalFormats: ConditionalFormatRule[] = [
+    {
+      id: 'cf-new-cust-pass',
+      name: 'Validation Passed',
+      kind: 'cell-value',
+      range: { minRow: 8, maxRow: 10, minCol: 6, maxCol: 6 },
+      enabled: true,
+      operator: 'eq',
+      value: 'Pass',
+      style: { bg: '#DCFCE7', color: '#166534', bold: true },
+    },
+    {
+      id: 'cf-new-cust-fail',
+      name: 'Validation Needs Attention',
+      kind: 'cell-value',
+      range: { minRow: 8, maxRow: 10, minCol: 6, maxCol: 6 },
+      enabled: true,
+      operator: 'neq',
+      value: 'Pass',
+      style: { bg: '#FEE2E2', color: '#991B1B', bold: true },
+    },
+  ];
+
+  return {
+    id: INSERT_EXISTING_SHEET_ID,
+    name: 'Insert Into Existing',
+    rowCount: 28,
+    colCount: 11,
+    frozenRows: 6,
+    colWidths: {
+      0: 118,
+      1: 215,
+      2: 104,
+      3: 116,
+      4: 34,
+      5: 162,
+      6: 96,
+      7: 185,
+    },
+    rowHeights: { 0: 36, 1: 42, 14: 32, 15: 38, 16: 40, 17: 34, 18: 34 },
+    merges: [
+      { minRow: 0, maxRow: 0, minCol: 0, maxCol: 7 },
+      { minRow: 1, maxRow: 1, minCol: 0, maxCol: 7 },
+      { minRow: 3, maxRow: 3, minCol: 0, maxCol: 3 },
+      { minRow: 3, maxRow: 3, minCol: 5, maxCol: 7 },
+      { minRow: 14, maxRow: 14, minCol: 1, maxCol: 7 },
+      { minRow: 15, maxRow: 15, minCol: 1, maxCol: 7 },
+      { minRow: 16, maxRow: 16, minCol: 1, maxCol: 7 },
+      { minRow: 17, maxRow: 17, minCol: 1, maxCol: 7 },
+      { minRow: 18, maxRow: 18, minCol: 1, maxCol: 7 },
+    ],
+    cells,
+    tables: [table],
+    conditionalFormats,
+    comments: {
+      A6: {
+        id: 'cmt-insert-existing',
+        createdAt: '2026-03-30T10:05:00.000Z',
+        resolved: false,
+        messages: [
+          {
+            id: 'msg-insert-existing-1',
+            author: 'Guide',
+            text: 'Existing seed customers in Data/Shop Metrics.db use IDs 1–12. Map customer_id directly (13–18) or leave it set to (skip / default) to auto-assign IDs.',
+            createdAt: '2026-03-30T10:05:00.000Z',
+          },
+        ],
+      },
+    },
+  };
+}
+
 /**
  * Builds the full interactive tutorial workbook with all major FolioSheets features,
  * including pre-materialized pivot table cells and bounds via `syncAllPivotsInWorkbook`.
@@ -1580,6 +1996,25 @@ export function createStarterTutorialWorkbook(): WorkbookData {
         { id: 'opt-pri-must', label: 'Must Try', color: 'rose' },
         { id: 'opt-pri-core', label: 'Core', color: 'amber' },
         { id: 'opt-pri-bonus', label: 'Bonus', color: 'violet' },
+      ],
+    },
+    {
+      id: DD_REGION_ID,
+      name: 'Region',
+      options: [
+        { id: 'opt-reg-north', label: 'North', color: 'sky' },
+        { id: 'opt-reg-south', label: 'South', color: 'amber' },
+        { id: 'opt-reg-east', label: 'East', color: 'emerald' },
+        { id: 'opt-reg-west', label: 'West', color: 'violet' },
+      ],
+    },
+    {
+      id: DD_SEGMENT_ID,
+      name: 'Segment',
+      options: [
+        { id: 'opt-seg-ent', label: 'Enterprise', color: 'indigo' },
+        { id: 'opt-seg-smb', label: 'SMB', color: 'teal' },
+        { id: 'opt-seg-con', label: 'Consumer', color: 'slate' },
       ],
     },
   ];
@@ -1652,6 +2087,8 @@ export function createStarterTutorialWorkbook(): WorkbookData {
       buildAnalysisSheet(),
       buildAssumptionsSheet(),
       buildDashboardSheet(),
+      buildSendNewTableSheet(),
+      buildInsertExistingSheet(),
     ],
   };
 
