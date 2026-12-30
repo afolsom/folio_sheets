@@ -55,6 +55,41 @@ import type {
 import { TableFormatIcon, getTableFormatMeta } from './TableColumnFormatPopover';
 import { FloatingChartsLayer } from './FloatingChartsLayer';
 
+const PIVOT_BG_VAR_MAP: Record<string, string> = {
+  '#FFFFFF': 'var(--fs-piv-bg-white, #FFFFFF)',
+  '#F8FAFC': 'var(--fs-piv-bg-stripe, #F8FAFC)',
+  '#F1F5F9': 'var(--fs-piv-bg-total, #F1F5F9)',
+  '#E2E8F0': 'var(--fs-piv-bg-grand, #E2E8F0)',
+  '#ECFDF5': 'var(--fs-piv-bg-header, #ECFDF5)',
+  '#FEF2F2': 'var(--fs-piv-bg-warn, #FEF2F2)',
+};
+
+const PIVOT_TEXT_VAR_MAP: Record<string, string> = {
+  '#065F46': 'var(--fs-piv-text-header, #065F46)',
+  '#0F172A': 'var(--fs-piv-text-strong, #0F172A)',
+  '#1E293B': 'var(--fs-piv-text-body, #1E293B)',
+  '#64748B': 'var(--fs-piv-text-muted, #64748B)',
+  '#94A3B8': 'var(--fs-piv-text-blank, #94A3B8)',
+  '#991B1B': 'var(--fs-piv-text-warn, #991B1B)',
+};
+
+const PIVOT_BORDER_VAR_MAP: Record<string, string> = {
+  '#0D6E52': 'var(--fs-piv-bdr-accent, #0D6E52)',
+  '#A7F3D0': 'var(--fs-piv-bdr-accent-soft, #A7F3D0)',
+  '#E2E8F0': 'var(--fs-piv-bdr-subtle, #E2E8F0)',
+  '#94A3B8': 'var(--fs-piv-bdr-total, #94A3B8)',
+  '#475569': 'var(--fs-piv-bdr-strong, #475569)',
+  '#64748B': 'var(--fs-piv-bdr-mid, #64748B)',
+  '#EF4444': 'var(--fs-piv-bdr-warn, #EF4444)',
+};
+
+const mapPivotBg = (hex?: string): string | undefined =>
+  hex ? PIVOT_BG_VAR_MAP[hex.toUpperCase()] ?? hex : undefined;
+const mapPivotText = (hex?: string): string | undefined =>
+  hex ? PIVOT_TEXT_VAR_MAP[hex.toUpperCase()] ?? hex : undefined;
+const mapPivotBorder = (hex?: string): string | undefined =>
+  hex ? PIVOT_BORDER_VAR_MAP[hex.toUpperCase()] ?? hex : undefined;
+
 const FORMULA_REF_COLORS = [
   '#2563EB',
   '#D97706',
@@ -587,6 +622,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   const conditionalFormatMap = useMemo(
     () => evaluateConditionalFormats(sheet, evaluated, workbook, evalCache),
     [sheet, evaluated, workbook, evalCache],
+  );
+  const pivotBoundsList = useMemo(
+    () => (sheet.pivots && sheet.pivots.length > 0 ? sheet.pivots.map(getPivotBounds) : []),
+    [sheet.pivots],
   );
 
   const headerH = isTouch ? 34 : 28;
@@ -1681,6 +1720,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
               sheet.tables && sheet.tables.length > 0
                 ? sheet.tables.filter((t) => r >= t.range.minRow && r <= t.range.maxRow)
                 : null;
+            const rowPivotBounds =
+              pivotBoundsList.length > 0
+                ? pivotBoundsList.filter((b) => r >= b.minRow && r <= b.maxRow)
+                : null;
             const rowRefHighlights =
               refHighlights.length > 0
                 ? refHighlights.filter((h) => r >= h.minRow && r <= h.maxRow)
@@ -2022,14 +2065,34 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                       : undefined
                     : undefined;
 
+                  const isPivotCell = Boolean(
+                    rowPivotBounds &&
+                      rowPivotBounds.length > 0 &&
+                      rowPivotBounds.some((b) => c >= b.minCol && c <= b.maxCol),
+                  );
+                  const cellBg = isPivotCell ? mapPivotBg(style?.bg) : style?.bg;
+                  const cellColor = isPivotCell ? mapPivotText(style?.color) : style?.color;
+                  const cellBorderTop = isPivotCell
+                    ? mapPivotBorder(style?.borders?.top)
+                    : style?.borders?.top;
+                  const cellBorderRight = isPivotCell
+                    ? mapPivotBorder(style?.borders?.right)
+                    : style?.borders?.right;
+                  const cellBorderBottom = isPivotCell
+                    ? mapPivotBorder(style?.borders?.bottom)
+                    : style?.borders?.bottom;
+                  const cellBorderLeft = isPivotCell
+                    ? mapPivotBorder(style?.borders?.left)
+                    : style?.borders?.left;
+
                   const cf = conditionalFormatMap.get(k);
-                  const effectiveBg = cf?.bg || style?.bg || tableDefaultBg;
+                  const effectiveBg = cf?.bg || cellBg || tableDefaultBg;
                   const resolvedBg =
                     (isActive && !isMulti) || isSingleMergedSelection
                       ? effectiveBg || 'var(--fs-cell-bg, #FFFFFF)'
                       : selected && !isEditing
-                        ? cf?.bg || style?.bg
-                          ? cf?.bg || style?.bg
+                        ? cf?.bg || cellBg
+                          ? cf?.bg || cellBg
                           : isTableHeaderCell && tableTheme
                             ? isTableCalcHeaderCell
                               ? tableTheme.headerBorder
@@ -2050,7 +2113,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     freezeShadows.push('inset -1px 0 0 var(--fs-freeze-border, #94A3B8)');
                   }
 
-                  const hasExplicitBg = Boolean(cf?.bg || style?.bg);
+                  const hasExplicitBg = Boolean(cf?.bg || cellBg);
                   const tdStyle: React.CSSProperties = {
                     backgroundColor: resolvedBg,
                     backgroundImage:
@@ -2061,13 +2124,13 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     color: isErr
                       ? isTableHeaderCell
                         ? '#FECACA'
-                        : hasExplicitBg
+                        : hasExplicitBg && !isPivotCell
                           ? '#DC2626'
                           : 'var(--fs-cell-err-text, #DC2626)'
                       : cf?.color ||
-                        style?.color ||
+                        cellColor ||
                         tableDefaultText ||
-                        (hasExplicitBg
+                        (hasExplicitBg && !isPivotCell
                           ? '#0F172A'
                           : isSpillChild
                             ? 'var(--fs-cell-spill-text, #334155)'
@@ -2088,25 +2151,25 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     fontStyle: cf?.italic ?? style?.italic ? 'italic' : 'normal',
                     textDecoration: textDecoration || undefined,
                     borderTopColor:
-                      style?.borders?.top ||
+                      cellBorderTop ||
                       (isTableTopEdge && tableTheme
                         ? tableTheme.outerBorder
                         : isTableTotalsCell && tableTheme
                           ? tableTheme.totalsBorder
                           : undefined),
                     borderTopWidth:
-                      style?.borders?.top || isTableTopEdge || isTableTotalsCell ? '1px' : undefined,
+                      cellBorderTop || isTableTopEdge || isTableTotalsCell ? '1px' : undefined,
                     borderRightColor: isLastFrozenColBorder
                       ? 'var(--fs-freeze-border, #94A3B8)'
-                      : style?.borders?.right ||
+                      : cellBorderRight ||
                         (isTableRightEdge && tableTheme ? tableTheme.outerBorder : undefined),
                     borderRightWidth:
-                      style?.borders?.right || isLastFrozenColBorder || isTableRightEdge
+                      cellBorderRight || isLastFrozenColBorder || isTableRightEdge
                         ? '1px'
                         : undefined,
                     borderBottomColor: isLastFrozenRowBorder
                       ? 'var(--fs-freeze-border, #94A3B8)'
-                      : style?.borders?.bottom ||
+                      : cellBorderBottom ||
                         (isTableBottomEdge && tableTheme
                           ? tableTheme.outerBorder
                           : isTableHeaderCell && tableTheme
@@ -2117,7 +2180,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     borderBottomWidth:
                       style?.borders?.bottom === '#0F172A'
                         ? '2px'
-                        : style?.borders?.bottom ||
+                        : cellBorderBottom ||
                             isLastFrozenRowBorder ||
                             isTableBottomEdge ||
                             isTableHeaderCell ||
@@ -2125,10 +2188,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                           ? '1px'
                           : undefined,
                     borderLeftColor:
-                      style?.borders?.left ||
+                      cellBorderLeft ||
                       (isTableLeftEdge && tableTheme ? tableTheme.outerBorder : undefined),
                     borderLeftWidth:
-                      style?.borders?.left || isTableLeftEdge ? '1px' : undefined,
+                      cellBorderLeft || isTableLeftEdge ? '1px' : undefined,
                     top: isFrozenRow ? stickyTop : undefined,
                     left: isFrozenCol ? frozenColLefts[c] : undefined,
                     scrollMarginTop:
