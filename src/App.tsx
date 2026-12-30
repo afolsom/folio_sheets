@@ -24,6 +24,7 @@ import {
   FunctionSquare,
   HelpCircle,
   LayoutDashboard,
+  Link2,
   ListPlus,
   Maximize2,
   Menu,
@@ -105,11 +106,13 @@ import { FloatingRangePickerBar } from './components/FloatingRangePickerBar';
 import { FormatToolbar } from './components/FormatToolbar';
 import { FormulaHelperPopup } from './components/FormulaHelperPopup';
 import { HomePage } from './components/HomePage';
+import { LinkModal } from './components/LinkModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
 import { type SplitPaneHandle, SplitPaneViewer } from './components/SplitPaneViewer';
 import { type ModalState, WorkspaceModals } from './components/WorkspaceModals';
 import { isTemporalFormat } from './spreadsheet/dateFunctions';
+import { resolveCellLink, sanitizeCellLinkUrl } from './spreadsheet/linkUtils';
 import {
   type FormulaAutocompleteItem,
   type NamedRangeHintInfo,
@@ -581,6 +584,10 @@ export default function App() {
   const [conditionalFormatOpen, setConditionalFormatOpen] = useState(false);
   const [pendingConditionalDraft, setPendingConditionalDraft] =
     useState<ConditionalFormatDraftSnapshot | null>(null);
+  const [linkModalState, setLinkModalState] = useState<{
+    open: boolean;
+    addr: CellAddress | null;
+  }>({ open: false, addr: null });
   const [commentsPanelOpen, setCommentsPanelOpen] = useState(false);
   const [commentAuthor, setCommentAuthor] = useState<string>(() => loadSavedCommentAuthor());
   const [activeCommentTarget, setActiveCommentTarget] = useState<{
@@ -1041,6 +1048,18 @@ export default function App() {
   const activeKey = cellKey(selection.start.row, selection.start.col);
   const activeCell = activeSheet?.cells[activeKey];
   const activeStyle: CellStyle = activeCell?.style || {};
+  const activeCellLinkInfo = useMemo(() => {
+    if (!activeSheet || activeSheet.dashboard || !activeCell) return null;
+    const display = formatDisplayValue(evaluated[activeKey], activeCell.style);
+    return resolveCellLink(
+      activeCell,
+      display,
+      activeSheet,
+      evaluated,
+      doc?.workbook,
+      chartEvalCache,
+    );
+  }, [activeSheet, activeCell, activeKey, evaluated, doc?.workbook, chartEvalCache]);
 
   const selectionStats = useMemo(() => {
     if (!activeSheet) return null;
@@ -5558,7 +5577,12 @@ export default function App() {
       if ((existing?.raw ?? '') !== editValue) {
         // Compute table extensions synchronously so toast never drops under React 19 batching
         const previewCells = { ...activeSheet.cells };
-        const previewUpdated = buildCellData(editValue, existing?.style, existing?.dropdownId);
+        const previewUpdated = buildCellData(
+          editValue,
+          existing?.style,
+          existing?.dropdownId,
+          existing?.link,
+        );
         if (previewUpdated) previewCells[k] = previewUpdated;
         else delete previewCells[k];
         const previewExt = extendTablesForBottomRange(
@@ -5576,7 +5600,12 @@ export default function App() {
 
         updateActiveSheet((sheet) => {
           const cells = { ...sheet.cells };
-          const updated = buildCellData(editValue, existing?.style, existing?.dropdownId);
+          const updated = buildCellData(
+            editValue,
+            existing?.style,
+            existing?.dropdownId,
+            existing?.link,
+          );
           if (updated) cells[k] = updated;
           else delete cells[k];
           const ext = extendTablesForBottomRange(
@@ -5762,7 +5791,7 @@ export default function App() {
               const k = cellKey(r, c);
               const cur = cells[k];
               const nextStyle = updater(cur?.style);
-              const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
+              const nextCell = buildCellData(cur?.raw ?? '', nextStyle, cur?.dropdownId, cur?.link);
               if (nextCell) cells[k] = nextCell;
               else delete cells[k];
             }
@@ -5869,7 +5898,7 @@ export default function App() {
                 borders = { ...(cur?.style?.borders || {}), top: thin, bottom: thin };
               }
               const nextStyle: CellStyle = { ...(cur?.style || {}), borders };
-              const nextCell = buildCellData(cur?.raw ?? '', nextStyle);
+              const nextCell = buildCellData(cur?.raw ?? '', nextStyle, cur?.dropdownId, cur?.link);
               if (nextCell) cells[k] = nextCell;
               else delete cells[k];
             }
@@ -6833,7 +6862,7 @@ export default function App() {
 
   const internalClipboardRef = useRef<{
     text: string;
-    cells: Array<Array<{ raw: string; dropdownId?: string } | null>>;
+    cells: Array<Array<{ raw: string; dropdownId?: string; link?: string } | null>>;
   } | null>(null);
 
   const copySelectionToClipboard = useCallback(
@@ -6841,10 +6870,10 @@ export default function App() {
       if (!activeSheet) return;
       const n = normalizeRange(selection);
       const lines: string[] = [];
-      const clipCells: Array<Array<{ raw: string; dropdownId?: string } | null>> = [];
+      const clipCells: Array<Array<{ raw: string; dropdownId?: string; link?: string } | null>> = [];
       for (let r = n.minRow; r <= n.maxRow; r++) {
         const vals: string[] = [];
-        const rowClip: Array<{ raw: string; dropdownId?: string } | null> = [];
+        const rowClip: Array<{ raw: string; dropdownId?: string; link?: string } | null> = [];
         for (let c = n.minCol; c <= n.maxCol; c++) {
           const cellObj = activeSheet.cells[cellKey(r, c)];
           vals.push(cellObj?.raw ?? '');
@@ -6853,6 +6882,7 @@ export default function App() {
               ? {
                   raw: cellObj.raw,
                   ...(cellObj.dropdownId ? { dropdownId: cellObj.dropdownId } : {}),
+                  ...(cellObj.link ? { link: cellObj.link } : {}),
                 }
               : null,
           );
@@ -6899,13 +6929,16 @@ export default function App() {
             const nextDropdownId = matchesInternalClip
               ? clipCell?.dropdownId
               : prev?.dropdownId;
-            if (val === '' && !prev?.style && !nextDropdownId) {
+            const rawNextLink = matchesInternalClip ? clipCell?.link : prev?.link;
+            const nextLink = rawNextLink ? sanitizeCellLinkUrl(rawNextLink) ?? undefined : undefined;
+            if (val === '' && !prev?.style && !nextDropdownId && !nextLink) {
               delete cells[k];
             } else {
               cells[k] = {
                 raw: val,
                 ...(prev?.style ? { style: prev.style } : {}),
                 ...(nextDropdownId ? { dropdownId: nextDropdownId } : {}),
+                ...(nextLink ? { link: nextLink } : {}),
               };
             }
           });
@@ -7118,7 +7151,7 @@ export default function App() {
             const cur = cells[k];
             if (!cur?.dropdownId) continue;
             removed++;
-            const updated = buildCellData(cur.raw, cur.style, undefined);
+            const updated = buildCellData(cur.raw, cur.style, undefined, cur.link);
             if (updated) cells[k] = updated;
             else delete cells[k];
           }
@@ -7132,6 +7165,78 @@ export default function App() {
       );
     }
   }, [activeSheet, getTargetRanges, updateActiveSheet, showToast]);
+
+  const handleOpenLinkModal = useCallback(
+    (addr?: CellAddress) => {
+      if (!activeSheet || activeSheet.dashboard) return;
+      if (editingCell) commitEdit('stay');
+      const target = addr ?? selection.start;
+      setSelection({ start: target, end: target });
+      setSelectedCols([]);
+      setSelectedRows([]);
+      setLinkModalState({ open: true, addr: target });
+    },
+    [activeSheet, editingCell, commitEdit, selection.start],
+  );
+
+  const handleSaveLink = useCallback(
+    (displayText: string, rawUrl: string) => {
+      const target = linkModalState.addr;
+      if (!activeSheet || !target) return;
+      const safeUrl = sanitizeCellLinkUrl(rawUrl);
+      if (!safeUrl) {
+        showToast('Enter a valid link (http, https, mailto, or tel).', 'err');
+        return;
+      }
+      const k = cellKey(target.row, target.col);
+      updateActiveSheet((sheet) => {
+        const cells = { ...sheet.cells };
+        const existing = cells[k];
+        const nextRaw = displayText.trim() || safeUrl;
+        const updated = buildCellData(nextRaw, existing?.style, existing?.dropdownId, safeUrl);
+        if (updated) cells[k] = updated;
+        else delete cells[k];
+        return { ...sheet, cells };
+      });
+      setLinkModalState({ open: false, addr: null });
+      showToast(`Saved link in ${k}`);
+    },
+    [activeSheet, linkModalState.addr, updateActiveSheet, showToast],
+  );
+
+  const handleRemoveLink = useCallback(
+    (addr?: CellAddress) => {
+      const target = addr ?? linkModalState.addr ?? selection.start;
+      if (!activeSheet || !target) return;
+      const k = cellKey(target.row, target.col);
+      const existing = activeSheet.cells[k];
+      if (!existing) {
+        setLinkModalState({ open: false, addr: null });
+        return;
+      }
+      const isFormulaLink = /^\s*=\s*HYPERLINK\s*\(/i.test(existing.raw);
+      const fallbackText = isFormulaLink
+        ? formatDisplayValue(evaluated[k], existing.style)
+        : existing.raw;
+      updateActiveSheet((sheet) => {
+        const cells = { ...sheet.cells };
+        const cur = cells[k];
+        if (!cur) return sheet;
+        const updated = buildCellData(
+          isFormulaLink ? fallbackText : cur.raw,
+          cur.style,
+          cur.dropdownId,
+          undefined,
+        );
+        if (updated) cells[k] = updated;
+        else delete cells[k];
+        return { ...sheet, cells };
+      });
+      setLinkModalState({ open: false, addr: null });
+      showToast(`Removed link from ${k}`);
+    },
+    [activeSheet, linkModalState.addr, selection.start, evaluated, updateActiveSheet, showToast],
+  );
 
   const handleCreateDropdown = useCallback(
     (applyToSelection: boolean) => {
@@ -7518,7 +7623,7 @@ export default function App() {
           for (const [k, cell] of Object.entries(cells)) {
             if (cell.dropdownId !== dropdownId) continue;
             changed = true;
-            const updated = buildCellData(cell.raw, cell.style, undefined);
+            const updated = buildCellData(cell.raw, cell.style, undefined, cell.link);
             if (updated) cells[k] = updated;
             else delete cells[k];
           }
@@ -7584,7 +7689,12 @@ export default function App() {
       updateActiveSheet((sheet) => {
         const cells = { ...sheet.cells };
         const existing = cells[k];
-        const updated = buildCellData(value, existing?.style, existing?.dropdownId);
+        const updated = buildCellData(
+          value,
+          existing?.style,
+          existing?.dropdownId,
+          existing?.link,
+        );
         if (updated) cells[k] = updated;
         else delete cells[k];
         const ext = extendTablesForBottomRange(
@@ -8967,6 +9077,13 @@ export default function App() {
         e.preventDefault();
         handleToggleStyle('underline');
         return;
+      }
+      if (mod && keyLower === 'k' && !e.shiftKey) {
+        if (!activeSheet.dashboard) {
+          e.preventDefault();
+          handleOpenLinkModal(selection.start);
+          return;
+        }
       }
       if (mod && e.shiftKey && keyLower === 'm') {
         if (!activeSheet.dashboard) {
@@ -11746,6 +11863,8 @@ export default function App() {
                 onOpenNameManager={handleOpenNameManager}
                 conditionalFormatCount={activeSheet.conditionalFormats?.length ?? 0}
                 onOpenConditionalFormatting={handleOpenConditionalFormatting}
+                hasActiveLink={Boolean(activeCellLinkInfo)}
+                onOpenLink={() => handleOpenLinkModal(selection.start)}
                 commentCount={workbookOpenCommentCount}
                 commentsPanelOpen={commentsPanelOpen}
                 onToggleCommentsPanel={handleToggleCommentsPanel}
@@ -12216,6 +12335,8 @@ export default function App() {
                 comments={activeSheet.comments}
                 onCommentCellEnter={handleCommentCellEnter}
                 onCommentCellLeave={handleCommentCellLeave}
+                onEditLink={handleOpenLinkModal}
+                onRemoveLink={handleRemoveLink}
                 editSelectAllSeq={editSelectAllSeq}
               />
               {commentsPanelOpen && (
@@ -13279,6 +13400,38 @@ export default function App() {
         />
       )}
 
+      {linkModalState.open && activeSheet && !activeSheet.dashboard && linkModalState.addr && (() => {
+        const linkAddr = linkModalState.addr;
+        const linkKey = cellKey(linkAddr.row, linkAddr.col);
+        const linkCell = activeSheet.cells[linkKey];
+        const linkDisplay = linkCell ? formatDisplayValue(evaluated[linkKey], linkCell.style) : '';
+        const resolved = resolveCellLink(
+          linkCell,
+          linkDisplay,
+          activeSheet,
+          evaluated,
+          doc?.workbook,
+          chartEvalCache,
+        );
+        const isFormulaLink = Boolean(
+          linkCell?.raw && /^\s*=\s*HYPERLINK\s*\(/i.test(linkCell.raw),
+        );
+        const initialText = isFormulaLink ? linkDisplay : linkCell?.raw ?? '';
+        return (
+          <LinkModal
+            open={linkModalState.open}
+            cellAddress={linkKey}
+            initialText={initialText}
+            initialUrl={resolved?.url ?? ''}
+            hasExistingLink={Boolean(resolved && resolved.source !== 'auto')}
+            isFormulaLink={isFormulaLink}
+            onClose={() => setLinkModalState({ open: false, addr: null })}
+            onSave={handleSaveLink}
+            onRemove={() => handleRemoveLink(linkAddr)}
+          />
+        );
+      })()}
+
       {conditionalFormatOpen && activeSheet && !activeSheet.dashboard && (
         <ConditionalFormatModal
           open={conditionalFormatOpen}
@@ -13683,6 +13836,45 @@ export default function App() {
               icon: <X className="h-3.5 w-3.5" />,
               onSelect: handleRemoveDropdownFromSelection,
             });
+          }
+          {
+            const ctxKey = cellKey(t.row, t.col);
+            const ctxCell = activeSheet.cells[ctxKey];
+            const ctxDisplay = ctxCell ? formatDisplayValue(evaluated[ctxKey], ctxCell.style) : '';
+            const ctxLink = resolveCellLink(
+              ctxCell,
+              ctxDisplay,
+              activeSheet,
+              evaluated,
+              doc?.workbook,
+              chartEvalCache,
+            );
+            items.push({
+              id: 'edit-cell-link',
+              label: ctxLink ? 'Edit link…' : 'Insert link…',
+              shortcut: `${modKey}K`,
+              icon: <Link2 className="h-3.5 w-3.5" />,
+              onSelect: () => handleOpenLinkModal({ row: t.row, col: t.col }),
+            });
+            if (ctxLink) {
+              items.push({
+                id: 'copy-cell-link',
+                label: 'Copy link',
+                icon: <Copy className="h-3.5 w-3.5" />,
+                onSelect: () => {
+                  void navigator.clipboard?.writeText(ctxLink.url).catch(() => {});
+                  showToast('Copied link to clipboard');
+                },
+              });
+              if (ctxLink.source !== 'auto') {
+                items.push({
+                  id: 'remove-cell-link',
+                  label: 'Remove link',
+                  icon: <Unlink2 className="h-3.5 w-3.5" />,
+                  onSelect: () => handleRemoveLink({ row: t.row, col: t.col }),
+                });
+              }
+            }
           }
           items.push({
             id: 'define-named-range',

@@ -15,6 +15,7 @@ import {
   Filter,
   Grid,
   Italic,
+  Link2,
   MessageSquare,
   PaintBucket,
   Palette,
@@ -93,6 +94,8 @@ interface FormatToolbarProps {
   commentCount?: number;
   commentsPanelOpen?: boolean;
   onToggleCommentsPanel?: () => void;
+  hasActiveLink?: boolean;
+  onOpenLink?: () => void;
   onOpenSqlFileModal?: () => void;
   onOpenFunctionDocs: () => void;
 }
@@ -459,6 +462,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   commentCount = 0,
   commentsPanelOpen = false,
   onToggleCommentsPanel,
+  hasActiveLink = false,
+  onOpenLink,
   onOpenSqlFileModal,
   onOpenFunctionDocs,
 }) => {
@@ -743,6 +748,18 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
           <TableCellsMerge className="h-3.5 w-3.5" />
         )}
       </button>
+      {onOpenLink && (
+        <button
+          type="button"
+          onClick={onOpenLink}
+          className={`${btnBase} ${hasActiveLink ? btnActive : ''}`}
+          title={hasActiveLink ? 'Edit cell link (Ctrl/⌘+K)' : 'Insert link (Ctrl/⌘+K)'}
+          aria-label={hasActiveLink ? 'Edit link' : 'Insert link'}
+          aria-pressed={hasActiveLink}
+        >
+          <Link2 className="h-3.5 w-3.5" />
+        </button>
+      )}
       <button
         type="button"
         onClick={onClearFormat}

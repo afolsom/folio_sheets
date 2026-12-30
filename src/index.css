@@ -55,6 +55,7 @@
   --fs-piv-bdr-strong: #475569;
   --fs-piv-bdr-mid: #64748b;
   --fs-piv-bdr-warn: #ef4444;
+  --fs-link-color: #0369a1;
 }
 
 html.dark {
@@ -107,6 +108,7 @@ html.dark {
   --fs-piv-bdr-strong: #64748b;
   --fs-piv-bdr-mid: #64748b;
   --fs-piv-bdr-warn: #f87171;
+  --fs-link-color: #38bdf8;
 }
 
 @layer base {

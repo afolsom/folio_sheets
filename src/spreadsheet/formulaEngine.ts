@@ -1,3 +1,6 @@
+import {
+  sanitizeCellLinkUrl,
+} from './linkUtils';
 import type {
   CellAddress,
   CellData,
@@ -1698,6 +1701,19 @@ function callFunction(name: string, rawArgs: EvalMatrix[]): EvalMatrix {
     case 'CONCAT':
     case 'CONCATENATE':
       return scalarMatrix(flattenArgs(rawArgs).map((v) => toString(v)).join(''));
+    case 'HYPERLINK': {
+      const urlVal = matrixScalar(rawArgs[0] ?? scalarMatrix(''));
+      if (isErrorValue(urlVal)) return scalarMatrix(urlVal);
+      const urlStr = toString(urlVal).trim();
+      if (!urlStr) return scalarMatrix({ error: '#VALUE!' });
+      if (rawArgs.length >= 2) {
+        const labelVal = matrixScalar(rawArgs[1]);
+        if (isErrorValue(labelVal)) return scalarMatrix(labelVal);
+        const labelStr = toString(labelVal);
+        return scalarMatrix(labelStr !== '' ? labelStr : urlStr);
+      }
+      return scalarMatrix(urlStr);
+    }
     case 'TEXTJOIN': {
       if (rawArgs.length < 3) return scalarMatrix({ error: '#VALUE!' });
       const delimVals = matrixFlatten(rawArgs[0]);
@@ -3652,7 +3668,25 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           name: s.name || 'Sheet 1',
           rowCount: Math.max(DEFAULT_ROW_COUNT, s.rowCount || DEFAULT_ROW_COUNT),
           colCount: Math.max(DEFAULT_COL_COUNT, s.colCount || DEFAULT_COL_COUNT),
-          cells: s.cells || {},
+          cells: (() => {
+            const rawCells = s.cells || {};
+            const cleaned: Record<string, CellData> = {};
+            for (const [ck, cv] of Object.entries(rawCells)) {
+              if (!cv || typeof cv !== 'object') continue;
+              if (cv.link !== undefined) {
+                const safeLink = sanitizeCellLinkUrl(cv.link);
+                if (safeLink) {
+                  cleaned[ck] = safeLink === cv.link ? cv : { ...cv, link: safeLink };
+                } else {
+                  const { link: _dropped, ...rest } = cv;
+                  cleaned[ck] = rest;
+                }
+              } else {
+                cleaned[ck] = cv;
+              }
+            }
+            return cleaned;
+          })(),
           colWidths: s.colWidths || {},
           rowHeights: s.rowHeights || {},
           frozenRows:
@@ -4198,11 +4232,14 @@ export function buildCellData(
   raw: string,
   existingStyle?: CellStyle,
   existingDropdownId?: string,
+  existingLink?: string,
 ): CellData | undefined {
-  if (raw === '' && !existingStyle && !existingDropdownId) return undefined;
+  const safeLink = existingLink ? sanitizeCellLinkUrl(existingLink) ?? undefined : undefined;
+  if (raw === '' && !existingStyle && !existingDropdownId && !safeLink) return undefined;
   return {
     raw,
     ...(existingStyle ? { style: existingStyle } : {}),
     ...(existingDropdownId ? { dropdownId: existingDropdownId } : {}),
+    ...(safeLink ? { link: safeLink } : {}),
   };
 }

@@ -54,6 +54,8 @@ export interface CellData {
   style?: CellStyle;
   /** Optional reference to a workbook-level CellDropdown definition */
   dropdownId?: string;
+  /** Optional validated hyperlink URL attached to the cell (http/https/mailto/tel) */
+  link?: string;
 }
 
 export interface CellCommentMessage {

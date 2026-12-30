@@ -1,5 +1,17 @@
-import { ChevronDown, ChevronDownSquare, Filter, GripVertical, Plus } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronDownSquare,
+  Copy,
+  ExternalLink,
+  Filter,
+  GripVertical,
+  Pencil,
+  Plus,
+  Unlink,
+} from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { resolveCellLink } from '../spreadsheet/linkUtils';
 import {
   DEFAULT_COL_WIDTH,
   DEFAULT_ROW_HEIGHT,
@@ -391,6 +403,8 @@ interface SpreadsheetGridProps {
   comments?: Record<string, CellCommentThread>;
   onCommentCellEnter?: (addr: CellAddress, anchorRect: DOMRect) => void;
   onCommentCellLeave?: () => void;
+  onEditLink?: (addr: CellAddress) => void;
+  onRemoveLink?: (addr: CellAddress) => void;
   editSelectAllSeq?: number;
   workbook?: WorkbookData;
   evalCache?: Map<string, Record<string, EvalValue>>;
@@ -497,6 +511,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   comments,
   onCommentCellEnter,
   onCommentCellLeave,
+  onEditLink,
+  onRemoveLink,
   editSelectAllSeq = 0,
 }) => {
   const dropdownById = useMemo(() => {
@@ -627,6 +643,93 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     () => (sheet.pivots && sheet.pivots.length > 0 ? sheet.pivots.map(getPivotBounds) : []),
     [sheet.pivots],
   );
+
+  const [copiedLinkUrl, setCopiedLinkUrl] = useState<string | null>(null);
+  const [linkPopoverRect, setLinkPopoverRect] = useState<{
+    top: number;
+    left: number;
+    placement: 'below' | 'above';
+  } | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const isSingleCellSelection =
+    (selectedColSet === null || selectedColSet.size === 0) &&
+    (selectedRowSet === null || selectedRowSet.size === 0) &&
+    norm.minRow === norm.maxRow &&
+    norm.minCol === norm.maxCol;
+
+  const activeCellLink = useMemo(() => {
+    if (!isSingleCellSelection || editingCell || isPickingRange || isFormulaMode) return null;
+    const k = cellKey(selection.start.row, selection.start.col);
+    const cell = sheet.cells[k];
+    if (!cell) return null;
+    const val = evaluated[k];
+    const display = formatDisplayValue(val, cell.style);
+    return resolveCellLink(cell, display, sheet, evaluated, workbook, evalCache);
+  }, [
+    isSingleCellSelection,
+    editingCell,
+    isPickingRange,
+    isFormulaMode,
+    selection.start.row,
+    selection.start.col,
+    sheet,
+    evaluated,
+    workbook,
+    evalCache,
+  ]);
+
+  useEffect(() => {
+    if (!activeCellLink) {
+      setLinkPopoverRect(null);
+      return;
+    }
+    const container = containerRef.current;
+    if (!container) {
+      setLinkPopoverRect(null);
+      return;
+    }
+    const activeKey = cellKey(selection.start.row, selection.start.col);
+    const updatePosition = () => {
+      const td = container.querySelector(`[data-cell="${activeKey}"]`) as HTMLElement | null;
+      if (!td) {
+        setLinkPopoverRect(null);
+        return;
+      }
+      const cRect = container.getBoundingClientRect();
+      const tRect = td.getBoundingClientRect();
+      const visible =
+        tRect.bottom > cRect.top + 28 &&
+        tRect.top < cRect.bottom &&
+        tRect.right > cRect.left + ROW_HEADER_WIDTH &&
+        tRect.left < cRect.right;
+      if (!visible) {
+        setLinkPopoverRect(null);
+        return;
+      }
+      const popoverH = 38;
+      const spaceBelow = window.innerHeight - tRect.bottom;
+      const placement: 'below' | 'above' = spaceBelow < popoverH + 20 && tRect.top > popoverH + 20 ? 'above' : 'below';
+      const top = placement === 'below' ? tRect.bottom + 4 : tRect.top - popoverH - 4;
+      const maxLeft = Math.max(8, window.innerWidth - 316);
+      const left = Math.min(Math.max(8, tRect.left), maxLeft);
+      setLinkPopoverRect({ top, left, placement });
+    };
+
+    updatePosition();
+    container.addEventListener('scroll', updatePosition, { passive: true });
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      container.removeEventListener('scroll', updatePosition);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [activeCellLink, selection.start.row, selection.start.col, sheet.colWidths, sheet.rowHeights]);
 
   const headerH = isTouch ? 34 : 28;
   const defaultRowH = isTouch ? 36 : DEFAULT_ROW_HEIGHT;
@@ -2265,6 +2368,10 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                   const dropdownPreset = dropdownOpt
                     ? getDropdownColorPreset(dropdownOpt.color)
                     : undefined;
+                  const cellLink =
+                    !isEditing && !isTableHeaderCell && !dropdownPreset
+                      ? resolveCellLink(cell, display, sheet, evaluated, workbook, evalCache)
+                      : null;
                   const showDropdownTrigger = Boolean(
                     cellDropdown && onOpenCellDropdown && !isFilterHeaderCell && !isPickingRange,
                   );
@@ -2286,7 +2393,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         ? `${display || colIndexToLetter(c)} — Calculated field (formula carries down automatically)`
                         : cellDropdown
                           ? `${cellDropdown.name}${display ? `: ${display}` : ''} — click arrow to choose`
-                          : temporalHint;
+                          : cellLink
+                            ? `${cellLink.url} — click link to open`
+                            : temporalHint;
 
                   const cellComment = comments?.[k];
                   const hasOpenComment = Boolean(cellComment && !cellComment.resolved && cellComment.messages.length > 0);
@@ -2635,6 +2744,37 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                                 >
                                   {display}
                                 </span>
+                              ) : cellLink && display !== '' ? (
+                                <a
+                                  href={cellLink.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onMouseDown={(e) => {
+                                    if (!isPickingRange && !isFormulaMode) e.stopPropagation();
+                                  }}
+                                  onTouchStart={(e) => {
+                                    if (!isPickingRange && !isFormulaMode) e.stopPropagation();
+                                  }}
+                                  onDoubleClick={(e) => {
+                                    if (!isPickingRange && !isFormulaMode) e.stopPropagation();
+                                  }}
+                                  onClick={(e) => {
+                                    if (isPickingRange || isFormulaMode) {
+                                      e.preventDefault();
+                                      return;
+                                    }
+                                    e.stopPropagation();
+                                  }}
+                                  className="inline max-w-full underline decoration-1 underline-offset-2 hover:opacity-80 cursor-pointer"
+                                  style={{
+                                    color:
+                                      cf?.color ||
+                                      cellColor ||
+                                      'var(--fs-link-color, #0369a1)',
+                                  }}
+                                >
+                                  {display}
+                                </a>
                               ) : (
                                 display
                               )}
@@ -3238,6 +3378,71 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
             onChartContextMenu={onChartContextMenu}
           />
         )}
+
+      {activeCellLink && linkPopoverRect && (
+        <div
+          role="toolbar"
+          aria-label="Cell link actions"
+          style={{ top: linkPopoverRect.top, left: linkPopoverRect.left }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-40 flex max-w-[308px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 shadow-lg"
+        >
+          <a
+            href={activeCellLink.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`Open ${activeCellLink.url}`}
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-xs font-medium hover:bg-slate-100 hover:underline truncate"
+            style={{ color: 'var(--fs-link-color, #0369a1)' }}
+          >
+            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{activeCellLink.url}</span>
+          </a>
+          <div className="h-4 w-px bg-slate-200 shrink-0" />
+          <button
+            type="button"
+            title={copiedLinkUrl === activeCellLink.url ? 'Copied' : 'Copy link'}
+            aria-label="Copy link"
+            onClick={() => {
+              void navigator.clipboard?.writeText(activeCellLink.url).catch(() => {});
+              setCopiedLinkUrl(activeCellLink.url);
+              if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+              copyTimerRef.current = window.setTimeout(() => setCopiedLinkUrl(null), 1500);
+            }}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+          >
+            {copiedLinkUrl === activeCellLink.url ? (
+              <Check className="h-3.5 w-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+          </button>
+          {onEditLink && (
+            <button
+              type="button"
+              title="Edit link"
+              aria-label="Edit link"
+              onClick={() => onEditLink(selection.start)}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onRemoveLink && activeCellLink.source !== 'auto' && (
+            <button
+              type="button"
+              title="Remove link"
+              aria-label="Remove link"
+              onClick={() => onRemoveLink(selection.start)}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-600 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+            >
+              <Unlink className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Subtle expand controls at bottom of sheet */}
       <div className="sticky left-0 flex items-center gap-3 px-4 py-3 text-xs text-slate-500 border-t border-slate-100 bg-slate-50/70">
