@@ -31,7 +31,7 @@ const ROOT_HANDLE_KEY = 'local-root-dir';
 const LAST_OPENED_KEY = 'last-opened-file';
 const VFS_SEEDED_KEY = 'vfs-seeded';
 const VFS_STARTER_VERSION_KEY = 'vfs-starter-version';
-const STARTER_VERSION = 3;
+const STARTER_VERSION = 6;
 
 interface VfsRecord {
   path: string;

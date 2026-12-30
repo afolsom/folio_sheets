@@ -300,15 +300,15 @@ function buildStartHereSheet(): SheetData {
     F4: { raw: 'Tax Rate (Named)', style: { bold: true, bg: '#F8FAFC', color: '#475569', borders: { top: '#CBD5E1', left: '#CBD5E1', right: '#CBD5E1' } } },
 
     A5: {
-      raw: '=SUM(OrderGrossSales)',
+      raw: '=SUM(SalesOrders[GrossSales])',
       style: { bold: true, numFormat: 'currency', decimals: 0, bg: '#ECFDF5', color: '#065F46', borders: { bottom: '#0D6E52', left: '#CBD5E1', right: '#CBD5E1' } },
     },
     B5: {
-      raw: '=SUM(OrderProfit)',
+      raw: '=SUM(SalesOrders[Profit])',
       style: { bold: true, numFormat: 'currency', decimals: 0, bg: '#F0F9FF', color: '#075985', borders: { bottom: '#0284C7', left: '#CBD5E1', right: '#CBD5E1' } },
     },
     C5: {
-      raw: '=IF(SUM(OrderGrossSales)>0,SUM(OrderProfit)/SUM(OrderGrossSales),0)',
+      raw: '=IF(SUM(SalesOrders[GrossSales])>0,SUM(SalesOrders[Profit])/SUM(SalesOrders[GrossSales]),0)',
       style: { bold: true, numFormat: 'percent', decimals: 1, bg: '#FFFBEB', color: '#92400E', borders: { bottom: '#D97706', left: '#CBD5E1', right: '#CBD5E1' } },
     },
     D5: {
@@ -316,7 +316,7 @@ function buildStartHereSheet(): SheetData {
       style: { bold: true, numFormat: 'currency', decimals: 0, bg: '#FFFFFF', color: '#0F172A', borders: { bottom: '#94A3B8', left: '#CBD5E1', right: '#CBD5E1' } },
     },
     E5: {
-      raw: '=IF(RevenueTarget>0,SUM(OrderGrossSales)/RevenueTarget,0)',
+      raw: '=IF(RevenueTarget>0,SUM(SalesOrders[GrossSales])/RevenueTarget,0)',
       style: { bold: true, numFormat: 'percent', decimals: 1, bg: '#ECFDF5', color: '#065F46', borders: { bottom: '#0D6E52', left: '#CBD5E1', right: '#CBD5E1' } },
     },
     F5: {
@@ -324,7 +324,7 @@ function buildStartHereSheet(): SheetData {
       style: { bold: true, numFormat: 'percent', decimals: 2, bg: '#FFFFFF', color: '#0F172A', borders: { bottom: '#94A3B8', left: '#CBD5E1', right: '#CBD5E1' } },
     },
     A6: {
-      raw: 'These summary cards read live values using workbook Named Ranges (OrderGrossSales, OrderProfit, RevenueTarget, TaxRate).',
+      raw: 'These summary cards combine structured table references (SalesOrders[GrossSales], SalesOrders[Profit]) with workbook Named Ranges (RevenueTarget, TaxRate) so they stay accurate when refreshed.',
       style: { italic: true, color: '#64748B' },
     },
 
@@ -376,7 +376,7 @@ function buildStartHereSheet(): SheetData {
     {
       target: 'Analysis tab',
       feature: 'Pivots, Charts & CF',
-      action: 'Click a pivot cell to edit fields, drag/resize floating charts, and inspect color-scale & data-bar rules.',
+      action: 'To edit pivot fields, right-click a pivot cell and choose Edit pivot…, or select a pivot cell and click the Pivot table button in the top toolbar. Also drag/resize charts and inspect CF rules.',
       status: 'Not Started',
       priority: 'Must Try',
       note: 'Try changing Y-axis bounds',
@@ -502,7 +502,7 @@ function buildStartHereSheet(): SheetData {
       9: 40,
       10: 40,
       11: 44,
-      12: 44,
+      12: 58,
       13: 40,
       14: 44,
       15: 44,
@@ -634,31 +634,29 @@ function buildSalesDataSheet(): SheetData {
 
   // Totals row at row index SEED_ORDERS.length + 1 (row 38)
   const totalsRowIdx = SEED_ORDERS.length + 1;
-  const lastDataExcelRow = SEED_ORDERS.length + 1;
-  const totalsExcelRow = totalsRowIdx + 1;
   cells[cellKey(totalsRowIdx, 0)] = { raw: 'Total', style: { bold: true } };
   cells[cellKey(totalsRowIdx, 7)] = {
-    raw: `=SUM(H2:H${lastDataExcelRow})`,
+    raw: '=SUM(SalesOrders[Qty])',
     style: { bold: true, numFormat: 'integer' },
   };
   cells[cellKey(totalsRowIdx, 11)] = {
-    raw: `=SUM(L2:L${lastDataExcelRow})`,
+    raw: '=SUM(SalesOrders[GrossSales])',
     style: { bold: true, numFormat: 'currency', decimals: 2 },
   };
   cells[cellKey(totalsRowIdx, 12)] = {
-    raw: `=SUM(M2:M${lastDataExcelRow})`,
+    raw: '=SUM(SalesOrders[TotalCost])',
     style: { bold: true, numFormat: 'currency', decimals: 2 },
   };
   cells[cellKey(totalsRowIdx, 13)] = {
-    raw: `=SUM(N2:N${lastDataExcelRow})`,
+    raw: '=SUM(SalesOrders[Profit])',
     style: { bold: true, numFormat: 'currency', decimals: 2 },
   };
   cells[cellKey(totalsRowIdx, 14)] = {
-    raw: `=IF(L${totalsExcelRow}>0,N${totalsExcelRow}/L${totalsExcelRow},0)`,
+    raw: '=IF(SUM(SalesOrders[GrossSales])>0,SUM(SalesOrders[Profit])/SUM(SalesOrders[GrossSales]),0)',
     style: { bold: true, numFormat: 'percent', decimals: 1 },
   };
   cells[cellKey(totalsRowIdx, 15)] = {
-    raw: `=SUM(P2:P${lastDataExcelRow})`,
+    raw: '=SUM(SalesOrders[EstTax])',
     style: { bold: true, numFormat: 'currency', decimals: 2 },
   };
 
@@ -672,7 +670,7 @@ function buildSalesDataSheet(): SheetData {
     style: { wrap: true, color: '#334155', bg: '#F8FAFC' },
   };
   cells.R4 = {
-    raw: 'Columns L–P are calculated fields that carry down automatically on refresh. EstTax uses the TaxRate named range.',
+    raw: 'Columns L–P are calculated fields that carry down automatically on refresh. EstTax uses the TaxRate named range, and the Totals row uses structured SalesOrders[...] references so sums stay accurate when the table resizes.',
     style: { wrap: true, color: '#334155', bg: '#F8FAFC' },
   };
 
@@ -985,7 +983,7 @@ function buildAnalysisSheet(): SheetData {
       style: { bold: true, bg: '#0D6E52', color: '#FFFFFF' },
     },
     A2: {
-      raw: 'Powered live by the SQL-linked SalesOrders table. Click any pivot cell to customize fields, or edit/resize the floating charts on the right.',
+      raw: 'Powered live by the SQL-linked SalesOrders table. To edit pivot fields, right-click a pivot cell and choose Edit pivot…, or select a pivot cell and click the Pivot table button in the top toolbar. Drag or resize the charts on the right.',
       style: { italic: true, bg: '#ECFDF5', color: '#065F46', wrap: true },
     },
     A4: {
@@ -1046,7 +1044,7 @@ function buildAnalysisSheet(): SheetData {
     colCount: 22,
     frozenRows: 0,
     colWidths: { 0: 132, 1: 112, 2: 112, 3: 112, 4: 112, 5: 116 },
-    rowHeights: { 0: 34, 1: 36 },
+    rowHeights: { 0: 34, 1: 48 },
     merges: [
       { minRow: 0, maxRow: 0, minCol: 0, maxCol: 5 },
       { minRow: 1, maxRow: 1, minCol: 0, maxCol: 5 },
@@ -2054,20 +2052,6 @@ export function createStarterTutorialWorkbook(): WorkbookData {
       sheetId: ASSUMPTIONS_SHEET_ID,
       range: { minRow: 9, maxRow: 12, minCol: 0, maxCol: 1 },
       comment: 'Lookup table of target sales by region.',
-    },
-    {
-      id: 'nr-order-gross',
-      name: 'OrderGrossSales',
-      sheetId: SALES_SHEET_ID,
-      range: { minRow: 1, maxRow: SEED_ORDERS.length, minCol: 11, maxCol: 11 },
-      comment: 'All GrossSales calculated values in the SalesOrders table.',
-    },
-    {
-      id: 'nr-order-profit',
-      name: 'OrderProfit',
-      sheetId: SALES_SHEET_ID,
-      range: { minRow: 1, maxRow: SEED_ORDERS.length, minCol: 13, maxCol: 13 },
-      comment: 'All Profit calculated values in the SalesOrders table.',
     },
   ];
 
