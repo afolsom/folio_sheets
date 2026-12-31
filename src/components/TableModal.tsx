@@ -396,41 +396,26 @@ export const TableModal: React.FC<TableModalProps> = ({
     return map;
   }, [selectedEntry, tab, inputFields, workbook.dropdowns]);
 
-  const distinctOptionsByCol = useMemo(() => {
+  const dropdownOptionsByCol = useMemo(() => {
     const map: Record<number, string[]> = {};
     if (!selectedEntry || tab !== 'add-row') return map;
     for (const field of inputFields) {
-      const existingValues = getDistinctFieldValues(
-        selectedEntry.table,
-        selectedEntry.sheet,
-        field.col,
-        selectedEvaluated,
-      );
       const colDropdown = boundDropdownByCol[field.col];
-      if (!colDropdown || colDropdown.options.length === 0) {
-        map[field.col] = existingValues;
-        continue;
-      }
+      if (!colDropdown || colDropdown.options.length === 0) continue;
       const seen = new Set<string>();
-      const merged: string[] = [];
+      const list: string[] = [];
       for (const opt of colDropdown.options) {
         const label = opt.label.trim();
         if (!label) continue;
         const key = label.toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
-        merged.push(label);
+        list.push(label);
       }
-      for (const val of existingValues) {
-        const key = val.trim().toLowerCase();
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        merged.push(val);
-      }
-      map[field.col] = merged;
+      if (list.length > 0) map[field.col] = list;
     }
     return map;
-  }, [selectedEntry, tab, inputFields, selectedEvaluated, boundDropdownByCol]);
+  }, [selectedEntry, tab, inputFields, boundDropdownByCol]);
 
   if (!open) return null;
 
@@ -879,10 +864,10 @@ export const TableModal: React.FC<TableModalProps> = ({
                   )}
                   {inputFields.map((field, idx) => {
                     const boundDropdown = boundDropdownByCol[field.col];
-                    const options = distinctOptionsByCol[field.col] ?? [];
-                    const hasOptions = options.length > 0;
+                    const options = dropdownOptionsByCol[field.col] ?? [];
+                    const hasDropdown = Boolean(boundDropdown && options.length > 0);
                     const forceText = Boolean(customTextModeCols[field.col]);
-                    const useDropdown = (hasOptions || Boolean(boundDropdown)) && !forceText;
+                    const useDropdown = hasDropdown && !forceText;
                     const currentVal = rowValues[field.col] ?? '';
                     const isConfigOpen = dropdownConfigCol === field.col;
                     const isCreating = creatingDropdownForCol === field.col;
@@ -934,12 +919,12 @@ export const TableModal: React.FC<TableModalProps> = ({
                                 </span>
                               </button>
                             )}
-                            {hasOptions && (
+                            {hasDropdown && (
                               <span className="text-[10px] text-slate-400 tabular-nums">
-                                {options.length} {boundDropdown ? 'options' : 'existing'}
+                                {options.length} {options.length === 1 ? 'option' : 'options'}
                               </span>
                             )}
-                            {(hasOptions || Boolean(boundDropdown)) && (
+                            {hasDropdown && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -950,7 +935,7 @@ export const TableModal: React.FC<TableModalProps> = ({
                                 }
                                 className="text-[11px] font-medium text-[#0D6E52] hover:underline cursor-pointer"
                               >
-                                {useDropdown ? 'Type custom' : boundDropdown ? 'Use dropdown' : 'Choose existing'}
+                                {useDropdown ? 'Type custom' : 'Use dropdown'}
                               </button>
                             )}
                           </div>
@@ -1056,7 +1041,16 @@ export const TableModal: React.FC<TableModalProps> = ({
                                     onClick={() => {
                                       setCreatingDropdownForCol(field.col);
                                       setNewDropdownName(field.name);
-                                      setNewDropdownOptionsText(options.join(', '));
+                                      const seedOptions =
+                                        options.length > 0
+                                          ? options
+                                          : getDistinctFieldValues(
+                                              selectedEntry.table,
+                                              selectedEntry.sheet,
+                                              field.col,
+                                              selectedEvaluated,
+                                            );
+                                      setNewDropdownOptionsText(seedOptions.join(', '));
                                     }}
                                     className="flex w-full items-center gap-1.5 rounded-md border border-dashed border-[#0D6E52]/40 bg-white/70 px-2 py-1.5 text-left text-[11.5px] font-medium text-[#0D6E52] hover:bg-[#ECFDF5] cursor-pointer"
                                   >
@@ -1180,9 +1174,7 @@ export const TableModal: React.FC<TableModalProps> = ({
                             className="h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-base sm:text-xs text-slate-900 focus:border-[#0D6E52] focus:outline-none focus:ring-1 focus:ring-[#0D6E52]/30"
                           >
                             <option value="">
-                              {boundDropdown
-                                ? `— Select ${boundDropdown.name} —`
-                                : '— Select existing value —'}
+                              {`— Select ${boundDropdown?.name ?? field.name} —`}
                             </option>
                             {options.map((opt) => (
                               <option key={opt} value={opt}>
@@ -1211,7 +1203,7 @@ export const TableModal: React.FC<TableModalProps> = ({
                               if (rowError) setRowError(null);
                             }}
                             placeholder={
-                              hasOptions
+                              hasDropdown
                                 ? `Enter new ${field.name} value…`
                                 : `Enter ${field.name}…`
                             }

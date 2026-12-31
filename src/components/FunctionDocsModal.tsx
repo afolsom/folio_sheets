@@ -51,7 +51,7 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Turn any range into a named table with form-based row entry, dropdown value lists, and automatic expansion.',
     steps: [
       'Click the Table button in the toolbar (or Data Entry in the sidebar) to create a table via form or convert the selected cell range.',
-      'Use Add Row to enter records cleanly. Columns with existing values automatically present a dropdown so entries stay consistent—switch to "Type custom" anytime to add a new value.',
+      'Use Add Row to enter records cleanly. Fields linked to a dropdown show a dropdown picker (switch to "Type custom" anytime), while regular fields accept manual entry directly.',
       'Use Add Field to append a column, or click inside a table header row and press the small + button on its right edge to quickly add a column right on the sheet.',
       'Open Manage to rename tables (which updates structured formula references across all sheets), adjust range, change styles, toggle banded rows or totals, or convert back to a normal range.',
     ],

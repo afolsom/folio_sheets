@@ -109,7 +109,7 @@ export const DataEntryModal: React.FC<DataEntryModalProps> = ({
               </div>
               <h3 className="text-sm font-semibold text-slate-900">Table Forms</h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                Enter rows with a clean form, dropdowns of existing values, and automatic calculated
+                Enter rows with a clean form, column dropdowns, and automatic calculated
                 formulas.
               </p>
             </div>
