@@ -326,6 +326,57 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     ],
   },
   {
+    id: 'view-options',
+    title: 'View Options (Gridlines, Headers, Zoom & Sidebar)',
+    category: 'Editing',
+    summary:
+      'Customize your spreadsheet workspace from the View menu on the first toolbar row.',
+    steps: [
+      'Click View on the first toolbar row (next to Freeze) to open the view options menu.',
+      'Use the − / + controls, click the percentage readout to reset to 100%, or pick a quick preset (75%, 100%, 125%, or 150%) to zoom the grid from 50% to 200%.',
+      'Toggle Gridlines and Row & column headers for the active sheet, show or hide the Formula bar or Files sidebar, or click Reset to restore defaults.',
+    ],
+    tips: [
+      'Gridlines and header visibility are saved per sheet in your workbook—explicit cell borders, table borders, and frozen dividers remain visible when gridlines are hidden.',
+      'Zoom and formula bar visibility preferences are remembered automatically across sessions, and dragging or resizing cells, charts, and text boxes stays aligned at every zoom level.',
+    ],
+  },
+  {
+    id: 'floating-text-boxes',
+    title: 'Floating Text Boxes',
+    category: 'Visuals',
+    summary:
+      'Add free-floating, draggable, and resizable rich-text notes directly onto any worksheet and copy them across tabs.',
+    steps: [
+      'Click Text Box on the second toolbar row (next to Pivot) to insert a floating text box onto the current worksheet.',
+      'Type and format text with bold, italic, underline, strikethrough, headings (H1/H2), bullet or numbered lists, font size, alignment, vertical alignment, text color, background tint, and an editable title.',
+      'Drag the header bar to reposition the text box and drag the bottom-right corner handle to resize it.',
+      'Select a text box and press Ctrl/⌘+C (or use the copy button / right-click menu) to copy it, then press Ctrl/⌘+V or right-click → Paste text box on any sheet in your workbook. You can also cut, duplicate, and delete with full undo/redo.',
+    ],
+    tips: [
+      'Floating text boxes are saved inside your .lgrid.json workbook and cloned automatically with fresh IDs when duplicating a sheet.',
+      'While you are actively editing text inside a box, copy/paste and arrow keys operate strictly on the text rather than the underlying grid.',
+    ],
+  },
+  {
+    id: 'sheet-range-protection',
+    title: 'Sheet, Range & Workbook Protection',
+    category: 'Editing',
+    summary:
+      'Lock cell ranges, individual sheets, or the entire workbook to prevent accidental or unauthorized edits, with or without a password.',
+    steps: [
+      'To protect a range, select cells on the grid, right-click, and choose Protect range….',
+      'To protect an entire sheet or the whole workbook, right-click any sheet tab at the bottom and choose Protect sheet… or Protect workbook….',
+      'Click Protect on the second toolbar row at any time to view all rules, add new locks, edit notes or passwords, temporarily unlock/re-lock, or remove protections.',
+      'Optionally add a label, warning note, and check "Require a password to unlock or remove" to protect the rule with a password.',
+    ],
+    tips: [
+      'Passwords are stored as salted SHA-256 hashes inside the workbook—never as plain text.',
+      'Protected sheet tabs display a small lock icon. Attempting to edit, clear, paste, move, format, sort, insert/delete rows or columns, modify text boxes, or rename/delete/reorder locked content opens an unlock prompt.',
+      'When a protection rule is unlocked, it stays in the Protect manager so you can re-lock it later in one click without re-entering its password.',
+    ],
+  },
+  {
     id: 'conditional-formatting',
     title: 'Conditional Formatting',
     category: 'Formatting',

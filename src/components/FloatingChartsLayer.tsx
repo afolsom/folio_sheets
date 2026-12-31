@@ -24,6 +24,8 @@ interface FloatingChartsLayerProps {
   evalCache?: Map<string, Record<string, EvalValue>>;
   /** When true (e.g. range picking), charts fade slightly and let pointer clicks pass through to cells */
   disabled?: boolean;
+  /** Grid CSS zoom multiplier (e.g. 1 = 100%, 1.25 = 125%) so drags track the cursor 1:1 */
+  zoom?: number;
   selectedChartId: string | null;
   onSelectChart: (chartId: string) => void;
   onEditChart: (chartId: string) => void;
@@ -328,6 +330,7 @@ export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
   workbook,
   evalCache,
   disabled = false,
+  zoom = 1,
   selectedChartId,
   onSelectChart,
   onEditChart,
@@ -341,6 +344,8 @@ export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const dragRef = useRef<ActiveDragState | null>(null);
   dragRef.current = drag;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom > 0 ? zoom : 1;
   const commitRef = useRef(onCommitChartLayout);
   commitRef.current = onCommitChartLayout;
 
@@ -352,8 +357,9 @@ export const FloatingChartsLayer: React.FC<FloatingChartsLayerProps> = ({
       const active = dragRef.current;
       if (!active || e.pointerId !== active.pointerId) return;
       e.preventDefault();
-      const dx = e.clientX - active.startClientX;
-      const dy = e.clientY - active.startClientY;
+      const scale = zoomRef.current;
+      const dx = (e.clientX - active.startClientX) / scale;
+      const dy = (e.clientY - active.startClientY) / scale;
       const next =
         active.mode === 'move'
           ? clampChartLayout({

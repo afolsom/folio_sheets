@@ -520,6 +520,12 @@ export interface DashboardConfig {
   filters?: DashboardTableFilter[];
 }
 
+export interface SheetTextBox {
+  id: string;
+  textBox: DashboardTextBox;
+  layout: ChartLayout;
+}
+
 export interface SheetData {
   id: string;
   name: string;
@@ -530,9 +536,12 @@ export interface SheetData {
   rowHeights: Record<number, number>;
   frozenRows: number;
   frozenCols?: number;
+  showGridlines?: boolean;
+  showHeaders?: boolean;
   sqlSource?: SheetSqlSource;
   autoFilter?: SheetAutoFilter;
   charts?: SheetChart[];
+  textBoxes?: SheetTextBox[];
   merges?: NormalizedRange[];
   tables?: SheetTable[];
   pivots?: SheetPivotTable[];
@@ -661,6 +670,33 @@ export interface CustomDataEntryForm {
   updatedAt: string;
 }
 
+export type ProtectionScope = 'workbook' | 'sheet' | 'range';
+
+export interface SheetProtectionPassword {
+  algorithm: 'sha256';
+  salt: string;
+  hash: string;
+}
+
+export interface ProtectionRule {
+  id: string;
+  scope: ProtectionScope;
+  /** Optional display label (e.g. "Summary totals") */
+  label?: string;
+  /** Target sheet ID when scope is 'sheet' or 'range' */
+  sheetId?: string;
+  /** Target cell range when scope is 'range' */
+  range?: NormalizedRange;
+  /** Optional note shown when an edit is blocked */
+  note?: string;
+  /** True when the protection is actively enforced; false when temporarily unlocked */
+  enabled: boolean;
+  /** Optional salted SHA-256 password hash; omit for passwordless protection */
+  password?: SheetProtectionPassword;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WorkbookData {
   format: 'ledgergrid';
   version: 1;
@@ -673,6 +709,8 @@ export interface WorkbookData {
   namedRanges?: NamedRange[];
   /** Reusable custom data entry forms spanning one or more structured tables */
   customForms?: CustomDataEntryForm[];
+  /** Optional edit-protection rules covering the workbook, individual sheets, or cell ranges */
+  protections?: ProtectionRule[];
 }
 
 export interface CellAddress {

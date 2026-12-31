@@ -26,6 +26,7 @@ import {
   LayoutDashboard,
   Link2,
   ListPlus,
+  Lock,
   Maximize2,
   Menu,
   Merge,
@@ -47,6 +48,7 @@ import {
   SaveAll,
   Scissors,
   Share2,
+  Shield,
   Split,
   Sun,
   Table2,
@@ -60,6 +62,13 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { CellCommentPopover, CommentHoverCard } from './components/CellCommentPopover';
 import { CellDropdownPopover } from './components/CellDropdownPopover';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
+import { createDefaultDashboardTextBox } from './components/DashboardTextBoxCard';
+import { clampTextBoxLayout } from './components/FloatingTextBoxesLayer';
+import {
+  ProtectionModal,
+  UnlockProtectionModal,
+  type ProtectionModalInitialRequest,
+} from './components/ProtectionModal';
 import type { DropdownFromRangeCommitPayload } from './components/DropdownFromRangeModal';
 import { FileSidebar } from './components/FileSidebar';
 import { FilterPopover } from './components/FilterPopover';
@@ -322,16 +331,19 @@ import type {
   EvalValue,
   NamedRange,
   CustomDataEntryForm,
+  DashboardTextBox,
   NormalizedRange,
   NumberFormatType,
   OpenDocument,
   PivotSource,
+  ProtectionRule,
   SelectionRange,
   SheetChart,
   SheetData,
   SheetPivotTable,
   SheetSqlSource,
   SheetTable,
+  SheetTextBox,
   StorageBackend,
   TableCalculatedField,
   TableMetric,
@@ -340,6 +352,17 @@ import type {
   WorkspaceEntry,
 } from './spreadsheet/types';
 import { buildCustomFormSubmissionPayloads } from './spreadsheet/customFormUtils';
+import {
+  countActiveProtections,
+  findActiveCellProtection,
+  findActiveRangeProtection,
+  findActiveSheetProtection,
+  findActiveWorkbookProtection,
+  findExactRangeProtection,
+  findSheetOnlyProtection,
+  formatProtectionTargetLabel,
+  isSheetTabProtected,
+} from './spreadsheet/protectionUtils';
 import {
   NEW_SHEET_DEST_ID,
   checkPivotDestinationOverlap,
@@ -493,6 +516,24 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   );
+  const [gridZoom, setGridZoom] = useState<number>(() => {
+    if (typeof window === 'undefined') return 100;
+    try {
+      const saved = Number(window.localStorage.getItem('foliosheets-grid-zoom'));
+      if (Number.isFinite(saved) && saved >= 50 && saved <= 200) return Math.round(saved);
+    } catch {
+      // ignore storage errors
+    }
+    return 100;
+  });
+  const [showFormulaBar, setShowFormulaBar] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return window.localStorage.getItem('foliosheets-show-formula-bar') !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [isInitializing, setIsInitializing] = useState(true);
   const [showHome, setShowHome] = useState(true);
 
@@ -591,10 +632,27 @@ export default function App() {
       | { kind: 'row-header'; row: number }
       | { kind: 'corner' }
       | { kind: 'sheet-tab'; sheetId: string }
-      | { kind: 'chart'; chartId: string };
+      | { kind: 'chart'; chartId: string }
+      | { kind: 'textbox'; textBoxId: string };
   } | null>(null);
   const [selectedChartId, setSelectedChartId] = useState<string | null>(null);
   const [editingChartId, setEditingChartId] = useState<string | null>(null);
+  const [selectedTextBoxId, setSelectedTextBoxId] = useState<string | null>(null);
+  const [editingTextBoxId, setEditingTextBoxId] = useState<string | null>(null);
+  const [textBoxClipboard, setTextBoxClipboard] = useState<{
+    sourceSheetId: string;
+    item: SheetTextBox;
+  } | null>(null);
+  const textBoxClipboardRef = useRef<{ sourceSheetId: string; item: SheetTextBox } | null>(null);
+  textBoxClipboardRef.current = textBoxClipboard;
+  const [protectionModalState, setProtectionModalState] = useState<{
+    open: boolean;
+    initialRequest: ProtectionModalInitialRequest | null;
+  }>({ open: false, initialRequest: null });
+  const [unlockPrompt, setUnlockPrompt] = useState<{
+    rule: ProtectionRule;
+    actionLabel: string;
+  } | null>(null);
   const [rangePickSession, setRangePickSession] = useState<RangePickSession | null>(null);
   const [pendingSheetChartDraft, setPendingSheetChartDraft] =
     useState<SheetChartDraftSnapshot | null>(null);
@@ -4116,6 +4174,268 @@ export default function App() {
     [updateActiveSheet],
   );
 
+  // --- Floating Text Boxes ---
+  const createTextBoxId = () =>
+    `tb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const deepCloneTextBox = (item: SheetTextBox, idOverride?: string, layoutOverride?: ChartLayout): SheetTextBox => {
+    const cloned = JSON.parse(JSON.stringify(item)) as SheetTextBox;
+    return {
+      ...cloned,
+      id: idOverride ?? createTextBoxId(),
+      layout: layoutOverride ? clampTextBoxLayout(layoutOverride) : clampTextBoxLayout(cloned.layout),
+    };
+  };
+
+  const handleSelectTextBox = useCallback((id: string | null) => {
+    setSelectedTextBoxId(id);
+    if (id !== null) {
+      setSelectedChartId(null);
+      setEditingTextBoxId((prev) => (prev && prev !== id ? null : prev));
+    } else {
+      setEditingTextBoxId(null);
+    }
+  }, []);
+
+  const handleStartEditTextBox = useCallback((id: string) => {
+    setSelectedChartId(null);
+    setSelectedTextBoxId(id);
+    setEditingTextBoxId(id);
+  }, []);
+
+  const handleStopEditTextBox = useCallback(() => {
+    setEditingTextBoxId(null);
+  }, []);
+
+  const protWorkbookRef = useRef<WorkbookData | null>(null);
+  protWorkbookRef.current = doc?.workbook ?? null;
+  const protSheetRef = useRef<SheetData | null>(null);
+  protSheetRef.current = activeSheet ?? null;
+
+  const guardWorkbookEdit = useCallback((actionLabel: string): boolean => {
+    const rule = findActiveWorkbookProtection(protWorkbookRef.current);
+    if (rule) {
+      setUnlockPrompt({ rule, actionLabel });
+      return false;
+    }
+    return true;
+  }, []);
+
+  const guardSheetEdit = useCallback((sheetId: string, actionLabel: string): boolean => {
+    const rule = findActiveSheetProtection(protWorkbookRef.current, sheetId);
+    if (rule) {
+      setUnlockPrompt({ rule, actionLabel });
+      return false;
+    }
+    return true;
+  }, []);
+
+  const guardCellEdit = useCallback((range: NormalizedRange, actionLabel: string): boolean => {
+    const curSheet = protSheetRef.current;
+    if (!curSheet) return false;
+    const rule = findActiveRangeProtection(protWorkbookRef.current, curSheet.id, range);
+    if (rule) {
+      setUnlockPrompt({ rule, actionLabel });
+      return false;
+    }
+    return true;
+  }, []);
+
+  const handleSaveProtections = useCallback(
+    (next: ProtectionRule[]) => {
+      updateWorkbook((wb) => {
+        if (next.length === 0) {
+          const copy: WorkbookData = { ...wb };
+          delete copy.protections;
+          return copy;
+        }
+        return { ...wb, protections: next };
+      });
+    },
+    [updateWorkbook],
+  );
+
+  const handleUnlockFromPrompt = useCallback(
+    (ruleId: string) => {
+      const targetRule = doc?.workbook.protections?.find((r) => r.id === ruleId);
+      updateWorkbook((wb) => ({
+        ...wb,
+        protections: (wb.protections ?? []).map((r) =>
+          r.id === ruleId ? { ...r, enabled: false, updatedAt: new Date().toISOString() } : r,
+        ),
+      }));
+      setUnlockPrompt(null);
+      if (targetRule && doc) {
+        showToast(`Unlocked ${formatProtectionTargetLabel(targetRule, doc.workbook.sheets)}`);
+      } else {
+        showToast('Unlocked protection');
+      }
+    },
+    [doc, updateWorkbook, showToast],
+  );
+
+  const handleOpenProtectionManager = useCallback(
+    (req: ProtectionModalInitialRequest = { mode: 'list' }) => {
+      setProtectionModalState({ open: true, initialRequest: req });
+    },
+    [],
+  );
+
+  const handleAddTextBox = useCallback(() => {
+    if (!activeSheet || activeSheet.dashboard) return;
+    if (!guardSheetEdit(activeSheet.id, 'add a text box on')) return;
+    const existing = activeSheet.textBoxes ?? [];
+    const maxZ = existing.reduce((m, t) => Math.max(m, t.layout.zIndex ?? 12), 12);
+    const offset = (existing.length % 6) * 24;
+    const sel = normalizeRange(selection);
+    const approxX = Math.max(56, Math.min(480, 56 + sel.minCol * 96 + offset));
+    const approxY = Math.max(48, Math.min(420, 48 + sel.minRow * 24 + offset));
+    const newItem: SheetTextBox = {
+      id: createTextBoxId(),
+      textBox: { ...createDefaultDashboardTextBox(), title: 'Text Box' },
+      layout: clampTextBoxLayout({ x: approxX, y: approxY, width: 320, height: 180, zIndex: maxZ + 1 }),
+    };
+    updateActiveSheet((s) => ({
+      ...s,
+      textBoxes: [...(s.textBoxes ?? []), newItem],
+    }));
+    setSelectedChartId(null);
+    setSelectedTextBoxId(newItem.id);
+    setEditingTextBoxId(newItem.id);
+    showToast('Added floating text box');
+  }, [activeSheet, selection, updateActiveSheet, showToast, guardSheetEdit]);
+
+  const handleUpdateTextBox = useCallback(
+    (id: string, next: DashboardTextBox) => {
+      if (activeSheet && !guardSheetEdit(activeSheet.id, 'edit text boxes on')) return;
+      updateActiveSheet((s) => {
+        const existing = s.textBoxes ?? [];
+        if (!existing.some((t) => t.id === id)) return s;
+        return {
+          ...s,
+          textBoxes: existing.map((t) => (t.id === id ? { ...t, textBox: next } : t)),
+        };
+      });
+    },
+    [activeSheet, guardSheetEdit, updateActiveSheet],
+  );
+
+  const handleCommitTextBoxLayout = useCallback(
+    (id: string, layout: ChartLayout) => {
+      if (activeSheet && !guardSheetEdit(activeSheet.id, 'move or resize text boxes on')) return;
+      const clamped = clampTextBoxLayout(layout);
+      updateActiveSheet((s) => {
+        const existing = s.textBoxes ?? [];
+        if (!existing.some((t) => t.id === id)) return s;
+        return {
+          ...s,
+          textBoxes: existing.map((t) => (t.id === id ? { ...t, layout: clamped } : t)),
+        };
+      });
+    },
+    [activeSheet, guardSheetEdit, updateActiveSheet],
+  );
+
+  const handleCopyTextBox = useCallback(
+    (id: string) => {
+      if (!activeSheet?.textBoxes) return;
+      const source = activeSheet.textBoxes.find((t) => t.id === id);
+      if (!source) return;
+      const cloned = deepCloneTextBox(source, source.id);
+      const payload = { sourceSheetId: activeSheet.id, item: cloned };
+      textBoxClipboardRef.current = payload;
+      setTextBoxClipboard(payload);
+      const plain = source.textBox.text || source.textBox.title || 'Text Box';
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(plain).catch(() => {});
+      }
+      showToast('Copied text box — paste on any sheet with Ctrl/⌘+V');
+    },
+    [activeSheet, showToast],
+  );
+
+  const handlePasteTextBox = useCallback(() => {
+    const clip = textBoxClipboardRef.current;
+    if (!clip || !activeSheet || activeSheet.dashboard) return;
+    if (!guardSheetEdit(activeSheet.id, 'paste text boxes onto')) return;
+    let pastedId: string | null = null;
+    const isSameSheet = clip.sourceSheetId === activeSheet.id;
+    updateActiveSheet((s) => {
+      const existing = s.textBoxes ?? [];
+      const maxZ = existing.reduce((m, t) => Math.max(m, t.layout.zIndex ?? 12), 12);
+      let nextX = clip.item.layout.x + (isSameSheet ? 28 : 0);
+      let nextY = clip.item.layout.y + (isSameSheet ? 28 : 0);
+      // Avoid stacking directly on top of an existing text box
+      while (existing.some((t) => Math.abs(t.layout.x - nextX) < 10 && Math.abs(t.layout.y - nextY) < 10)) {
+        nextX += 24;
+        nextY += 24;
+      }
+      const pasted = deepCloneTextBox(clip.item, createTextBoxId(), {
+        ...clip.item.layout,
+        x: nextX,
+        y: nextY,
+        zIndex: maxZ + 1,
+      });
+      pastedId = pasted.id;
+      return { ...s, textBoxes: [...existing, pasted] };
+    });
+    if (pastedId) {
+      setSelectedChartId(null);
+      setSelectedTextBoxId(pastedId);
+      setEditingTextBoxId(null);
+      showToast('Pasted text box');
+    }
+  }, [activeSheet, updateActiveSheet, showToast]);
+
+  const handleDuplicateTextBox = useCallback(
+    (id: string) => {
+      let clonedId: string | null = null;
+      updateActiveSheet((s) => {
+        const existing = s.textBoxes ?? [];
+        const source = existing.find((t) => t.id === id);
+        if (!source) return s;
+        const maxZ = existing.reduce((m, t) => Math.max(m, t.layout.zIndex ?? 12), 12);
+        const cloned = deepCloneTextBox(source, createTextBoxId(), {
+          ...source.layout,
+          x: source.layout.x + 28,
+          y: source.layout.y + 28,
+          zIndex: maxZ + 1,
+        });
+        clonedId = cloned.id;
+        return { ...s, textBoxes: [...existing, cloned] };
+      });
+      if (clonedId) {
+        setSelectedChartId(null);
+        setSelectedTextBoxId(clonedId);
+        setEditingTextBoxId(null);
+        showToast('Duplicated text box');
+      }
+    },
+    [updateActiveSheet, showToast],
+  );
+
+  const handleDeleteTextBox = useCallback(
+    (id: string) => {
+      if (activeSheet && !guardSheetEdit(activeSheet.id, 'delete text boxes on')) return;
+      updateActiveSheet((s) => {
+        const existing = s.textBoxes ?? [];
+        if (!existing.some((t) => t.id === id)) return s;
+        const next = existing.filter((t) => t.id !== id);
+        return { ...s, textBoxes: next.length > 0 ? next : undefined };
+      });
+      setSelectedTextBoxId((prev) => (prev === id ? null : prev));
+      setEditingTextBoxId((prev) => (prev === id ? null : prev));
+      showToast('Deleted text box');
+    },
+    [updateActiveSheet, showToast],
+  );
+
+  const handleTextBoxContextMenu = useCallback((e: React.MouseEvent, textBoxId: string) => {
+    setSelectedChartId(null);
+    setSelectedTextBoxId(textBoxId);
+    setContextMenu({ x: e.clientX, y: e.clientY, target: { kind: 'textbox', textBoxId } });
+  }, []);
+
   // --- Merge / Unmerge Cells ---
   const mergesRef = useRef<NormalizedRange[] | undefined>(activeSheet?.merges);
   mergesRef.current = activeSheet?.merges;
@@ -4236,6 +4556,7 @@ export default function App() {
   const handleToggleMerge = useCallback(() => {
     if (!activeSheet) return;
     const norm = normalizeRange(selection);
+    if (!guardCellEdit(norm, 'merge or unmerge cells in')) return;
     const overlapping = findOverlappingMerges(activeSheet.merges, norm);
 
     if (overlapping.length > 0) {
@@ -5620,6 +5941,14 @@ export default function App() {
   const startEdit = useCallback(
     (addr: CellAddress, initialValue?: string) => {
       if (!activeSheet) return;
+      if (
+        !guardCellEdit(
+          { minRow: addr.row, maxRow: addr.row, minCol: addr.col, maxCol: addr.col },
+          'edit',
+        )
+      ) {
+        return;
+      }
       const k = cellKey(addr.row, addr.col);
       const nextVal = initialValue !== undefined ? initialValue : activeSheet.cells[k]?.raw ?? '';
       clearFormulaPickState();
@@ -5630,7 +5959,7 @@ export default function App() {
       setEditingCell(addr);
       setEditValue(nextVal);
     },
-    [activeSheet, clearFormulaPickState],
+    [activeSheet, clearFormulaPickState, guardCellEdit],
   );
 
   const helperAnalysis = useMemo(() => {
@@ -5791,6 +6120,20 @@ export default function App() {
       const k = cellKey(editingCell.row, editingCell.col);
       const existing = activeSheet.cells[k];
       if ((existing?.raw ?? '') !== editValue) {
+        if (
+          !guardCellEdit(
+            {
+              minRow: editingCell.row,
+              maxRow: editingCell.row,
+              minCol: editingCell.col,
+              maxCol: editingCell.col,
+            },
+            'edit',
+          )
+        ) {
+          setEditingCell(null);
+          return;
+        }
         // Compute table extensions synchronously so toast never drops under React 19 batching
         const previewCells = { ...activeSheet.cells };
         const previewUpdated = buildCellData(
@@ -5999,6 +6342,9 @@ export default function App() {
     (updater: (prev: CellStyle | undefined) => CellStyle | undefined) => {
       if (!activeSheet) return;
       const targets = getTargetRanges();
+      for (const t of targets) {
+        if (!guardCellEdit(t, 'format cells in')) return;
+      }
       updateActiveSheet((sheet) => {
         const cells = { ...sheet.cells };
         for (const n of targets) {
@@ -6151,6 +6497,73 @@ export default function App() {
     },
     [activeSheet, showToast, updateActiveSheet],
   );
+  const handleToggleGridlines = useCallback(() => {
+    if (!activeSheet) return;
+    const nextVisible = activeSheet.showGridlines === false;
+    updateActiveSheet((s) => {
+      const next: SheetData = { ...s };
+      if (nextVisible) {
+        delete next.showGridlines;
+      } else {
+        next.showGridlines = false;
+      }
+      return next;
+    });
+  }, [activeSheet, updateActiveSheet]);
+  const handleToggleHeaders = useCallback(() => {
+    if (!activeSheet) return;
+    const nextVisible = activeSheet.showHeaders === false;
+    updateActiveSheet((s) => {
+      const next: SheetData = { ...s };
+      if (nextVisible) {
+        delete next.showHeaders;
+      } else {
+        next.showHeaders = false;
+      }
+      return next;
+    });
+  }, [activeSheet, updateActiveSheet]);
+  const handleToggleFormulaBar = useCallback(() => {
+    setShowFormulaBar((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('foliosheets-show-formula-bar', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => !prev);
+  }, []);
+  const handleSetGridZoom = useCallback((nextZoom: number) => {
+    const clamped = Math.max(50, Math.min(200, Math.round(nextZoom)));
+    setGridZoom(clamped);
+    try {
+      window.localStorage.setItem('foliosheets-grid-zoom', String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const handleResetView = useCallback(() => {
+    setGridZoom(100);
+    setShowFormulaBar(true);
+    try {
+      window.localStorage.setItem('foliosheets-grid-zoom', '100');
+      window.localStorage.setItem('foliosheets-show-formula-bar', 'true');
+    } catch {
+      // ignore storage errors
+    }
+    if (activeSheet && (activeSheet.showGridlines === false || activeSheet.showHeaders === false)) {
+      updateActiveSheet((s) => {
+        const next: SheetData = { ...s };
+        delete next.showGridlines;
+        delete next.showHeaders;
+        return next;
+      });
+    }
+  }, [activeSheet, updateActiveSheet]);
   const handleOpenTables = useCallback(
     () =>
       setTableModalState({
@@ -6406,6 +6819,14 @@ export default function App() {
   const handleMoveRange = useCallback(
     (src: NormalizedRange, destAnchor: CellAddress) => {
       if (!activeSheet || activeSheet.dashboard) return;
+      if (!guardCellEdit(src, 'move cells from')) return;
+      const destRange: NormalizedRange = {
+        minRow: destAnchor.row,
+        maxRow: destAnchor.row + (src.maxRow - src.minRow),
+        minCol: destAnchor.col,
+        maxCol: destAnchor.col + (src.maxCol - src.minCol),
+      };
+      if (!guardCellEdit(destRange, 'move cells into')) return;
       const res = moveSheetRange(activeSheet, src, destAnchor);
       if (!res.ok) {
         showToast(res.reason);
@@ -7052,6 +7473,9 @@ export default function App() {
   const clearSelectedCells = useCallback(() => {
     if (!activeSheet) return;
     const targets = getTargetRanges();
+    for (const n of targets) {
+      if (!guardCellEdit(n, 'clear cells in')) return;
+    }
     updateActiveSheet((sheet) => {
       const cells = { ...sheet.cells };
       for (const n of targets) {
@@ -7085,6 +7509,7 @@ export default function App() {
     async (isCut = false) => {
       if (!activeSheet) return;
       const n = normalizeRange(selection);
+      if (isCut && !guardCellEdit(n, 'cut cells from')) return;
       const lines: string[] = [];
       const clipCells: Array<Array<{ raw: string; dropdownId?: string; link?: string } | null>> = [];
       for (let r = n.minRow; r <= n.maxRow; r++) {
@@ -7108,6 +7533,10 @@ export default function App() {
       }
       const text = lines.join('\n');
       internalClipboardRef.current = { text, cells: clipCells };
+      if (textBoxClipboardRef.current) {
+        textBoxClipboardRef.current = null;
+        setTextBoxClipboard(null);
+      }
       try {
         await navigator.clipboard.writeText(text);
       } catch {
@@ -7133,6 +7562,20 @@ export default function App() {
       const rows = parseDelimited(text, text.includes('\t') ? '\t' : ',');
       const startR = selection.start.row;
       const startC = selection.start.col;
+      const maxCols = rows.reduce((m, rVals) => Math.max(m, rVals.length), 1);
+      if (
+        !guardCellEdit(
+          {
+            minRow: startR,
+            maxRow: startR + Math.max(0, rows.length - 1),
+            minCol: startC,
+            maxCol: startC + maxCols - 1,
+          },
+          'paste into',
+        )
+      ) {
+        return;
+      }
       updateActiveSheet((sheet) => {
         const cells = { ...sheet.cells };
         let maxPasteCols = 1;
@@ -7990,6 +8433,7 @@ export default function App() {
       ) {
         return;
       }
+      if (!guardCellEdit(target, 'autofill cells in')) return;
       updateActiveSheet((sheet) => {
         const cells = { ...sheet.cells };
         const srcH = src.maxRow - src.minRow + 1;
@@ -8068,6 +8512,7 @@ export default function App() {
 
   const insertRowAt = useCallback(
     (insertAt: number, count = 1) => {
+      if (activeSheet && !guardSheetEdit(activeSheet.id, 'insert rows on')) return;
       const n = Math.max(1, Math.floor(count));
       updateWorkbook((wb) => {
         const activeId = wb.activeSheetId;
@@ -8304,6 +8749,7 @@ export default function App() {
   const deleteRowsAt = useCallback(
     (rowsToDelete: number[]) => {
       if (!activeSheet) return;
+      if (!guardSheetEdit(activeSheet.id, 'delete rows on')) return;
       const validDesc = Array.from(new Set(rowsToDelete))
         .filter((r) => r >= 0 && r < activeSheet.rowCount)
         .sort((a, b) => b - a);
@@ -8533,6 +8979,7 @@ export default function App() {
 
   const insertColAt = useCallback(
     (insertAt: number, count = 1) => {
+      if (activeSheet && !guardSheetEdit(activeSheet.id, 'insert columns on')) return;
       const n = Math.max(1, Math.floor(count));
       updateWorkbook((wb) => {
         const activeId = wb.activeSheetId;
@@ -8741,6 +9188,7 @@ export default function App() {
   const deleteColsAt = useCallback(
     (colsToDelete: number[]) => {
       if (!activeSheet) return;
+      if (!guardSheetEdit(activeSheet.id, 'delete columns on')) return;
       const validDesc = Array.from(new Set(colsToDelete))
         .filter((c) => c >= 0 && c < activeSheet.colCount)
         .sort((a, b) => b - a);
@@ -9026,6 +9474,7 @@ export default function App() {
   const sortColAt = useCallback(
     (sortCol: number, asc: boolean) => {
       if (!activeSheet) return;
+      if (!guardSheetEdit(activeSheet.id, 'sort rows on')) return;
       const startRow = activeSheet.frozenRows > 0 ? activeSheet.frozenRows : 0;
 
       updateActiveSheet((sheet) => {
@@ -9273,12 +9722,19 @@ export default function App() {
         return;
       }
 
-      if (inInput || modal.type !== 'none' || openFilterMenu || openTableFormatMenu || editingCell) return;
+      if (inInput || target?.isContentEditable || modal.type !== 'none' || protectionModalState.open || Boolean(unlockPrompt) || openFilterMenu || openTableFormatMenu || editingCell || editingTextBoxId) return;
       if (!activeSheet) return;
 
-      if (e.key === 'Escape' && selectedChartId) {
+      if (e.key === 'Escape' && (selectedChartId || selectedTextBoxId)) {
         e.preventDefault();
         setSelectedChartId(null);
+        setSelectedTextBoxId(null);
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedTextBoxId && !editingTextBoxId) {
+        e.preventDefault();
+        handleDeleteTextBox(selectedTextBoxId);
         return;
       }
 
@@ -9327,11 +9783,20 @@ export default function App() {
       }
       if (mod && keyLower === 'c' && !e.shiftKey) {
         e.preventDefault();
+        if (selectedTextBoxId && !editingTextBoxId) {
+          handleCopyTextBox(selectedTextBoxId);
+          return;
+        }
         void copySelectionToClipboard(false);
         return;
       }
       if (mod && keyLower === 'x' && !e.shiftKey) {
         e.preventDefault();
+        if (selectedTextBoxId && !editingTextBoxId) {
+          handleCopyTextBox(selectedTextBoxId);
+          handleDeleteTextBox(selectedTextBoxId);
+          return;
+        }
         void copySelectionToClipboard(true);
         return;
       }
@@ -9655,7 +10120,10 @@ export default function App() {
       if (target?.closest?.('[data-split-pane="true"]')) return;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
       ) {
         return;
       }
@@ -9663,6 +10131,7 @@ export default function App() {
         showHome ||
         !activeSheet ||
         editingCell ||
+        editingTextBoxId ||
         modal.type !== 'none' ||
         Boolean(rangePickSession) ||
         functionDocsState.open ||
@@ -9670,12 +10139,19 @@ export default function App() {
         tableModalState.open ||
         dataEntryOpen ||
         customFormModalState.open ||
+        protectionModalState.open ||
+        Boolean(unlockPrompt) ||
         pivotModalState.open ||
         dropdownFromRangeState.open ||
         sendToSqliteState.open ||
         shareModalOpen ||
         sqliteOpen
       ) {
+        return;
+      }
+      if (textBoxClipboardRef.current && !activeSheet.dashboard) {
+        e.preventDefault();
+        handlePasteTextBox();
         return;
       }
       const text = e.clipboardData?.getData('text/plain');
@@ -10065,6 +10541,7 @@ export default function App() {
   // --- Sheet Tabs ---
   const handleAddSheet = () => {
     if (!doc) return;
+    if (!guardWorkbookEdit('add a sheet to')) return;
     const nextName = `Sheet ${doc.workbook.sheets.length + 1}`;
     const sheet = createEmptySheet(nextName);
     updateWorkbook((wb) => ({
@@ -10076,6 +10553,7 @@ export default function App() {
 
   const handleAddDashboard = useCallback(() => {
     if (!doc) return;
+    if (!guardWorkbookEdit('add a dashboard to')) return;
     const existingNames = new Set(doc.workbook.sheets.map((s) => s.name.toLowerCase()));
     let nextName = 'Dashboard';
     if (existingNames.has(nextName.toLowerCase())) {
@@ -10923,6 +11401,7 @@ export default function App() {
   const handleReorderSheet = useCallback(
     (dragId: string, targetId: string, side: 'before' | 'after') => {
       if (dragId === targetId) return;
+      if (!guardWorkbookEdit('reorder sheets in')) return;
       updateWorkbook((wb) => {
         const fromIdx = wb.sheets.findIndex((s) => s.id === dragId);
         const toIdx = wb.sheets.findIndex((s) => s.id === targetId);
@@ -11030,18 +11509,24 @@ export default function App() {
 
   const handleDeleteSheet = (sheetId: string) => {
     if (!doc || doc.workbook.sheets.length <= 1) return;
+    if (!guardSheetEdit(sheetId, 'delete')) return;
     updateWorkbook((wb) => {
       const remaining = wb.sheets.filter((s) => s.id !== sheetId);
-      return {
+      const nextProtections = wb.protections?.filter((p) => p.sheetId !== sheetId);
+      const copy: WorkbookData = {
         ...wb,
         sheets: remaining,
         activeSheetId: wb.activeSheetId === sheetId ? remaining[0].id : wb.activeSheetId,
       };
+      if (nextProtections && nextProtections.length > 0) copy.protections = nextProtections;
+      else delete copy.protections;
+      return copy;
     });
   };
 
   const handleDuplicateSheet = (sheetId: string) => {
     if (!doc) return;
+    if (!guardWorkbookEdit('duplicate a sheet in')) return;
     const source = doc.workbook.sheets.find((s) => s.id === sheetId);
     if (!source) return;
     const existingNames = new Set(doc.workbook.sheets.map((s) => s.name));
@@ -11182,6 +11667,11 @@ export default function App() {
       clone.charts = clone.charts.map((chart) =>
         cloneChartForSheetCopy(chart, source.id, newSheetId, tableIdMap, tableNameMap),
       );
+    }
+
+    // Clone every floating text box with a fresh ID.
+    if (clone.textBoxes && clone.textBoxes.length > 0) {
+      clone.textBoxes = clone.textBoxes.map((tb) => deepCloneTextBox(tb, createTextBoxId()));
     }
 
     // Clone inline dashboard pivot and chart widgets with fresh IDs (keeping active slots in sync with insights).
@@ -11355,7 +11845,12 @@ export default function App() {
 
   const handleFinishSheetRename = (sheetId: string) => {
     const trimmed = sheetRenameDraft.trim();
-    if (trimmed) {
+    const existing = doc?.workbook.sheets.find((s) => s.id === sheetId)?.name;
+    if (trimmed && trimmed !== existing) {
+      if (!guardSheetEdit(sheetId, 'rename')) {
+        setRenamingSheetId(null);
+        return;
+      }
       updateWorkbook((wb) => ({
         ...wb,
         sheets: wb.sheets.map((s) => (s.id === sheetId ? { ...s, name: trimmed } : s)),
@@ -12216,6 +12711,8 @@ export default function App() {
                 activePivotName={selectedCellPivot?.name ?? null}
                 pivotCount={workbookPivotCount}
                 onOpenPivot={handleOpenPivotToolbar}
+                textBoxCount={activeSheet.textBoxes?.length ?? 0}
+                onAddTextBox={handleAddTextBox}
                 dropdownCount={workbookDropdowns.length}
                 dropdownManagerOpen={dropdownManagerOpen}
                 onToggleDropdownManager={handleToggleDropdownManager}
@@ -12235,6 +12732,19 @@ export default function App() {
                   })
                 }
                 onOpenFunctionDocs={handleOpenDocsToolbar}
+                showGridlines={activeSheet.showGridlines !== false}
+                showHeaders={activeSheet.showHeaders !== false}
+                showFormulaBar={showFormulaBar}
+                sidebarOpen={sidebarOpen}
+                zoom={gridZoom}
+                onToggleGridlines={handleToggleGridlines}
+                onToggleHeaders={handleToggleHeaders}
+                onToggleFormulaBar={handleToggleFormulaBar}
+                onToggleSidebar={handleToggleSidebar}
+                onSetZoom={handleSetGridZoom}
+                onResetView={handleResetView}
+                protectionCount={countActiveProtections(doc?.workbook)}
+                onOpenProtections={() => handleOpenProtectionManager({ mode: 'list' })}
               />
               </div>
 
@@ -12354,6 +12864,7 @@ export default function App() {
                 )}
 
               {/* Formula Bar */}
+              {showFormulaBar && (
               <div
                 aria-disabled={Boolean(rangePickSession) || undefined}
                 className={`relative flex h-11 sm:h-9 shrink-0 items-center border-b border-slate-200 bg-white transition-opacity ${
@@ -12623,6 +13134,7 @@ export default function App() {
                   />
                 )}
               </div>
+              )}
 
               {/* Active Grid + Optional Docked Pivot Editor Drawer */}
               <div className="flex flex-1 min-h-0 overflow-hidden relative">
@@ -12691,6 +13203,17 @@ export default function App() {
                 onRowHeaderContextMenu={handleRowHeaderContextMenu}
                 onCornerContextMenu={handleCornerContextMenu}
                 onChartContextMenu={handleChartContextMenu}
+                selectedTextBoxId={selectedTextBoxId}
+                editingTextBoxId={editingTextBoxId}
+                onSelectTextBox={handleSelectTextBox}
+                onStartEditTextBox={handleStartEditTextBox}
+                onStopEditTextBox={handleStopEditTextBox}
+                onUpdateTextBox={handleUpdateTextBox}
+                onCopyTextBox={handleCopyTextBox}
+                onDuplicateTextBox={handleDuplicateTextBox}
+                onDeleteTextBox={handleDeleteTextBox}
+                onCommitTextBoxLayout={handleCommitTextBoxLayout}
+                onTextBoxContextMenu={handleTextBoxContextMenu}
                 onQuickAddTableColumn={handleQuickAddTableColumn}
                 dropdowns={workbookDropdowns}
                 onOpenCellDropdown={handleOpenCellDropdown}
@@ -12700,6 +13223,7 @@ export default function App() {
                 onEditLink={handleOpenLinkModal}
                 onRemoveLink={handleRemoveLink}
                 editSelectAllSeq={editSelectAllSeq}
+                zoom={gridZoom}
               />
               {commentsPanelOpen && (
                 <Suspense fallback={null}>
@@ -13113,6 +13637,12 @@ export default function App() {
                               <TableProperties className="h-3 w-3 shrink-0 opacity-80" />
                             ) : null}
                             {s.name}
+                            {isSheetTabProtected(doc.workbook, s.id) && (
+                              <Lock
+                                className="h-2.5 w-2.5 shrink-0 text-amber-600"
+                                aria-label="Protected sheet"
+                              />
+                            )}
                           </button>
                         )}
                         {active && doc.workbook.sheets.length > 1 && !renaming && !rangePickSession && (
@@ -13413,6 +13943,30 @@ export default function App() {
             onSelectSqliteEditor={() => setSqliteOpen(true)}
           />
         )}
+        {protectionModalState.open && doc && activeSheet && (
+          <ProtectionModal
+            open={protectionModalState.open}
+            sheets={doc.workbook.sheets}
+            activeSheetId={activeSheet.id}
+            activeSelection={normalizeRange(selection)}
+            protections={doc.workbook.protections ?? []}
+            initialRequest={protectionModalState.initialRequest}
+            onSaveProtections={handleSaveProtections}
+            onToast={showToast}
+            onClose={() => setProtectionModalState({ open: false, initialRequest: null })}
+          />
+        )}
+        <UnlockProtectionModal
+          rule={unlockPrompt?.rule ?? null}
+          actionLabel={unlockPrompt?.actionLabel ?? 'edit'}
+          sheets={doc?.workbook.sheets ?? []}
+          onUnlocked={handleUnlockFromPrompt}
+          onOpenManager={() => {
+            setUnlockPrompt(null);
+            handleOpenProtectionManager({ mode: 'list' });
+          }}
+          onClose={() => setUnlockPrompt(null)}
+        />
         {customFormModalState.open && doc && (
           <CustomFormModal
             open={customFormModalState.open}
@@ -14300,8 +14854,24 @@ export default function App() {
               label: 'Paste',
               icon: <ClipboardPaste className="h-3.5 w-3.5" />,
               shortcut: `${modKey}V`,
-              onSelect: () => void pasteFromClipboard(),
+              onSelect: () => {
+                if (textBoxClipboardRef.current) {
+                  handlePasteTextBox();
+                  return;
+                }
+                void pasteFromClipboard();
+              },
             },
+            ...(textBoxClipboard
+              ? [
+                  {
+                    id: 'paste-textbox',
+                    label: `Paste text box "${textBoxClipboard.item.textBox.title.trim() || 'Text Box'}"`,
+                    icon: <ClipboardPaste className="h-3.5 w-3.5" />,
+                    onSelect: () => handlePasteTextBox(),
+                  },
+                ]
+              : []),
           );
 
           if (isSingle) {
@@ -14449,6 +15019,26 @@ export default function App() {
             icon: <Tag className="h-3.5 w-3.5" />,
             onSelect: () => handleOpenDefineNamedRange(normalizeRange(selection)),
           });
+          {
+            const selRange = normalizeRange(selection);
+            const cellProt = findActiveCellProtection(doc.workbook, activeSheet.id, t.row, t.col);
+            const exactRangeProt = findExactRangeProtection(doc.workbook, activeSheet.id, selRange);
+            items.push({
+              id: 'protect-range',
+              label: exactRangeProt
+                ? 'Manage range protection…'
+                : cellProt
+                  ? 'Manage protection…'
+                  : 'Protect range…',
+              icon: cellProt ? <Lock className="h-3.5 w-3.5" /> : <Shield className="h-3.5 w-3.5" />,
+              onSelect: () =>
+                handleOpenProtectionManager(
+                  exactRangeProt || cellProt
+                    ? { mode: 'list' }
+                    : { mode: 'create', scope: 'range', sheetId: activeSheet.id, range: selRange },
+                ),
+            });
+          }
 
           const inSelRows = t.row >= normSel.minRow && t.row <= normSel.maxRow;
           const inSelCols = t.col >= normSel.minCol && t.col <= normSel.maxCol;
@@ -15072,6 +15662,45 @@ export default function App() {
               icon: <LayoutDashboard className="h-3.5 w-3.5" />,
               onSelect: handleAddDashboard,
             },
+            { type: 'separator', id: 'sep-sh-prot' },
+            ...(() => {
+              const sheetRule = findSheetOnlyProtection(doc.workbook, targetSheet.id);
+              const wbRule = findActiveWorkbookProtection(doc.workbook);
+              return [
+                {
+                  id: 'protect-sheet',
+                  label: sheetRule
+                    ? sheetRule.enabled
+                      ? 'Manage sheet protection…'
+                      : 'Manage sheet lock…'
+                    : 'Protect sheet…',
+                  icon: sheetRule?.enabled ? (
+                    <Lock className="h-3.5 w-3.5" />
+                  ) : (
+                    <Shield className="h-3.5 w-3.5" />
+                  ),
+                  onSelect: () =>
+                    handleOpenProtectionManager(
+                      sheetRule
+                        ? { mode: 'list' }
+                        : { mode: 'create', scope: 'sheet', sheetId: targetSheet.id },
+                    ),
+                },
+                {
+                  id: 'protect-workbook',
+                  label: wbRule ? 'Manage workbook protection…' : 'Protect workbook…',
+                  icon: wbRule ? (
+                    <Lock className="h-3.5 w-3.5" />
+                  ) : (
+                    <Shield className="h-3.5 w-3.5" />
+                  ),
+                  onSelect: () =>
+                    handleOpenProtectionManager(
+                      wbRule ? { mode: 'list' } : { mode: 'create', scope: 'workbook' },
+                    ),
+                },
+              ] satisfies ContextMenuItem[];
+            })(),
             { type: 'separator', id: 'sep-sh' },
             {
               id: 'del-sheet',
@@ -15106,6 +15735,50 @@ export default function App() {
               icon: <Trash2 className="h-3.5 w-3.5" />,
               danger: true,
               onSelect: () => handleDeleteChart(chart.id),
+            },
+          );
+        } else if (t.kind === 'textbox') {
+          const item = activeSheet.textBoxes?.find((tb) => tb.id === t.textBoxId);
+          if (!item) return null;
+          items.push(
+            { type: 'header', id: 'tb-hdr', label: item.textBox.title.trim() || 'Text Box' },
+            {
+              id: 'edit-tb',
+              label: 'Edit text',
+              icon: <Pencil className="h-3.5 w-3.5" />,
+              onSelect: () => handleStartEditTextBox(item.id),
+            },
+            {
+              id: 'copy-tb',
+              label: 'Copy text box',
+              icon: <Copy className="h-3.5 w-3.5" />,
+              shortcut: `${modKey}C`,
+              onSelect: () => handleCopyTextBox(item.id),
+            },
+            ...(textBoxClipboard
+              ? [
+                  {
+                    id: 'paste-tb',
+                    label: 'Paste text box',
+                    icon: <ClipboardPaste className="h-3.5 w-3.5" />,
+                    shortcut: `${modKey}V`,
+                    onSelect: () => handlePasteTextBox(),
+                  },
+                ]
+              : []),
+            {
+              id: 'dup-tb',
+              label: 'Duplicate text box',
+              icon: <Copy className="h-3.5 w-3.5" />,
+              onSelect: () => handleDuplicateTextBox(item.id),
+            },
+            { type: 'separator', id: 'sep-tb' },
+            {
+              id: 'del-tb',
+              label: 'Delete text box',
+              icon: <Trash2 className="h-3.5 w-3.5" />,
+              danger: true,
+              onSelect: () => handleDeleteTextBox(item.id),
             },
           );
         }

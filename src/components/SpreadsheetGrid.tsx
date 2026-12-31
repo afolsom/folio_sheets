@@ -55,6 +55,7 @@ import type {
   CellCommentThread,
   CellDropdown,
   ChartLayout,
+  DashboardTextBox,
   EvalValue,
   NormalizedRange,
   SelectionRange,
@@ -66,6 +67,7 @@ import type {
 } from '../spreadsheet/types';
 import { TableFormatIcon, getTableFormatMeta } from './TableColumnFormatPopover';
 import { FloatingChartsLayer } from './FloatingChartsLayer';
+import { FloatingTextBoxesLayer } from './FloatingTextBoxesLayer';
 
 const PIVOT_BG_VAR_MAP: Record<string, string> = {
   '#FFFFFF': 'var(--fs-piv-bg-white, #FFFFFF)',
@@ -396,6 +398,17 @@ interface SpreadsheetGridProps {
   onRowHeaderContextMenu?: (e: React.MouseEvent, row: number) => void;
   onCornerContextMenu?: (e: React.MouseEvent) => void;
   onChartContextMenu?: (e: React.MouseEvent, chartId: string) => void;
+  selectedTextBoxId?: string | null;
+  editingTextBoxId?: string | null;
+  onSelectTextBox?: (id: string | null) => void;
+  onStartEditTextBox?: (id: string) => void;
+  onStopEditTextBox?: () => void;
+  onUpdateTextBox?: (id: string, next: DashboardTextBox) => void;
+  onCopyTextBox?: (id: string) => void;
+  onDuplicateTextBox?: (id: string) => void;
+  onDeleteTextBox?: (id: string) => void;
+  onCommitTextBoxLayout?: (id: string, layout: ChartLayout) => void;
+  onTextBoxContextMenu?: (e: React.MouseEvent, id: string) => void;
   onQuickAddTableColumn?: (tableId: string) => void;
   onOpenTableFormatMenu?: (tableId: string, col: number, anchorRect: DOMRect) => void;
   dropdowns?: CellDropdown[];
@@ -406,6 +419,8 @@ interface SpreadsheetGridProps {
   onEditLink?: (addr: CellAddress) => void;
   onRemoveLink?: (addr: CellAddress) => void;
   editSelectAllSeq?: number;
+  /** Grid zoom percentage (50–200, default 100) */
+  zoom?: number;
   workbook?: WorkbookData;
   evalCache?: Map<string, Record<string, EvalValue>>;
   /** When true, grid operates purely as a visual range/cell picker (no editing, fill handle, or chart drags) */
@@ -504,6 +519,17 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onRowHeaderContextMenu,
   onCornerContextMenu,
   onChartContextMenu,
+  selectedTextBoxId = null,
+  editingTextBoxId = null,
+  onSelectTextBox,
+  onStartEditTextBox,
+  onStopEditTextBox,
+  onUpdateTextBox,
+  onCopyTextBox,
+  onDuplicateTextBox,
+  onDeleteTextBox,
+  onCommitTextBoxLayout,
+  onTextBoxContextMenu,
   onQuickAddTableColumn,
   onOpenTableFormatMenu,
   dropdowns,
@@ -514,6 +540,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
   onEditLink,
   onRemoveLink,
   editSelectAllSeq = 0,
+  zoom = 100,
 }) => {
   const dropdownById = useMemo(() => {
     const map = new Map<
@@ -685,7 +712,11 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     evalCache,
   ]);
 
-  const headerH = isTouch ? 34 : 28;
+  const showGridlines = sheet.showGridlines !== false;
+  const showHeaders = sheet.showHeaders !== false;
+  const rowHeaderW = showHeaders ? ROW_HEADER_WIDTH : 0;
+  const headerH = showHeaders ? (isTouch ? 34 : 28) : 0;
+  const zoomScale = Math.max(0.5, Math.min(2, zoom / 100));
   const defaultRowH = isTouch ? 36 : DEFAULT_ROW_HEIGHT;
 
   useEffect(() => {
@@ -710,9 +741,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       const cRect = container.getBoundingClientRect();
       const tRect = td.getBoundingClientRect();
       const visible =
-        tRect.bottom > cRect.top + headerH &&
+        tRect.bottom > cRect.top + headerH * zoomScale &&
         tRect.top < cRect.bottom &&
-        tRect.right > cRect.left + ROW_HEADER_WIDTH &&
+        tRect.right > cRect.left + rowHeaderW * zoomScale &&
         tRect.left < cRect.right;
       if (!visible) {
         setLinkPopoverRect((prev) => (prev === null ? prev : null));
@@ -744,7 +775,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       container.removeEventListener('scroll', scheduleUpdate);
       window.removeEventListener('resize', scheduleUpdate);
     };
-  }, [activeCellLink, selection.start.row, selection.start.col, sheet.colWidths, sheet.rowHeights, headerH]);
+  }, [activeCellLink, selection.start.row, selection.start.col, sheet.colWidths, sheet.rowHeights, headerH, rowHeaderW, zoomScale]);
 
   // Precomputed cumulative pixel offsets enable O(log N) layout-free touch hit-testing
   const colOffsets = useMemo(() => {
@@ -812,15 +843,15 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     const ends: number[] = [];
     let acc = 0;
     for (let c = 0; c < frozenCols; c++) {
-      lefts[c] = ROW_HEADER_WIDTH + acc;
+      lefts[c] = rowHeaderW + acc;
       acc += sheet.colWidths[c] ?? DEFAULT_COL_WIDTH;
       ends.push(acc);
     }
     return { frozenColLefts: lefts, totalFrozenColWidth: acc, frozenColEnds: ends };
-  }, [frozenCols, sheet.colWidths]);
+  }, [frozenCols, sheet.colWidths, rowHeaderW]);
 
   const totalWidth =
-    ROW_HEADER_WIDTH + (colOffsets.length > 0 ? colOffsets[colOffsets.length - 1] : 0);
+    rowHeaderW + (colOffsets.length > 0 ? colOffsets[colOffsets.length - 1] : 0);
 
   // Keep latest callbacks/state/geometry accessible to global touch listeners without re-binding
   const latestRef = useRef({
@@ -837,6 +868,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     visibleRowIndices,
     colLetters,
     headerH,
+    rowHeaderW,
+    zoomScale,
     frozenRows,
     frozenCols,
     totalFrozenRowHeight,
@@ -859,6 +892,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     visibleRowIndices,
     colLetters,
     headerH,
+    rowHeaderW,
+    zoomScale,
     frozenRows,
     frozenCols,
     totalFrozenRowHeight,
@@ -1069,12 +1104,13 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     };
 
     const handlePointerMove = (e: MouseEvent) => {
+      const scale = latestRef.current.zoomScale;
       if (resizingRef.current) {
-        const delta = e.clientX - resizingRef.current.startX;
+        const delta = (e.clientX - resizingRef.current.startX) / scale;
         const nextW = Math.max(56, Math.min(480, Math.round(resizingRef.current.startW + delta)));
         onResizeCol(resizingRef.current.col, nextW);
       } else if (resizingRowRef.current && onResizeRow) {
-        const delta = e.clientY - resizingRowRef.current.startY;
+        const delta = (e.clientY - resizingRowRef.current.startY) / scale;
         const nextH = Math.max(20, Math.min(240, Math.round(resizingRowRef.current.startH + delta)));
         onResizeRow(resizingRowRef.current.row, nextH);
       } else if (moveDragRef.current && containerRef.current) {
@@ -1083,9 +1119,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         const edge = 36;
         const step = 18;
         if (e.clientY > rect.bottom - edge) containerRef.current.scrollTop += step;
-        else if (e.clientY < rect.top + edge + headerH) containerRef.current.scrollTop -= step;
+        else if (e.clientY < rect.top + edge + headerH * scale) containerRef.current.scrollTop -= step;
         if (e.clientX > rect.right - edge) containerRef.current.scrollLeft += step;
-        else if (e.clientX < rect.left + edge + ROW_HEADER_WIDTH) {
+        else if (e.clientX < rect.left + edge + latestRef.current.rowHeaderW * scale) {
           containerRef.current.scrollLeft -= step;
         }
       }
@@ -1148,6 +1184,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         rowOffsets: rOff,
         visibleRowIndices: vRows,
         headerH: hdrH,
+        rowHeaderW: rHdrW,
+        zoomScale: zScale,
         frozenRows: fRows,
         frozenCols: fCols,
         totalFrozenRowHeight: fRowH,
@@ -1158,23 +1196,23 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       if (cOff.length === 0 || rOff.length === 0) return null;
 
       // Respect sticky frozen columns if finger hovers over them
-      const relX = clientX - rect.left - ROW_HEADER_WIDTH;
+      const relX = (clientX - rect.left) / zScale - rHdrW;
       let col: number;
       if (fCols > 0 && relX >= 0 && relX < fColW) {
         col = binarySearchOffset(fColEnds, relX);
       } else {
-        const gridX = relX + container.scrollLeft;
+        const gridX = relX + container.scrollLeft / zScale;
         col = binarySearchOffset(cOff, gridX);
       }
 
       // Respect sticky frozen rows if finger hovers over them
-      const relY = clientY - rect.top - hdrH;
+      const relY = (clientY - rect.top) / zScale - hdrH;
       let rowIdx: number;
       if (fRows > 0 && relY >= 0 && relY < fRowH && fRowEnds.length > 0) {
         const hit = fRowEnds.find((entry) => relY < entry.endY);
         rowIdx = hit ? hit.rowIdx : fRowEnds[fRowEnds.length - 1].rowIdx;
       } else {
-        const gridY = relY + container.scrollTop;
+        const gridY = relY + container.scrollTop / zScale;
         rowIdx = binarySearchOffset(rOff, gridY);
       }
 
@@ -1206,14 +1244,14 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
       if (!state || !container) return;
 
       if (state.mode === 'resize-col' && state.col !== undefined && state.colStartW !== undefined) {
-        const delta = state.lastX - state.startX;
+        const delta = (state.lastX - state.startX) / latestRef.current.zoomScale;
         const nextW = Math.max(56, Math.min(480, Math.round(state.colStartW + delta)));
         latestRef.current.onResizeCol(state.col, nextW);
         return;
       }
 
       if (state.mode === 'resize-row' && state.row !== undefined && state.rowStartH !== undefined) {
-        const delta = state.lastY - state.startY;
+        const delta = (state.lastY - state.startY) / latestRef.current.zoomScale;
         const nextH = Math.max(20, Math.min(240, Math.round(state.rowStartH + delta)));
         latestRef.current.onResizeRow?.(state.row, nextH);
         return;
@@ -1428,6 +1466,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     if (selectedChartId && onSelectChart) {
       onSelectChart(null);
     }
+    if ((selectedTextBoxId || editingTextBoxId) && onSelectTextBox) {
+      onSelectTextBox(null);
+    }
 
     // Formula mode: immediately insert cell ref without blurring input and allow drag-to-range
     if (isFormulaMode) {
@@ -1512,6 +1553,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     if (selectedChartId && onSelectChart) {
       onSelectChart(null);
     }
+    if ((selectedTextBoxId || editingTextBoxId) && onSelectTextBox) {
+      onSelectTextBox(null);
+    }
 
     if (e.shiftKey) {
       e.preventDefault();
@@ -1536,6 +1580,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     }
     if (selectedChartId && onSelectChart) {
       onSelectChart(null);
+    }
+    if ((selectedTextBoxId || editingTextBoxId) && onSelectTextBox) {
+      onSelectTextBox(null);
     }
     // If the selection overlaps a pivot table, move the entire pivot table safely
     const pivotAtSel =
@@ -1585,6 +1632,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
     }
     if (selectedChartId && onSelectChart) {
       onSelectChart(null);
+    }
+    if ((selectedTextBoxId || editingTextBoxId) && onSelectTextBox) {
+      onSelectTextBox(null);
     }
     const pb = getPivotBounds(pivot);
     const next = {
@@ -1640,17 +1690,25 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
         moveDrag ? 'cursor-grabbing' : ''
       }`}
     >
+      <div
+        className="relative"
+        style={{
+          width: `${totalWidth}px`,
+          ...(zoomScale !== 1 ? { zoom: zoomScale } : {}),
+        }}
+      >
       <table
         className="border-separate border-spacing-0 table-fixed"
         style={{ width: `${totalWidth}px` }}
       >
         <colgroup>
-          <col style={{ width: 48 }} />
+          {showHeaders && <col style={{ width: ROW_HEADER_WIDTH }} />}
           {cols.map((c) => (
             <col key={c} style={{ width: getColWidth(c) }} />
           ))}
         </colgroup>
 
+        {showHeaders && (
         <thead className="sticky top-0 z-[26]">
           <tr>
             <th
@@ -1816,6 +1874,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
             })}
           </tr>
         </thead>
+        )}
 
         <tbody>
           {rows.map((r) => {
@@ -1847,6 +1906,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
             return (
               <tr key={r} style={{ height: rowH }}>
                 {/* Row Number Header */}
+                {showHeaders && (
                 <th
                   className={`sticky left-0 border-b border-r border-slate-200 text-center font-mono text-[11px] font-medium tabular-nums cursor-pointer select-none ${
                     isTouchSelecting ? '' : 'transition-colors'
@@ -1982,6 +2042,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     />
                   )}
                 </th>
+                )}
 
                 {cols.map((c) => {
                   const k = `${colLetters[c]}${rowNum}`;
@@ -1993,7 +2054,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                     return (
                       <td
                         key={c}
-                        className="border-b border-r border-slate-200 bg-white px-2 py-0"
+                        className={`border-b border-r ${
+                          showGridlines ? 'border-slate-200' : 'border-transparent'
+                        } bg-white px-2 py-0`}
                       />
                     );
                   }
@@ -2315,8 +2378,8 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         : headerH,
                     scrollMarginLeft:
                       !isFrozenCol && totalFrozenColWidth > 0
-                        ? ROW_HEADER_WIDTH + totalFrozenColWidth
-                        : ROW_HEADER_WIDTH,
+                        ? rowHeaderW + totalFrozenColWidth
+                        : rowHeaderW,
                   };
 
                   // Highlight outer edges of selection range cleanly (respecting merged bounds & non-contiguous columns/rows)
@@ -2465,7 +2528,9 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
                         onStartEdit({ row: r, col: c });
                       }}
                       style={tdStyle}
-                      className={`relative border-b border-r border-slate-200 px-2 py-0 text-[13px] leading-tight align-middle tabular-nums ${
+                      className={`relative border-b border-r ${
+                        showGridlines ? 'border-slate-200' : 'border-transparent'
+                      } px-2 py-0 text-[13px] leading-tight align-middle tabular-nums ${
                         isTableHeaderCell ? 'group/tblhdr' : ''
                       } ${
                         isEditing
@@ -3384,6 +3449,7 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
             workbook={workbook}
             evalCache={evalCache}
             disabled={isPickingRange}
+            zoom={zoomScale}
             selectedChartId={selectedChartId}
             onSelectChart={(id) => onSelectChart(id)}
             onEditChart={onEditChart}
@@ -3393,6 +3459,36 @@ export const SpreadsheetGrid: React.FC<SpreadsheetGridProps> = React.memo(({
             onChartContextMenu={onChartContextMenu}
           />
         )}
+
+      {/* Live Floating Text Boxes Overlay (scrolls with the grid) */}
+      {sheet.textBoxes &&
+        sheet.textBoxes.length > 0 &&
+        onSelectTextBox &&
+        onStartEditTextBox &&
+        onStopEditTextBox &&
+        onUpdateTextBox &&
+        onCopyTextBox &&
+        onDuplicateTextBox &&
+        onDeleteTextBox &&
+        onCommitTextBoxLayout && (
+          <FloatingTextBoxesLayer
+            sheet={sheet}
+            disabled={isPickingRange}
+            zoom={zoomScale}
+            selectedTextBoxId={selectedTextBoxId}
+            editingTextBoxId={editingTextBoxId}
+            onSelectTextBox={(id) => onSelectTextBox(id)}
+            onStartEditTextBox={onStartEditTextBox}
+            onStopEditTextBox={onStopEditTextBox}
+            onUpdateTextBox={onUpdateTextBox}
+            onCopyTextBox={onCopyTextBox}
+            onDuplicateTextBox={onDuplicateTextBox}
+            onDeleteTextBox={onDeleteTextBox}
+            onCommitTextBoxLayout={onCommitTextBoxLayout}
+            onTextBoxContextMenu={onTextBoxContextMenu}
+          />
+        )}
+      </div>
 
       {activeCellLink && linkPopoverRect && (
         <div

@@ -2,6 +2,7 @@ import {
   sanitizeCellLinkUrl,
 } from './linkUtils';
 import { sanitizeCustomForms } from './customFormUtils';
+import { sanitizeProtections } from './protectionUtils';
 import type {
   CellAddress,
   CellData,
@@ -3697,6 +3698,8 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           ...(typeof s.frozenCols === 'number' && Number.isFinite(s.frozenCols) && s.frozenCols > 0
             ? { frozenCols: Math.max(0, Math.floor(s.frozenCols)) }
             : {}),
+          ...(s.showGridlines === false ? { showGridlines: false } : {}),
+          ...(s.showHeaders === false ? { showHeaders: false } : {}),
           ...(s.sqlSource && typeof s.sqlSource.query === 'string' && typeof s.sqlSource.fileName === 'string'
             ? { sqlSource: s.sqlSource }
             : {}),
@@ -3816,6 +3819,32 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
                     void _omit;
                     return rest;
                   }),
+              }
+            : {}),
+          ...(Array.isArray(s.textBoxes) && s.textBoxes.length > 0
+            ? {
+                textBoxes: s.textBoxes.filter(
+                  (tb) =>
+                    Boolean(
+                      tb &&
+                        typeof tb.id === 'string' &&
+                        tb.id.trim() &&
+                        tb.textBox &&
+                        typeof tb.textBox === 'object' &&
+                        typeof tb.textBox.text === 'string' &&
+                        tb.textBox.format &&
+                        typeof tb.textBox.format === 'object' &&
+                        tb.layout &&
+                        typeof tb.layout.x === 'number' &&
+                        Number.isFinite(tb.layout.x) &&
+                        typeof tb.layout.y === 'number' &&
+                        Number.isFinite(tb.layout.y) &&
+                        typeof tb.layout.width === 'number' &&
+                        Number.isFinite(tb.layout.width) &&
+                        typeof tb.layout.height === 'number' &&
+                        Number.isFinite(tb.layout.height),
+                    ),
+                ),
               }
             : {}),
           ...(Array.isArray(s.merges) && s.merges.length > 0
@@ -4200,6 +4229,11 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           const validSheetIds = new Set(parsed.sheets.map((s) => s.id));
           const customForms = sanitizeCustomForms(parsed.customForms, validSheetIds);
           return customForms.length > 0 ? { customForms } : {};
+        })(),
+        ...(() => {
+          const validSheetIds = new Set(parsed.sheets.map((s) => s.id));
+          const protections = sanitizeProtections(parsed.protections, validSheetIds);
+          return protections.length > 0 ? { protections } : {};
         })(),
       };
     }

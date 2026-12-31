@@ -18,6 +18,46 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'sheet-range-workbook-protection',
+    title: 'Sheet, Range & Workbook Protection',
+    date: 'Dec 31, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Protect cell ranges, individual sheets, or the entire workbook from accidental or unauthorized edits, with optional salted SHA-256 password protection.',
+    highlights: [
+      'Right-click any cell or selected range to choose Protect range…, or right-click any sheet tab at the bottom to protect that sheet or the entire workbook.',
+      'Use the new Protect button on the second toolbar row to view, create, edit, unlock/re-lock, or remove protection rules (with an active lock count badge).',
+      'Passwords are optional and stored as salted SHA-256 hashes inside the workbook file—never in plaintext—so you can lock sheets with or without a password.',
+      'Protected sheet tabs display a lock icon, and attempting to edit, clear, paste, move, format, sort, insert/delete rows or columns, modify text boxes, or rename/delete/reorder locked content shows an unlock prompt.',
+    ],
+  },
+  {
+    id: 'toolbar-view-options',
+    title: 'Toolbar View Menu: Gridlines, Headers, Zoom & Sidebar',
+    date: 'Dec 31, 2026',
+    category: 'Analysis',
+    summary:
+      'Added a View button on the first toolbar row with common spreadsheet display controls, including gridlines, row & column headers, zoom, formula bar, and files sidebar toggles.',
+    highlights: [
+      'Adjust grid zoom from 50% to 200% using − / + steppers, a clickable % readout, or quick 75%, 100%, 125%, and 150% presets while keeping dragging, resizing, and touch selection accurate.',
+      'Toggle Gridlines and Row & column headers per sheet (saved inside your workbook without disturbing explicit cell or table borders).',
+      'Quickly show or hide the Formula bar and Files sidebar, or click Reset to return zoom and display toggles to their defaults.',
+    ],
+  },
+  {
+    id: 'floating-worksheet-text-boxes',
+    title: 'Floating Rich-Text Boxes on Worksheets',
+    date: 'Dec 31, 2026',
+    category: 'Dashboards',
+    summary:
+      'Insert draggable, resizable floating text boxes directly on worksheets with rich text formatting and cross-sheet copy & paste.',
+    highlights: [
+      'Click Text Box on the second toolbar row to add a floating rich-text box onto any worksheet, then drag its header bar to move or drag its bottom-right corner to resize.',
+      'Format notes with bold, italic, underline, strikethrough, headings, bullet/numbered lists, font size, alignment, text color, background tint, and an editable title.',
+      'Copy, cut, duplicate, delete, and paste text boxes across any sheet in your workbook via keyboard shortcuts (Ctrl/⌘+C, Ctrl/⌘+X, Ctrl/⌘+V, Delete), card header buttons, or right-click menus—with full undo/redo and automatic sheet-duplication cloning.',
+    ],
+  },
+  {
     id: 'multi-table-custom-forms',
     title: 'Multi-Table Custom Data Entry Forms & Linked Fields',
     date: 'Dec 31, 2026',

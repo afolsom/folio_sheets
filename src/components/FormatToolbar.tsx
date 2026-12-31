@@ -11,19 +11,27 @@ import {
   ChevronDown,
   ChevronDownSquare,
   Eraser,
+  Eye,
   FileCode2,
   Filter,
+  FunctionSquare,
   Grid,
+  Grid3X3,
   Italic,
   Link2,
   MessageSquare,
+  Minus,
   PaintBucket,
   Palette,
+  PanelLeft,
   Pin,
+  Plus,
   Redo2,
   Rows3,
   Columns3,
   Search,
+  Shield,
+  StickyNote,
   Strikethrough,
   Table2,
   TableCellsMerge,
@@ -84,6 +92,8 @@ interface FormatToolbarProps {
   activePivotName?: string | null;
   pivotCount?: number;
   onOpenPivot: () => void;
+  textBoxCount?: number;
+  onAddTextBox?: () => void;
   dropdownCount?: number;
   dropdownManagerOpen?: boolean;
   onToggleDropdownManager?: (anchorRect?: DOMRect) => void;
@@ -98,6 +108,19 @@ interface FormatToolbarProps {
   onOpenLink?: () => void;
   onOpenSqlFileModal?: () => void;
   onOpenFunctionDocs: () => void;
+  showGridlines?: boolean;
+  showHeaders?: boolean;
+  showFormulaBar?: boolean;
+  sidebarOpen?: boolean;
+  zoom?: number;
+  onToggleGridlines?: () => void;
+  onToggleHeaders?: () => void;
+  onToggleFormulaBar?: () => void;
+  onToggleSidebar?: () => void;
+  onSetZoom?: (zoom: number) => void;
+  onResetView?: () => void;
+  protectionCount?: number;
+  onOpenProtections?: () => void;
 }
 
 // Shared 10-column × 7-row palette used identically for both Cell Fill and Text Color
@@ -452,6 +475,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   activePivotName = null,
   pivotCount = 0,
   onOpenPivot,
+  textBoxCount = 0,
+  onAddTextBox,
   dropdownCount = 0,
   dropdownManagerOpen = false,
   onToggleDropdownManager,
@@ -466,9 +491,22 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   onOpenLink,
   onOpenSqlFileModal,
   onOpenFunctionDocs,
+  showGridlines = true,
+  showHeaders = true,
+  showFormulaBar = true,
+  sidebarOpen = true,
+  zoom = 100,
+  onToggleGridlines,
+  onToggleHeaders,
+  onToggleFormulaBar,
+  onToggleSidebar,
+  onSetZoom,
+  onResetView,
+  protectionCount = 0,
+  onOpenProtections,
 }) => {
   const [openMenu, setOpenMenu] = useState<
-    'text' | 'fill' | 'border' | 'align' | 'freeze' | 'filter-sort' | 'rows' | null
+    'text' | 'fill' | 'border' | 'align' | 'freeze' | 'view' | 'filter-sort' | 'rows' | null
   >(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 96, left: 16 });
   const [recentColors, setRecentColors] = useState<string[]>(() => loadRecentCustomColors());
@@ -509,8 +547,18 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
     return parts.length > 0 ? `Frozen: ${parts.join(', ')}` : 'Freeze rows and columns';
   })();
 
+  const hasCustomView =
+    zoom !== 100 || !showGridlines || !showHeaders || !showFormulaBar;
+  const hasViewMenu = Boolean(
+    onToggleGridlines ||
+      onToggleHeaders ||
+      onToggleFormulaBar ||
+      onToggleSidebar ||
+      onSetZoom,
+  );
+
   const toggleAnchoredMenu = (
-    name: 'text' | 'fill' | 'border' | 'align' | 'freeze' | 'filter-sort' | 'rows',
+    name: 'text' | 'fill' | 'border' | 'align' | 'freeze' | 'view' | 'filter-sort' | 'rows',
     e: React.MouseEvent<HTMLButtonElement>,
     estWidth = 264,
   ) => {
@@ -802,6 +850,36 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
         <Pin className="h-3.5 w-3.5" />
         <ChevronDown className="h-2.5 w-2.5 opacity-60" />
       </button>
+      {hasViewMenu && (
+        <button
+          type="button"
+          onClick={(e) => toggleAnchoredMenu('view', e, 264)}
+          className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1 rounded-md px-2.5 sm:px-2 text-xs font-medium transition-colors cursor-pointer ${
+            openMenu === 'view'
+              ? 'bg-slate-200 text-slate-800'
+              : hasCustomView
+                ? btnActive
+                : 'text-slate-700 hover:bg-slate-200/80 active:bg-slate-200'
+          }`}
+          title={
+            zoom !== 100
+              ? `View options (${zoom}% zoom)`
+              : 'View options (gridlines, headers, zoom, sidebar)'
+          }
+          aria-label="View options"
+          aria-haspopup="menu"
+          aria-expanded={openMenu === 'view'}
+        >
+          <Eye className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">View</span>
+          {zoom !== 100 && (
+            <span className="hidden sm:inline font-mono text-[10px] tabular-nums opacity-80">
+              {zoom}%
+            </span>
+          )}
+          <ChevronDown className="h-2.5 w-2.5 opacity-60" />
+        </button>
+      )}
       <button
         type="button"
         onClick={onOpenFind}
@@ -943,6 +1021,24 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
                 : 'Pivot'}
           </span>
         </button>
+        {onAddTextBox && (
+          <button
+            type="button"
+            onClick={onAddTextBox}
+            className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              textBoxCount > 0
+                ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+            }`}
+            title="Insert a floating rich-text box onto this sheet"
+            aria-label="Insert text box"
+          >
+            <StickyNote className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {textBoxCount > 0 ? `Text Box (${textBoxCount})` : 'Text Box'}
+            </span>
+          </button>
+        )}
         {onOpenNameManager && (
           <button
             type="button"
@@ -978,6 +1074,28 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
               {conditionalFormatCount > 0
                 ? `Conditional (${conditionalFormatCount})`
                 : 'Conditional'}
+            </span>
+          </button>
+        )}
+        {onOpenProtections && (
+          <button
+            type="button"
+            onClick={onOpenProtections}
+            className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              protectionCount > 0
+                ? 'border-amber-400/70 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+            }`}
+            title={
+              protectionCount > 0
+                ? `Manage protections (${protectionCount} active)`
+                : 'Protect workbook, sheets, or cell ranges'
+            }
+            aria-label="Protect sheets, ranges, and workbook"
+          >
+            <Shield className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {protectionCount > 0 ? `Protect (${protectionCount})` : 'Protect'}
             </span>
           </button>
         )}
@@ -1331,6 +1449,163 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
             >
               Unfreeze all
             </button>
+          </div>
+        </div>
+      )}
+
+      {openMenu === 'view' && (
+        <div
+          role="menu"
+          aria-label="View options"
+          className="fixed z-40 w-[264px] max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl text-sm sm:text-xs text-slate-700"
+          style={{ top: menuPos.top, left: menuPos.left }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+        >
+          {/* Header */}
+          <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+            <span className="text-[11px] font-semibold text-slate-600">View options</span>
+            {onResetView && (
+              <button
+                type="button"
+                disabled={!hasCustomView}
+                onClick={() => onResetView()}
+                className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+
+          {/* Zoom Controls */}
+          {onSetZoom && (
+            <div className="mb-2.5 border-t border-slate-100 pt-2">
+              <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
+                <span className="text-[11px] font-semibold text-slate-600">Zoom</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={zoom <= 50}
+                    onClick={() => onSetZoom(Math.max(50, zoom - 10))}
+                    aria-label="Zoom out"
+                    title="Zoom out"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSetZoom(100)}
+                    title="Reset zoom to 100%"
+                    aria-label={`Current zoom ${zoom} percent. Click to reset to 100%`}
+                    className="h-6 min-w-[48px] rounded border border-slate-200 bg-slate-50 px-1.5 font-mono text-[11px] font-medium tabular-nums text-slate-800 hover:border-[#0D6E52]/50 hover:bg-white cursor-pointer"
+                  >
+                    {zoom}%
+                  </button>
+                  <button
+                    type="button"
+                    disabled={zoom >= 200}
+                    onClick={() => onSetZoom(Math.min(200, zoom + 10))}
+                    aria-label="Zoom in"
+                    title="Zoom in"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {[75, 100, 125, 150].map((preset) => {
+                  const active = zoom === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => onSetZoom(preset)}
+                      className={`rounded-md border px-1 py-1 font-mono text-[11px] font-medium tabular-nums transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[#0D6E52] bg-[#D1FAE5] text-[#065F46]'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {preset}%
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Show / Hide Toggles */}
+          <div className="border-t border-slate-100 pt-1.5 space-y-0.5">
+            {onToggleGridlines && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={showGridlines}
+                onClick={onToggleGridlines}
+                className={`flex w-full items-center gap-2 rounded-md px-2 py-2 sm:py-1.5 transition-colors cursor-pointer ${
+                  showGridlines
+                    ? 'text-slate-800 hover:bg-slate-100'
+                    : 'text-slate-500 hover:bg-slate-100'
+                }`}
+              >
+                <Grid3X3 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span className="flex-1 text-left">Gridlines</span>
+                {showGridlines && <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />}
+              </button>
+            )}
+            {onToggleHeaders && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={showHeaders}
+                onClick={onToggleHeaders}
+                className={`flex w-full items-center gap-2 rounded-md px-2 py-2 sm:py-1.5 transition-colors cursor-pointer ${
+                  showHeaders
+                    ? 'text-slate-800 hover:bg-slate-100'
+                    : 'text-slate-500 hover:bg-slate-100'
+                }`}
+              >
+                <Columns3 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span className="flex-1 text-left">Row &amp; column headers</span>
+                {showHeaders && <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />}
+              </button>
+            )}
+            {onToggleFormulaBar && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={showFormulaBar}
+                onClick={onToggleFormulaBar}
+                className={`flex w-full items-center gap-2 rounded-md px-2 py-2 sm:py-1.5 transition-colors cursor-pointer ${
+                  showFormulaBar
+                    ? 'text-slate-800 hover:bg-slate-100'
+                    : 'text-slate-500 hover:bg-slate-100'
+                }`}
+              >
+                <FunctionSquare className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span className="flex-1 text-left">Formula bar</span>
+                {showFormulaBar && <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />}
+              </button>
+            )}
+            {onToggleSidebar && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={sidebarOpen}
+                onClick={onToggleSidebar}
+                className={`flex w-full items-center gap-2 rounded-md px-2 py-2 sm:py-1.5 transition-colors cursor-pointer ${
+                  sidebarOpen
+                    ? 'text-slate-800 hover:bg-slate-100'
+                    : 'text-slate-500 hover:bg-slate-100'
+                }`}
+              >
+                <PanelLeft className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span className="flex-1 text-left">Files sidebar</span>
+                {sidebarOpen && <Check className="h-3.5 w-3.5 shrink-0 text-[#0D6E52]" />}
+              </button>
+            )}
           </div>
         </div>
       )}
