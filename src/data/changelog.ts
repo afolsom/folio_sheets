@@ -18,6 +18,32 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'refresh-all-sql-tables',
+    title: 'Refresh All SQL Tables Across Workbook',
+    date: 'Dec 31, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Added a Refresh all button inside the Refresh SQL arrow dropdown to update every SQL-linked table and legacy SQL sheet across the entire workbook in one click.',
+    highlights: [
+      'Displays a live count of all SQL-linked tables across every tab in the workbook right inside the Refresh SQL dropdown menu.',
+      'Reloads linked .sql query files, reuses opened SQLite database sessions across multiple tables for faster refreshes, and shows a single summary toast.',
+      'Reports refreshed, skipped (when a local DB file needs to be opened), failed, and pending new-column review counts instead of silently dropping schema changes.',
+    ],
+  },
+  {
+    id: 'streamlined-table-data-entry-forms',
+    title: 'Streamlined Table Data Entry Forms',
+    date: 'Dec 31, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Removed the automatic "select existing value" picker from table Add Row forms so data entry relies cleanly on configured column dropdowns and direct manual input.',
+    highlights: [
+      'Regular table fields now render plain text inputs for fast manual entry instead of auto-populating dropdowns from existing cell values.',
+      'Columns linked to a workbook dropdown continue to show that dropdown picker with the option to switch to "Type custom" or "+ Enter new value…".',
+      'Updated the Data Entry modal description and Structured Tables & Forms documentation to match.',
+    ],
+  },
+  {
     id: 'editable-clickable-cell-links',
     title: 'Editable & Clickable Cell Links',
     date: 'Dec 30, 2026',
