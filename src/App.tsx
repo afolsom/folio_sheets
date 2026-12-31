@@ -4304,10 +4304,11 @@ export default function App() {
       result: SqliteQueryResult,
       nextSource: SheetSqlSource,
       selectedNewQIndices: number[],
-    ) => {
+      options?: { silent?: boolean },
+    ): boolean => {
       const targetSheet = docRef.current?.workbook.sheets.find((s) => s.id === targetSheetId);
       const linkedTable = targetSheet?.tables?.find((t) => t.id === tableId);
-      if (!targetSheet || !linkedTable) return;
+      if (!targetSheet || !linkedTable) return false;
 
       const oldRange = linkedTable.range;
       const oldMinRow = oldRange.minRow;
@@ -4374,7 +4375,7 @@ export default function App() {
             `Cannot expand "${linkedTable.name}" rightwards — would overlap "${overlap.name}".`,
             'err',
           );
-          return;
+          return false;
         }
       }
 
@@ -4583,27 +4584,37 @@ export default function App() {
         }),
       }));
 
-      if (colsToAdd.length > 0 || manualColCount > 0) {
-        const parts: string[] = [];
-        parts.push(`${refreshedColCount} updated`);
-        if (colsToAdd.length > 0) parts.push(`${colsToAdd.length} added`);
-        if (manualColCount > 0) parts.push(`${manualColCount} manual kept`);
-        showToast(`Refreshed "${linkedTable.name}" (${parts.join(', ')})`);
-      } else {
-        showToast(
-          `Refreshed table "${linkedTable.name}" (${result.rowCount.toLocaleString()} rows × ${refreshedColCount} cols)`,
-        );
+      if (!options?.silent) {
+        if (colsToAdd.length > 0 || manualColCount > 0) {
+          const parts: string[] = [];
+          parts.push(`${refreshedColCount} updated`);
+          if (colsToAdd.length > 0) parts.push(`${colsToAdd.length} added`);
+          if (manualColCount > 0) parts.push(`${manualColCount} manual kept`);
+          showToast(`Refreshed "${linkedTable.name}" (${parts.join(', ')})`);
+        } else {
+          showToast(
+            `Refreshed table "${linkedTable.name}" (${result.rowCount.toLocaleString()} rows × ${refreshedColCount} cols)`,
+          );
+        }
       }
+      return true;
     },
     [updateWorkbook, showToast],
   );
 
   const applySqlRefreshFromSession = useCallback(
-    (session: SqliteSession, targetSheetId: string, source: SheetSqlSource) => {
+    (
+      session: SqliteSession,
+      targetSheetId: string,
+      source: SheetSqlSource,
+      options?: { silent?: boolean; queuePendingColumns?: boolean },
+    ): 'refreshed' | 'pending-columns' | 'error' => {
       const result = session.runQuery(source.query);
       if (result.columns.length === 0) {
-        showToast('Query returned no columns to display.', 'err');
-        return;
+        if (!options?.silent) {
+          showToast('Query returned no columns to display.', 'err');
+        }
+        return 'error';
       }
       const refreshedAt = new Date().toLocaleTimeString([], {
         hour: '2-digit',
@@ -4663,36 +4674,54 @@ export default function App() {
             linkedTable.id,
           );
 
-          setPendingSqlNewColumns({
-            sheetId: targetSheetId,
-            tableId: linkedTable.id,
-            tableName: linkedTable.name,
-            sourceFileName: source.fileName,
-            result,
-            nextSource,
-            matchedCount,
-            preservedManualCount,
-            newColumns,
-            overlappingTableName: overlap?.name ?? null,
-          });
-          return;
+          if (options?.queuePendingColumns !== false) {
+            setPendingSqlNewColumns({
+              sheetId: targetSheetId,
+              tableId: linkedTable.id,
+              tableName: linkedTable.name,
+              sourceFileName: source.fileName,
+              result,
+              nextSource,
+              matchedCount,
+              preservedManualCount,
+              newColumns,
+              overlappingTableName: overlap?.name ?? null,
+            });
+          }
+          return 'pending-columns';
         }
 
-        commitSqlTableRefresh(targetSheetId, linkedTable.id, result, nextSource, []);
-        const dups = findDuplicateQueryColumns(result.columns);
-        if (dups.length > 0) {
-          showToast(
-            `Warning: duplicate field names (${dups.map((d) => `${d.name} ×${d.count}`).join(', ')}) — use SQL AS aliases`,
-            'err',
-          );
+        const didRefresh = commitSqlTableRefresh(
+          targetSheetId,
+          linkedTable.id,
+          result,
+          nextSource,
+          [],
+          { silent: options?.silent },
+        );
+        if (!options?.silent) {
+          const dups = findDuplicateQueryColumns(result.columns);
+          if (dups.length > 0) {
+            showToast(
+              `Warning: duplicate field names (${dups.map((d) => `${d.name} ×${d.count}`).join(', ')}) — use SQL AS aliases`,
+              'err',
+            );
+          }
         }
-        return;
+        return didRefresh ? 'refreshed' : 'error';
       }
 
       if (targetSheet && linkedTable) {
         // Fallback for headerless table: keep manual tail columns intact and refresh by position
-        commitSqlTableRefresh(targetSheetId, linkedTable.id, result, nextSource, []);
-        return;
+        const didRefresh = commitSqlTableRefresh(
+          targetSheetId,
+          linkedTable.id,
+          result,
+          nextSource,
+          [],
+          { silent: options?.silent },
+        );
+        return didRefresh ? 'refreshed' : 'error';
       }
 
       // Legacy non-table SQL sheet fallback
@@ -4703,8 +4732,11 @@ export default function App() {
           s.id === targetSheetId ? { ...rebuilt, id: s.id, name: s.name } : s,
         ),
       }));
-      setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
-      showToast(`Refreshed ${result.rowCount.toLocaleString()} rows from ${source.fileName}`);
+      if (!options?.silent) {
+        setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+        showToast(`Refreshed ${result.rowCount.toLocaleString()} rows from ${source.fileName}`);
+      }
+      return 'refreshed';
     },
     [updateWorkbook, showToast, commitSqlTableRefresh],
   );
@@ -4781,6 +4813,156 @@ export default function App() {
     showToast(`Select ${effectiveSource.fileName} to refresh this table`);
     sqlRefreshInputRef.current?.click();
   }, [activeSheet, activeTable, sqlRefreshing, backend, localRoot, applySqlRefreshFromSession, showToast]);
+
+  const handleRefreshAllSqlTables = useCallback(async () => {
+    const sheets = docRef.current?.workbook.sheets;
+    if (!sheets || sqlRefreshing) return;
+
+    const targets: Array<{
+      sheetId: string;
+      label: string;
+      source: SheetSqlSource;
+    }> = [];
+
+    for (const s of sheets) {
+      const sheetTables = s.tables ?? [];
+      for (const t of sheetTables) {
+        if (!t.sqlSource) continue;
+        targets.push({
+          sheetId: s.id,
+          label: t.name,
+          source: { ...t.sqlSource, tableId: t.id, tableName: t.name },
+        });
+      }
+      if (s.sqlSource) {
+        const coveredByTable = sheetTables.some(
+          (t) =>
+            t.sqlSource &&
+            ((s.sqlSource!.tableId && t.id === s.sqlSource!.tableId) ||
+              (!s.sqlSource!.tableId &&
+                s.sqlSource!.tableName &&
+                t.name.toLowerCase() === s.sqlSource!.tableName.toLowerCase())),
+        );
+        if (!coveredByTable) {
+          targets.push({
+            sheetId: s.id,
+            label: s.name,
+            source: s.sqlSource,
+          });
+        }
+      }
+    }
+
+    if (targets.length === 0) {
+      showToast('No SQL-linked tables found in this workbook');
+      return;
+    }
+
+    setSqlRefreshing(true);
+    const openedSessions = new Map<string, SqliteSession>();
+    let refreshedCount = 0;
+    let pendingColumnsCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+    let queuedPendingModal = false;
+
+    try {
+      for (const target of targets) {
+        let effectiveSource = target.source;
+
+        if (effectiveSource.sqlFilePath) {
+          try {
+            const liveSql = (
+              await readWorkspaceFile(backend, localRoot, effectiveSource.sqlFilePath)
+            ).trim();
+            if (!liveSql) {
+              failedCount += 1;
+              continue;
+            }
+            effectiveSource = { ...effectiveSource, query: liveSql };
+          } catch {
+            failedCount += 1;
+            continue;
+          }
+        }
+
+        let session: SqliteSession | null = null;
+        if (effectiveSource.sourcePath) {
+          const cached = openedSessions.get(effectiveSource.sourcePath);
+          if (cached) {
+            session = cached;
+          } else {
+            try {
+              const bytes = await readWorkspaceFileBinary(
+                backend,
+                localRoot,
+                effectiveSource.sourcePath,
+              );
+              const opened = await SqliteSession.open(
+                bytes,
+                effectiveSource.fileName,
+                effectiveSource.sourcePath,
+              );
+              openedSessions.set(effectiveSource.sourcePath, opened);
+              session = opened;
+            } catch {
+              failedCount += 1;
+              continue;
+            }
+          }
+        } else {
+          const activeSession = sqliteSessionRef.current;
+          if (activeSession && activeSession.fileName === effectiveSource.fileName) {
+            session = activeSession;
+          } else {
+            skippedCount += 1;
+            continue;
+          }
+        }
+
+        try {
+          const status = applySqlRefreshFromSession(session, target.sheetId, effectiveSource, {
+            silent: true,
+            queuePendingColumns: !queuedPendingModal,
+          });
+          if (status === 'refreshed') {
+            refreshedCount += 1;
+          } else if (status === 'pending-columns') {
+            pendingColumnsCount += 1;
+            queuedPendingModal = true;
+          } else {
+            failedCount += 1;
+          }
+        } catch {
+          failedCount += 1;
+        }
+      }
+    } finally {
+      for (const sess of openedSessions.values()) {
+        sess.close();
+      }
+      setSqlRefreshing(false);
+    }
+
+    const parts: string[] = [];
+    if (refreshedCount > 0) {
+      parts.push(`Refreshed ${refreshedCount} SQL ${refreshedCount === 1 ? 'table' : 'tables'}`);
+    }
+    if (pendingColumnsCount > 0) {
+      parts.push(`${pendingColumnsCount} with new columns to review`);
+    }
+    if (skippedCount > 0) {
+      parts.push(`${skippedCount} skipped (open DB file to refresh)`);
+    }
+    if (failedCount > 0) {
+      parts.push(`${failedCount} failed`);
+    }
+    if (parts.length === 0) {
+      showToast('No SQL tables were refreshed', 'err');
+      return;
+    }
+    showToast(parts.join(' · '), failedCount > 0 && refreshedCount === 0 ? 'err' : 'ok');
+  }, [sqlRefreshing, backend, localRoot, applySqlRefreshFromSession, showToast]);
 
   const handleSqlRefreshFilePicked = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -11382,6 +11564,45 @@ export default function App() {
                       <RefreshCw className={`h-3.5 w-3.5 ${sqlRefreshing ? 'animate-spin' : ''}`} />
                       <span>Refresh SQL query</span>
                     </button>
+                    {(() => {
+                      const totalSqlTargets = doc.workbook.sheets.reduce((acc, s) => {
+                        const sheetTables = s.tables ?? [];
+                        const tableCount = sheetTables.filter((t) => Boolean(t.sqlSource)).length;
+                        const coveredByTable = Boolean(
+                          s.sqlSource &&
+                            sheetTables.some(
+                              (t) =>
+                                t.sqlSource &&
+                                ((s.sqlSource!.tableId && t.id === s.sqlSource!.tableId) ||
+                                  (!s.sqlSource!.tableId &&
+                                    s.sqlSource!.tableName &&
+                                    t.name.toLowerCase() === s.sqlSource!.tableName.toLowerCase())),
+                            ),
+                        );
+                        return acc + tableCount + (s.sqlSource && !coveredByTable ? 1 : 0);
+                      }, 0);
+                      return (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={sqlRefreshing || totalSqlTargets === 0}
+                          onClick={() => {
+                            setSqlMenuOpen(false);
+                            void handleRefreshAllSqlTables();
+                          }}
+                          title="Refresh all tables linked to a SQLite database file in this workbook"
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-[#ECFDF5] hover:text-[#065F46] disabled:opacity-50 cursor-pointer"
+                        >
+                          <Database className="h-3.5 w-3.5 text-slate-500" />
+                          <span className="flex-1 truncate">Refresh all</span>
+                          {totalSqlTargets > 0 && (
+                            <span className="text-[10px] font-medium text-slate-400 tabular-nums">
+                              {totalSqlTargets}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       role="menuitem"
