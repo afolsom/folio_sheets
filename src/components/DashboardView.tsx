@@ -15,6 +15,7 @@ import {
   GripVertical,
   LayoutDashboard,
   LayoutGrid,
+  Lock,
   Maximize2,
   Minimize2,
   Move,
@@ -106,6 +107,9 @@ interface DashboardViewProps {
   sheet: SheetData;
   dashboard: DashboardConfig;
   workbook: WorkbookData;
+  isProtected?: boolean;
+  protectedLabel?: string;
+  onRequestUnlock?: () => void;
   pendingRestore?: RangePickDraftSnapshot | null;
   onClearPendingRestore?: () => void;
   onStartRangePick?: (
@@ -591,6 +595,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   sheet,
   dashboard,
   workbook,
+  isProtected = false,
+  protectedLabel,
+  onRequestUnlock,
   pendingRestore = null,
   onClearPendingRestore,
   onStartRangePick,
@@ -602,6 +609,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [presenting, setPresenting] = useState(false);
+  const isReadOnly = presenting || isProtected;
   const [showPresentationFilters, setShowPresentationFilters] = useState(false);
   const [isBrowserFullscreen, setIsBrowserFullscreen] = useState(false);
   const presentationRootRef = useRef<HTMLDivElement>(null);
@@ -656,10 +664,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const dashboardFilters = dashboard.filters ?? EMPTY_DASH_FILTERS;
 
-  const { insights, activeInsightId } = useMemo(
+  const { insights, activeInsightId: storedActiveInsightId } = useMemo(
     () => normalizeDashboardInsights(dashboard),
     [dashboard],
   );
+  const [viewedInsightId, setViewedInsightId] = useState<string | null>(null);
+  const activeInsightId =
+    isProtected && viewedInsightId && insights.some((ins) => ins.id === viewedInsightId)
+      ? viewedInsightId
+      : storedActiveInsightId;
   const activeInsightIdx = Math.max(
     0,
     insights.findIndex((ins) => ins.id === activeInsightId),
@@ -671,7 +684,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [restoredCellRangeDraft, setRestoredCellRangeDraft] = useState<DashCellRangeDraftSnapshot | null>(null);
   const [restoredKpiDraft, setRestoredKpiDraft] = useState<DashKpiDraftSnapshot | null>(null);
 
-  // Reset dashboard-local UI state when switching to a different dashboard tab or Insight page
+  // Reset local viewed insight when switching dashboard tab or protection state
+  useEffect(() => {
+    setViewedInsightId(null);
+  }, [sheet.id, isProtected]);
+
+  // Reset dashboard-local UI state when switching to a different dashboard tab, Insight page, or entering protection lock
   useEffect(() => {
     setChartModal(null);
     setPivotModal(null);
@@ -687,11 +705,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setDragOverSlot(null);
     setDraggingFromSlot(null);
     setJustAddedFilterKey(null);
-  }, [sheet.id, activeInsightId]);
+  }, [sheet.id, activeInsightId, isProtected]);
 
   // Restore modal with picked range/cell when returning from visual workbook picking
   useEffect(() => {
-    if (!pendingRestore) return;
+    if (!pendingRestore || isProtected) return;
     if (pendingRestore.target === 'dash-chart') {
       const data = pendingRestore.data;
       setRestoredChartDraft(data);
@@ -1224,6 +1242,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const handleSelectInsight = (id: string) => {
     if (id === activeInsightId) return;
+    if (isProtected) {
+      if (insights.some((ins) => ins.id === id)) {
+        setViewedInsightId(id);
+      }
+      return;
+    }
     onUpdateDashboard((prev) => {
       const normalized = normalizeDashboardInsights(prev);
       if (!normalized.insights.some((ins) => ins.id === id)) return prev;
@@ -2096,19 +2120,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* Dashboard Top Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-2 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => setLibraryOpen((o) => !o)}
-                className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer shrink-0"
-                title={libraryOpen ? 'Hide object library' : 'Show object library'}
-                aria-label={libraryOpen ? 'Hide object library' : 'Show object library'}
-              >
-                {libraryOpen ? (
-                  <PanelLeftClose className="h-3.5 w-3.5" />
-                ) : (
-                  <PanelLeftOpen className="h-3.5 w-3.5" />
-                )}
-              </button>
+              {!isProtected && (
+                <button
+                  type="button"
+                  onClick={() => setLibraryOpen((o) => !o)}
+                  className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-[#0D6E52] hover:text-[#065F46] cursor-pointer shrink-0"
+                  title={libraryOpen ? 'Hide object library' : 'Show object library'}
+                  aria-label={libraryOpen ? 'Hide object library' : 'Show object library'}
+                >
+                  {libraryOpen ? (
+                    <PanelLeftClose className="h-3.5 w-3.5" />
+                  ) : (
+                    <PanelLeftOpen className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
               <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#ECFDF5] text-[#065F46]">
                 <LayoutDashboard className="h-4 w-4" />
               </div>
@@ -2126,6 +2152,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
+              {isProtected ? (
+                <button
+                  type="button"
+                  onClick={onRequestUnlock}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                  title={
+                    protectedLabel
+                      ? `Protected (${protectedLabel}) — click to unlock`
+                      : 'Protected — click to unlock'
+                  }
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>Protected · Unlock</span>
+                </button>
+              ) : (
+                <>
               {/* Direct Create Actions */}
               <div className="inline-flex flex-wrap items-center gap-1.5">
                 <button
@@ -2241,6 +2283,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   );
                 })}
               </div>
+                </>
+              )}
 
               <button
                 type="button"
@@ -2268,6 +2312,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <DashboardInsightPager
             insights={insights}
             activeInsightId={activeInsightId}
+            readOnly={isReadOnly}
             onSelectInsight={handleSelectInsight}
             onAddInsight={handleAddInsight}
             onRenameInsight={handleRenameInsight}
@@ -2284,6 +2329,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             workbook={workbook}
             evalCache={evalCache}
             justAddedKey={justAddedFilterKey}
+            readOnly={isReadOnly}
             onChangeFilter={handleChangeDashboardFilter}
             onRemoveFilter={handleRemoveDashboardFilter}
             onAddFilter={handleAddDashboardFilter}
@@ -2294,7 +2340,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Main Split: Object Library + Snap Grid + Optional Inline Pivot Editor */}
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
-        {!presenting && libraryOpen && (
+        {!isReadOnly && libraryOpen && (
           <aside className="w-64 max-w-[85vw] shrink-0 border-r border-slate-200 bg-white flex flex-col min-h-0 overflow-hidden absolute inset-y-0 left-0 z-20 shadow-xl md:static md:shadow-none">
             <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5 shrink-0">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
@@ -2481,9 +2527,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </>
         )}
 
-        {presenting && filledCount === 0 ? (
+        {isReadOnly && filledCount === 0 ? (
           <div className="flex flex-1 min-h-0 flex-col items-center justify-center p-10 text-center">
-            <Presentation className="h-10 w-10 text-slate-300 mb-3" />
+            {isProtected && !presenting ? (
+              <Lock className="h-10 w-10 text-amber-300 mb-3" />
+            ) : (
+              <Presentation className="h-10 w-10 text-slate-300 mb-3" />
+            )}
             <p className="text-base font-semibold text-slate-700">{activeInsight.name}</p>
             <p className="text-xs text-slate-500 mt-1">
               This insight page has no cards yet.
@@ -2495,12 +2545,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             insightName={activeInsight.name}
             slots={paddedSlots}
             placements={canvasPlacements}
-            presenting={presenting}
+            presenting={isReadOnly}
             hasDataSheets={dataSheets.length > 0}
             hasLibraryItems={library.length > 0}
             dragWidgetMime={DRAG_WIDGET_MIME}
             isCardLocked={(ref) =>
-              !presenting && ref.kind === 'text-box' && ref.id === editingTextBoxId
+              !isReadOnly && ref.kind === 'text-box' && ref.id === editingTextBoxId
             }
             onCommitPlacement={handleCommitCanvasPlacement}
             onBringForward={handleBringForward}
@@ -2515,7 +2565,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             }}
             onCardClick={(_slotIdx, slotRef) => {
               if (
-                !presenting &&
+                !isReadOnly &&
                 editingInlinePivotId !== null &&
                 slotRef.kind === 'inline-pivot' &&
                 editingInlinePivotId !== slotRef.id
@@ -2527,13 +2577,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               const { slotIdx, slotRef, isDragging, isResizing, isOverlapping, dragHandleProps, onBringForward: bringUp, onSendBack: sendDown } = ctx;
               const resolved = resolveWidget(slotRef);
               const isEditingThisPivot =
-                !presenting &&
+                !isReadOnly &&
                 resolved.ok &&
                 resolved.kind === 'pivot' &&
                 resolved.isInline &&
                 resolved.inlineId === editingInlinePivotId;
               const isEditingThisTextBox =
-                !presenting &&
+                !isReadOnly &&
                 resolved.ok &&
                 resolved.kind === 'text-box' &&
                 resolved.inlineId === editingTextBoxId;
@@ -2551,10 +2601,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   {/* Canvas Card Header (pointer drag handle) */}
                   <div
                     onPointerDown={
-                      presenting || isEditingThisTextBox ? undefined : dragHandleProps.onPointerDown
+                      isReadOnly || isEditingThisTextBox ? undefined : dragHandleProps.onPointerDown
                     }
                     className={`flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5 shrink-0 ${
-                      presenting || isEditingThisTextBox
+                      isReadOnly || isEditingThisTextBox
                         ? ''
                         : isDragging
                           ? 'cursor-grabbing'
@@ -2562,7 +2612,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     }`}
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
-                      {!presenting && (
+                      {!isReadOnly && (
                         <GripVertical className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                       )}
                       {slotRef.kind === 'chart' || slotRef.kind === 'inline-chart' ? (
@@ -2589,7 +2639,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                   : resolved.pivot.name
                           : 'Missing object'}
                       </span>
-                      {!presenting && resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
+                      {!isReadOnly && resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
                         <span
                           className={`hidden sm:inline-block rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
                             resolved.isInline
@@ -2614,7 +2664,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           </span>
                         )}
                     </div>
-                    {!presenting && (
+                    {!isReadOnly && (
                       <div className="flex items-center gap-0.5 shrink-0">
                         {isOverlapping && (
                           <>
@@ -2760,7 +2810,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-slate-500">
                         <AlertTriangle className="h-6 w-6 text-amber-400 mb-1.5" />
                         <p className="font-medium text-slate-700">{resolved.label}</p>
-                        {!presenting && (
+                        {!isReadOnly && (
                           <button
                             type="button"
                             onClick={() => clearSlot(slotIdx)}
@@ -2774,7 +2824,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <DashboardTextBoxCard
                         textBox={resolved.textBox}
                         isEditing={isEditingThisTextBox}
-                        readOnly={presenting}
+                        readOnly={isReadOnly}
                         onStartEdit={() => setEditingTextBoxId(resolved.inlineId)}
                         onStopEdit={() =>
                           setEditingTextBoxId((cur) => (cur === resolved.inlineId ? null : cur))
@@ -2809,7 +2859,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         evalCache={evalCache}
                         isInline={resolved.isInline}
                         onConfigure={
-                          !presenting && resolved.isInline && slotRef.kind === 'inline-pivot'
+                          !isReadOnly && resolved.isInline && slotRef.kind === 'inline-pivot'
                             ? () => setEditingInlinePivotId(slotRef.id)
                             : undefined
                         }
@@ -2833,7 +2883,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             const isDragging = draggingFromSlot === idx;
 
             if (!slotRef) {
-              if (presenting) {
+              if (isReadOnly) {
                 return <div key={`${activeInsightId}:empty-slide:${idx}`} aria-hidden="true" />;
               }
               return (
@@ -2957,13 +3007,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
             const resolved = resolveWidget(slotRef);
             const isEditingThisPivot =
-              !presenting &&
+              !isReadOnly &&
               resolved.ok &&
               resolved.kind === 'pivot' &&
               resolved.isInline &&
               resolved.inlineId === editingInlinePivotId;
             const isEditingThisTextBox =
-              !presenting &&
+              !isReadOnly &&
               resolved.ok &&
               resolved.kind === 'text-box' &&
               resolved.inlineId === editingTextBoxId;
@@ -2971,9 +3021,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             return (
               <div
                 key={`${activeInsightId}:${widgetRefKey(slotRef)}:${idx}`}
-                draggable={!presenting && !isEditingThisTextBox}
+                draggable={!isReadOnly && !isEditingThisTextBox}
                 onDragStart={(e) => {
-                  if (presenting || isEditingThisTextBox) {
+                  if (isReadOnly || isEditingThisTextBox) {
                     e.preventDefault();
                     return;
                   }
@@ -2984,17 +3034,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   setDragOverSlot(null);
                 }}
                 onDragOver={(e) => {
-                  if (!presenting) handleSlotDragOver(e, idx);
+                  if (!isReadOnly) handleSlotDragOver(e, idx);
                 }}
                 onDragLeave={() => {
-                  if (!presenting && dragOverSlot === idx) setDragOverSlot(null);
+                  if (!isReadOnly && dragOverSlot === idx) setDragOverSlot(null);
                 }}
                 onDrop={(e) => {
-                  if (!presenting) handleSlotDrop(e, idx);
+                  if (!isReadOnly) handleSlotDrop(e, idx);
                 }}
                 onClick={() => {
                   if (
-                    !presenting &&
+                    !isReadOnly &&
                     editingInlinePivotId !== null &&
                     slotRef.kind === 'inline-pivot' &&
                     resolved.ok &&
@@ -3005,21 +3055,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   }
                 }}
                 className={`flex min-h-[220px] flex-col rounded-xl border bg-white shadow-sm overflow-hidden transition-all ${
-                  isOver && !presenting
+                  isOver && !isReadOnly
                     ? 'border-[#0D6E52] ring-4 ring-[#0D6E52]/20'
                     : isEditingThisPivot || isEditingThisTextBox
                       ? 'border-[#0D6E52] ring-2 ring-[#0D6E52]/25'
                       : 'border-slate-200'
-                } ${isDragging && !presenting ? 'opacity-50' : ''}`}
+                } ${isDragging && !isReadOnly ? 'opacity-50' : ''}`}
               >
                 {/* Widget Card Header */}
                 <div
                   className={`flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 shrink-0 ${
-                    presenting || isEditingThisTextBox ? '' : 'cursor-grab active:cursor-grabbing'
+                    isReadOnly || isEditingThisTextBox ? '' : 'cursor-grab active:cursor-grabbing'
                   }`}
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
-                    {!presenting && (
+                    {!isReadOnly && (
                       <GripVertical className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                     )}
                     {slotRef.kind === 'chart' || slotRef.kind === 'inline-chart' ? (
@@ -3046,7 +3096,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 : resolved.pivot.name
                         : 'Missing object'}
                     </span>
-                    {!presenting && resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
+                    {!isReadOnly && resolved.ok && resolved.kind !== 'text-box' && resolved.sheet && (
                       <span
                         className={`hidden sm:inline-block rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
                           resolved.isInline
@@ -3076,7 +3126,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </span>
                       )}
                   </div>
-                  {!presenting && (
+                  {!isReadOnly && (
                   <div className="flex items-center gap-1 shrink-0">
                     {resolved.ok &&
                       resolved.isInline &&
@@ -3200,7 +3250,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-slate-500">
                       <AlertTriangle className="h-6 w-6 text-amber-400 mb-1.5" />
                       <p className="font-medium text-slate-700">{resolved.label}</p>
-                      {!presenting && (
+                      {!isReadOnly && (
                         <button
                           type="button"
                           onClick={() => clearSlot(idx)}
@@ -3214,7 +3264,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <DashboardTextBoxCard
                       textBox={resolved.textBox}
                       isEditing={isEditingThisTextBox}
-                      readOnly={presenting}
+                      readOnly={isReadOnly}
                       onStartEdit={() => setEditingTextBoxId(resolved.inlineId)}
                       onStopEdit={() =>
                         setEditingTextBoxId((cur) => (cur === resolved.inlineId ? null : cur))
@@ -3249,7 +3299,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       evalCache={evalCache}
                       isInline={resolved.isInline}
                       onConfigure={
-                        !presenting && resolved.isInline && slotRef.kind === 'inline-pivot'
+                        !isReadOnly && resolved.isInline && slotRef.kind === 'inline-pivot'
                           ? () => setEditingInlinePivotId(slotRef.id)
                           : undefined
                       }
@@ -3263,7 +3313,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
 
         {/* Right-side Pivot Editor Drawer for dashboard-owned pivot tables */}
-        {!presenting && activeInlinePivotEntry && (
+        {!isReadOnly && activeInlinePivotEntry && (
           <PivotEditorDrawer
             pivot={activeInlinePivotEntry.ref.pivot}
             ownerSheet={sheet}

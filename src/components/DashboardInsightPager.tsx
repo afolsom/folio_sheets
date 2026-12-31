@@ -16,6 +16,7 @@ import type { DashboardInsight } from '../spreadsheet/types';
 interface DashboardInsightPagerProps {
   insights: DashboardInsight[];
   activeInsightId: string;
+  readOnly?: boolean;
   onSelectInsight: (id: string) => void;
   onAddInsight: () => void;
   onRenameInsight: (id: string, nextName: string) => void;
@@ -29,6 +30,7 @@ const DRAG_INSIGHT_MIME = 'application/x-foliosheets-insight';
 export const DashboardInsightPager: React.FC<DashboardInsightPagerProps> = ({
   insights,
   activeInsightId,
+  readOnly = false,
   onSelectInsight,
   onAddInsight,
   onRenameInsight,
@@ -71,10 +73,15 @@ export const DashboardInsightPager: React.FC<DashboardInsightPagerProps> = ({
     el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [activeInsightId, insights.length]);
 
-  // Dismiss any open tab menu when switching to a different active Insight
+  // Dismiss any open tab menu or rename input when switching active Insight or entering read-only mode
   useEffect(() => {
     setMenuState(null);
-  }, [activeInsightId]);
+    if (readOnly) {
+      setEditingId(null);
+      setDraggingIdx(null);
+      setDropTarget(null);
+    }
+  }, [activeInsightId, readOnly]);
 
   useEffect(() => {
     if (!editingId) return;
@@ -111,6 +118,7 @@ export const DashboardInsightPager: React.FC<DashboardInsightPagerProps> = ({
   }, [menuState]);
 
   const startRename = (ins: DashboardInsight) => {
+    if (readOnly) return;
     cancelledRenameRef.current = false;
     setMenuState(null);
     setEditingId(ins.id);
@@ -132,6 +140,7 @@ export const DashboardInsightPager: React.FC<DashboardInsightPagerProps> = ({
 
   const openMenu = (e: React.MouseEvent<HTMLButtonElement>, ins: DashboardInsight, idx: number) => {
     e.stopPropagation();
+    if (readOnly) return;
     if (menuState?.id === ins.id) {
       setMenuState(null);
       return;
@@ -155,6 +164,10 @@ export const DashboardInsightPager: React.FC<DashboardInsightPagerProps> = ({
   };
 
   const handleTabDragStart = (e: React.DragEvent, idx: number) => {
+    if (readOnly) {
+      e.preventDefault();
+      return;
+    }
     setMenuState(null);
     setDraggingIdx(idx);
     e.dataTransfer.effectAllowed = 'move';
@@ -259,19 +272,27 @@ export const DashboardInsightPager: React.FC<DashboardInsightPagerProps> = ({
                 if (node) tabRefs.current.set(ins.id, node);
                 else tabRefs.current.delete(ins.id);
               }}
-              draggable={!isEditing}
+              draggable={!readOnly && !isEditing}
               onDragStart={(e) => handleTabDragStart(e, idx)}
               onDragEnd={() => {
                 setDraggingIdx(null);
                 setDropTarget(null);
               }}
-              onDragOver={(e) => handleTabDragOver(e, idx)}
-              onDragLeave={(e) => handleTabDragLeave(e, idx)}
-              onDrop={(e) => handleTabDrop(e, idx)}
+              onDragOver={(e) => {
+                if (!readOnly) handleTabDragOver(e, idx);
+              }}
+              onDragLeave={(e) => {
+                if (!readOnly) handleTabDragLeave(e, idx);
+              }}
+              onDrop={(e) => {
+                if (!readOnly) handleTabDrop(e, idx);
+              }}
               onClick={() => {
                 if (!isEditing) onSelectInsight(ins.id);
               }}
-              onDoubleClick={() => startRename(ins)}
+              onDoubleClick={() => {
+                if (!readOnly) startRename(ins);
+              }}
               role="tab"
               aria-selected={isActive}
               tabIndex={0}
@@ -280,12 +301,16 @@ export const DashboardInsightPager: React.FC<DashboardInsightPagerProps> = ({
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   onSelectInsight(ins.id);
-                } else if (e.key === 'F2') {
+                } else if (e.key === 'F2' && !readOnly) {
                   e.preventDefault();
                   startRename(ins);
                 }
               }}
-              title={`${ins.name} (double-click to rename, drag to reorder)`}
+              title={
+                readOnly
+                  ? ins.name
+                  : `${ins.name} (double-click to rename, drag to reorder)`
+              }
               className={`group relative inline-flex h-7 max-w-[196px] shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors select-none ${
                 isActive
                   ? 'border-[#0D6E52]/50 bg-white font-semibold text-[#065F46]'
@@ -337,7 +362,7 @@ export const DashboardInsightPager: React.FC<DashboardInsightPagerProps> = ({
                 <span className="truncate">{ins.name}</span>
               )}
 
-              {!isEditing && (
+              {!readOnly && !isEditing && (
                 <button
                   type="button"
                   onClick={(e) => openMenu(e, ins, idx)}
@@ -357,19 +382,21 @@ export const DashboardInsightPager: React.FC<DashboardInsightPagerProps> = ({
         })}
 
         {/* Trailing + Insight button right next to the tabs */}
-        <button
-          type="button"
-          onClick={onAddInsight}
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-dashed border-[#0D6E52]/50 bg-[#ECFDF5]/60 px-2.5 text-[11px] font-semibold text-[#065F46] hover:border-[#0D6E52] hover:bg-[#ECFDF5] cursor-pointer whitespace-nowrap ml-0.5"
-          title="Add a new blank Insight page (2 Vertical)"
-        >
-          <Plus className="h-3 w-3" />
-          <span>Insight</span>
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={onAddInsight}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-dashed border-[#0D6E52]/50 bg-[#ECFDF5]/60 px-2.5 text-[11px] font-semibold text-[#065F46] hover:border-[#0D6E52] hover:bg-[#ECFDF5] cursor-pointer whitespace-nowrap ml-0.5"
+            title="Add a new blank Insight page (2 Vertical)"
+          >
+            <Plus className="h-3 w-3" />
+            <span>Insight</span>
+          </button>
+        )}
       </div>
 
       {/* Fixed-position context menu so horizontal tab scrolling never clips it */}
-      {menuState && activeMenuInsight && (
+      {!readOnly && menuState && activeMenuInsight && (
         <div
           ref={menuRef}
           style={{ top: menuState.top, left: menuState.left }}

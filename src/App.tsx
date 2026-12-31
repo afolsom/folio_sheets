@@ -3084,6 +3084,11 @@ export default function App() {
   const handleSaveTableMetric = useCallback(
     (sheetId: string, tableId: string, metric: TableMetric) => {
       if (!doc) return;
+      const protRule = findActiveSheetProtection(doc.workbook, sheetId);
+      if (protRule) {
+        setUnlockPrompt({ rule: protRule, actionLabel: 'save a metric on' });
+        return;
+      }
       const targetSheet = doc.workbook.sheets.find((s) => s.id === sheetId);
       const existingTable = targetSheet?.tables?.find((t) => t.id === tableId);
       if (!targetSheet || !existingTable) return;
@@ -10588,12 +10593,14 @@ export default function App() {
 
   const handleUpdateDashboard = useCallback(
     (updater: (prev: DashboardConfig) => DashboardConfig) => {
+      const curSheet = protSheetRef.current;
+      if (curSheet && !guardSheetEdit(curSheet.id, 'edit dashboard')) return;
       updateActiveSheet((s) => {
         if (!s.dashboard) return s;
         return { ...s, dashboard: updater(s.dashboard) };
       });
     },
-    [updateActiveSheet],
+    [guardSheetEdit, updateActiveSheet],
   );
 
   // --- Visual cross-workbook range & cell picker ---
@@ -12633,32 +12640,55 @@ export default function App() {
                     </div>
                   }
                 >
-                  <DashboardView
-                    sheet={activeSheet}
-                    dashboard={activeSheet.dashboard}
-                    workbook={doc.workbook}
-                    pendingRestore={
-                      pendingDashRestore?.sheetId === activeSheet.id
-                        ? pendingDashRestore.snapshot
-                        : null
-                    }
-                    onClearPendingRestore={() => setPendingDashRestore(null)}
-                    onStartRangePick={(target, kind, label, initialSheetId, initialRange, snapshot, originInsightId) =>
-                      startRangePick({
-                        target,
-                        kind,
-                        label,
-                        initialSheetId,
-                        initialRange,
-                        snapshot,
-                        originInsightId,
-                      })
-                    }
-                    onUpdateDashboard={handleUpdateDashboard}
-                    onJumpToWidget={handleJumpToDashboardWidget}
-                    onSaveTableMetric={handleSaveTableMetric}
-                    onNotify={showToast}
-                  />
+                  {(() => {
+                    const activeDashProtection = findActiveSheetProtection(
+                      doc.workbook,
+                      activeSheet.id,
+                    );
+                    const protectedLabel = activeDashProtection
+                      ? activeDashProtection.label ||
+                        formatProtectionTargetLabel(activeDashProtection, doc.workbook.sheets)
+                      : undefined;
+                    return (
+                      <DashboardView
+                        sheet={activeSheet}
+                        dashboard={activeSheet.dashboard}
+                        workbook={doc.workbook}
+                        isProtected={Boolean(activeDashProtection)}
+                        protectedLabel={protectedLabel}
+                        onRequestUnlock={
+                          activeDashProtection
+                            ? () =>
+                                setUnlockPrompt({
+                                  rule: activeDashProtection,
+                                  actionLabel: 'edit dashboard',
+                                })
+                            : undefined
+                        }
+                        pendingRestore={
+                          pendingDashRestore?.sheetId === activeSheet.id
+                            ? pendingDashRestore.snapshot
+                            : null
+                        }
+                        onClearPendingRestore={() => setPendingDashRestore(null)}
+                        onStartRangePick={(target, kind, label, initialSheetId, initialRange, snapshot, originInsightId) =>
+                          startRangePick({
+                            target,
+                            kind,
+                            label,
+                            initialSheetId,
+                            initialRange,
+                            snapshot,
+                            originInsightId,
+                          })
+                        }
+                        onUpdateDashboard={handleUpdateDashboard}
+                        onJumpToWidget={handleJumpToDashboardWidget}
+                        onSaveTableMetric={handleSaveTableMetric}
+                        onNotify={showToast}
+                      />
+                    );
+                  })()}
                 </Suspense>
               ) : (
                 <>
