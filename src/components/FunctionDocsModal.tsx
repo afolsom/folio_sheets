@@ -61,6 +61,24 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     ],
   },
   {
+    id: 'custom-data-entry-forms',
+    title: 'Custom Data Entry Forms',
+    category: 'Tables',
+    summary:
+      'Build reusable forms that fill selected fields across one or more structured tables in one submission, with linked fields so shared values are entered only once.',
+    steps: [
+      'Open Data Entry → Custom Forms in the sidebar (or click Custom Forms inside the Tables modal) and select New Form.',
+      'Give the form a name and optional description, then check every structured table across your workbook that should receive a new row when submitted.',
+      'Click specific fields under Available fields to add (or + Add all) to build the form. Calculated fields are skipped automatically and shown as info notes since their formulas carry down on submit.',
+      'When multiple selected tables share the same field names, click Link all matching fields to merge them into a single input—or use + Link field… on any input to link fields manually (even if column names differ). Use the unlink button on any chip to split a field back out.',
+      'Optionally reorder inputs, mark fields as Required, or choose Auto dropdown, Manual text only, or a specific workbook dropdown override. Save the form, then use Submit & Add Another or Submit & Close.',
+    ],
+    tips: [
+      'Every submission appends rows to all target tables in a single undoable step, expanding table ranges, preserving totals rows, applying column formats/dropdowns, and syncing pivot tables automatically.',
+      'Saved custom forms are stored inside your .lgrid.json workbook file and remain available whenever you reopen it. If a linked table or column shifts position, fields match back cleanly by header name.',
+    ],
+  },
+  {
     id: 'calculated-fields',
     title: 'Table Calculated Fields',
     category: 'Tables',

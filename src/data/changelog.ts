@@ -18,6 +18,20 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'multi-table-custom-forms',
+    title: 'Multi-Table Custom Data Entry Forms & Linked Fields',
+    date: 'Dec 31, 2026',
+    category: 'Tables & Data',
+    summary:
+      'Create reusable custom data entry forms that fill selected fields across multiple structured tables at once, with linked fields so shared values only need to be entered once.',
+    highlights: [
+      'Open Data Entry → Custom Forms in the sidebar or click Custom Forms inside the Tables modal to create, fill, edit, duplicate, or delete forms saved right inside your workbook.',
+      'Select any combination of structured tables across worksheets and pick only the editable fields you want on the form—calculated fields carry down automatically on submit.',
+      'Click Link all matching fields when multiple tables share the same field names, or use + Link field… to link any fields manually so one entry populates every linked table.',
+      'Supports required-field validation, column dropdown inheritance (or per-input dropdown overrides), reordering, and atomic multi-table submission with single-step undo.',
+    ],
+  },
+  {
     id: 'refresh-all-sql-tables',
     title: 'Refresh All SQL Tables Across Workbook',
     date: 'Dec 31, 2026',
