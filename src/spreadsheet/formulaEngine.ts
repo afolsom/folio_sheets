@@ -1,6 +1,7 @@
 import {
   sanitizeCellLinkUrl,
 } from './linkUtils';
+import { sanitizeCustomForms } from './customFormUtils';
 import type {
   CellAddress,
   CellData,
@@ -4194,6 +4195,11 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           const validSheetIds = new Set(parsed.sheets.map((s) => s.id));
           const namedRanges = sanitizeNamedRanges(parsed.namedRanges, validSheetIds);
           return namedRanges.length > 0 ? { namedRanges } : {};
+        })(),
+        ...(() => {
+          const validSheetIds = new Set(parsed.sheets.map((s) => s.id));
+          const customForms = sanitizeCustomForms(parsed.customForms, validSheetIds);
+          return customForms.length > 0 ? { customForms } : {};
         })(),
       };
     }

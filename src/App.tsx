@@ -170,6 +170,10 @@ const ChartsModal = lazyWithRetry(
   () => import('./components/ChartsModal').then((m) => ({ default: m.ChartsModal })),
   'ChartsModal',
 );
+const CustomFormModal = lazyWithRetry(
+  () => import('./components/CustomFormModal').then((m) => ({ default: m.CustomFormModal })),
+  'CustomFormModal',
+);
 const DataEntryModal = lazyWithRetry(
   () => import('./components/DataEntryModal').then((m) => ({ default: m.DataEntryModal })),
   'DataEntryModal',
@@ -317,6 +321,7 @@ import type {
   HorizontalAlign,
   EvalValue,
   NamedRange,
+  CustomDataEntryForm,
   NormalizedRange,
   NumberFormatType,
   OpenDocument,
@@ -334,6 +339,7 @@ import type {
   WorkbookData,
   WorkspaceEntry,
 } from './spreadsheet/types';
+import { buildCustomFormSubmissionPayloads } from './spreadsheet/customFormUtils';
 import {
   NEW_SHEET_DEST_ID,
   checkPivotDestinationOverlap,
@@ -551,6 +557,11 @@ export default function App() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [chartsOpen, setChartsOpen] = useState(false);
   const [dataEntryOpen, setDataEntryOpen] = useState(false);
+  const [customFormModalState, setCustomFormModalState] = useState<{
+    open: boolean;
+    formId: string | null;
+    view: 'list' | 'fill' | 'create';
+  }>({ open: false, formId: null, view: 'list' });
   const [tableModalState, setTableModalState] = useState<{
     open: boolean;
     mode: 'create' | 'add-row' | 'add-field' | 'manage';
@@ -9214,6 +9225,7 @@ export default function App() {
         showHome ||
         tableModalState.open ||
         dataEntryOpen ||
+        customFormModalState.open ||
         pivotModalState.open ||
         dropdownFromRangeState.open ||
         sendToSqliteState.open ||
@@ -9657,6 +9669,7 @@ export default function App() {
         chartsOpen ||
         tableModalState.open ||
         dataEntryOpen ||
+        customFormModalState.open ||
         pivotModalState.open ||
         dropdownFromRangeState.open ||
         sendToSqliteState.open ||
@@ -13372,6 +13385,7 @@ export default function App() {
             open={dataEntryOpen}
             hasWorkbook={Boolean(doc && activeSheet)}
             tableCount={workbookTableCount}
+            customFormCount={doc?.workbook.customForms?.length ?? 0}
             activeTableName={activeTable?.name ?? null}
             sqliteConnectedName={sqliteSession?.fileName ?? null}
             sqliteTableCount={sqliteTables.length}
@@ -13389,7 +13403,195 @@ export default function App() {
                 tableId: firstTableId,
               });
             }}
+            onSelectCustomForms={() =>
+              setCustomFormModalState({
+                open: true,
+                formId: null,
+                view: (doc?.workbook.customForms?.length ?? 0) > 0 ? 'list' : 'create',
+              })
+            }
             onSelectSqliteEditor={() => setSqliteOpen(true)}
+          />
+        )}
+        {customFormModalState.open && doc && (
+          <CustomFormModal
+            open={customFormModalState.open}
+            workbook={doc.workbook}
+            initialFormId={customFormModalState.formId}
+            initialView={customFormModalState.view}
+            onClose={() => setCustomFormModalState((prev) => ({ ...prev, open: false }))}
+            onSaveForm={(form) => {
+              updateWorkbook((wb) => {
+                const existing = wb.customForms ?? [];
+                const idx = existing.findIndex((f) => f.id === form.id);
+                const next =
+                  idx >= 0
+                    ? existing.map((f, i) => (i === idx ? form : f))
+                    : [...existing, form];
+                return { ...wb, customForms: next };
+              });
+              showToast(`Saved custom form "${form.name}"`);
+            }}
+            onDeleteForm={(formId) => {
+              const removedName = doc.workbook.customForms?.find((f) => f.id === formId)?.name;
+              updateWorkbook((wb) => {
+                const next = (wb.customForms ?? []).filter((f) => f.id !== formId);
+                return { ...wb, ...(next.length > 0 ? { customForms: next } : { customForms: undefined }) };
+              });
+              showToast(removedName ? `Deleted custom form "${removedName}"` : 'Deleted custom form');
+            }}
+            onSubmitForm={(form, valuesByInputId, keepOpen) => {
+              const payloads = buildCustomFormSubmissionPayloads(
+                doc.workbook,
+                form,
+                valuesByInputId,
+              );
+              const insertedTables: string[] = [];
+              const skippedTables: string[] = [];
+              const payloadKeySet = new Set(payloads.map((p) => `${p.sheetId}::${p.tableId}`));
+
+              for (const binding of form.tables) {
+                const sh = doc.workbook.sheets.find((s) => s.id === binding.sheetId);
+                const tbl = sh?.tables?.find((t) => t.id === binding.tableId);
+                if (!sh || !tbl) {
+                  skippedTables.push('Missing table');
+                } else if (payloadKeySet.has(`${sh.id}::${tbl.id}`)) {
+                  insertedTables.push(tbl.name);
+                }
+              }
+
+              if (payloads.length > 0) {
+                updateWorkbook((wb) => {
+                  const bySheet = new Map<string, typeof payloads>();
+                  for (const p of payloads) {
+                    const list = bySheet.get(p.sheetId) ?? [];
+                    list.push(p);
+                    bySheet.set(p.sheetId, list);
+                  }
+                  return {
+                    ...wb,
+                    sheets: wb.sheets.map((s) => {
+                      const sheetPayloads = bySheet.get(s.id);
+                      if (!sheetPayloads || sheetPayloads.length === 0) return s;
+
+                      let nextCells = { ...s.cells };
+                      let nextRowCount = s.rowCount;
+                      let nextAutoFilter = s.autoFilter;
+                      let nextTables = [...(s.tables ?? [])];
+                      const validDropdownIds = new Set((wb.dropdowns ?? []).map((d) => d.id));
+
+                      for (const p of sheetPayloads) {
+                        const liveTable = nextTables.find((t) => t.id === p.tableId);
+                        if (!liveTable) continue;
+
+                        const liveBounds = getTableDataBounds(liveTable);
+                        const reuseRow =
+                          liveBounds.hasDataRows &&
+                          liveBounds.minRow === liveBounds.maxRow &&
+                          Array.from(
+                            { length: liveBounds.maxCol - liveBounds.minCol + 1 },
+                            (_, i) => liveBounds.minCol + i,
+                          ).every(
+                            (col) => (nextCells[cellKey(liveBounds.minRow, col)]?.raw?.trim() ?? '') === '',
+                          );
+
+                        const insertAt = reuseRow
+                          ? liveBounds.minRow
+                          : liveTable.showTotalsRow
+                            ? liveTable.range.maxRow
+                            : liveBounds.maxRow + 1;
+
+                        if (!reuseRow && liveTable.showTotalsRow) {
+                          const shifted: Record<string, CellData> = {};
+                          for (const [k, v] of Object.entries(nextCells)) {
+                            const ref = parseCellRef(k);
+                            if (!ref) continue;
+                            if (
+                              ref.row >= insertAt &&
+                              ref.col >= liveTable.range.minCol &&
+                              ref.col <= liveTable.range.maxCol
+                            ) {
+                              shifted[cellKey(ref.row + 1, ref.col)] = v;
+                            } else {
+                              shifted[k] = v;
+                            }
+                          }
+                          nextCells = shifted;
+                        }
+
+                        for (let col = liveTable.range.minCol; col <= liveTable.range.maxCol; col++) {
+                          const rawVal = p.values[col];
+                          if (rawVal !== undefined && rawVal !== '') {
+                            const k = cellKey(insertAt, col);
+                            nextCells[k] = { ...(nextCells[k] ?? {}), raw: rawVal };
+                          }
+                        }
+
+                        fillCalculatedFieldsForRows(
+                          liveTable,
+                          insertAt,
+                          insertAt,
+                          nextCells,
+                          shiftFormula,
+                          false,
+                        );
+                        applyColumnFormatsForRows(liveTable, insertAt, insertAt, nextCells, {
+                          force: false,
+                        });
+                        if (validDropdownIds.size > 0 && liveTable.columnDropdowns) {
+                          applyColumnDropdownsForRows(liveTable, insertAt, insertAt, nextCells, {
+                            force: false,
+                            validDropdownIds,
+                          });
+                        }
+
+                        const nextMaxRow = reuseRow
+                          ? liveTable.range.maxRow
+                          : liveTable.range.maxRow + 1;
+                        nextRowCount = Math.max(nextRowCount, nextMaxRow + 1);
+
+                        const autoFilterMatches =
+                          !reuseRow &&
+                          nextAutoFilter &&
+                          nextAutoFilter.range.minRow === liveTable.range.minRow &&
+                          nextAutoFilter.range.maxRow === liveTable.range.maxRow &&
+                          nextAutoFilter.range.minCol === liveTable.range.minCol &&
+                          nextAutoFilter.range.maxCol === liveTable.range.maxCol;
+                        if (autoFilterMatches && nextAutoFilter) {
+                          nextAutoFilter = {
+                            ...nextAutoFilter,
+                            range: { ...nextAutoFilter.range, maxRow: nextMaxRow },
+                          };
+                        }
+
+                        nextTables = nextTables.map((t) =>
+                          t.id === p.tableId
+                            ? { ...t, range: { ...t.range, maxRow: nextMaxRow } }
+                            : t,
+                        );
+                      }
+
+                      return {
+                        ...s,
+                        rowCount: nextRowCount,
+                        cells: nextCells,
+                        ...(nextAutoFilter ? { autoFilter: nextAutoFilter } : {}),
+                        tables: nextTables,
+                      };
+                    }),
+                  };
+                });
+              }
+
+              if (!keepOpen && insertedTables.length > 0) {
+                showToast(
+                  `Added row to ${insertedTables.join(', ')}${
+                    skippedTables.length > 0 ? ` (${skippedTables.length} missing table skipped)` : ''
+                  }`,
+                );
+              }
+              return { insertedTables, skippedTables };
+            }}
           />
         )}
         {pendingSqlNewColumns && (
@@ -13604,6 +13806,14 @@ export default function App() {
             onCopyText={handleCopyTableText}
             onSetTableColumnDropdown={handleSetTableColumnDropdown}
             onCreateTableColumnDropdown={handleCreateTableColumnDropdown}
+            customFormCount={doc.workbook.customForms?.length ?? 0}
+            onOpenCustomForms={() =>
+              setCustomFormModalState({
+                open: true,
+                formId: null,
+                view: (doc.workbook.customForms?.length ?? 0) > 0 ? 'list' : 'create',
+              })
+            }
             onSendToSqlite={(tableId) =>
               setSendToSqliteState({
                 open: true,

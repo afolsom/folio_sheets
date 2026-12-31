@@ -119,6 +119,8 @@ export interface TableModalProps {
     name: string,
     options: string[],
   ) => string | null;
+  customFormCount?: number;
+  onOpenCustomForms?: () => void;
 }
 
 const CUSTOM_OPTION_VALUE = '__foliogrid_custom_value__';
@@ -153,6 +155,8 @@ export const TableModal: React.FC<TableModalProps> = ({
   onSendToSqlite,
   onSetTableColumnDropdown,
   onCreateTableColumnDropdown,
+  customFormCount = 0,
+  onOpenCustomForms,
 }) => {
   const [tab, setTab] = useState<TableModalMode>(initialMode);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(initialTableId ?? null);
@@ -843,6 +847,20 @@ export const TableModal: React.FC<TableModalProps> = ({
             <Table2 className="h-3.5 w-3.5" />
             Manage ({allTables.length})
           </button>
+          {onOpenCustomForms && allTables.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenCustomForms();
+              }}
+              className="ml-auto mb-1 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#0D6E52]/30 bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-medium text-[#065F46] hover:bg-[#D1FAE5] cursor-pointer"
+              title="Create or fill multi-table custom data entry forms"
+            >
+              <ListPlus className="h-3 w-3" />
+              Custom Forms{customFormCount > 0 ? ` (${customFormCount})` : ''}
+            </button>
+          )}
         </div>
 
         {/* Body */}

@@ -623,6 +623,44 @@ export interface NamedRange {
   comment?: string;
 }
 
+export interface CustomFormTableBinding {
+  sheetId: string;
+  tableId: string;
+}
+
+export interface CustomFormTargetField {
+  sheetId: string;
+  tableId: string;
+  /** 0-based absolute column index on the sheet */
+  col: number;
+  /** Stored header label used for display and fallback lookup if columns shift */
+  fieldName: string;
+}
+
+export interface CustomFormInput {
+  id: string;
+  /** User-facing label shown in the form */
+  label: string;
+  /** One or more table fields populated by this single input (linked when length > 1) */
+  targets: CustomFormTargetField[];
+  /** Optional dropdown override; otherwise inherits the first bound target column dropdown */
+  dropdownId?: string;
+  required?: boolean;
+  placeholder?: string;
+}
+
+export interface CustomDataEntryForm {
+  id: string;
+  name: string;
+  description?: string;
+  /** Ordered list of structured tables that receive a row when submitted */
+  tables: CustomFormTableBinding[];
+  /** Ordered list of form inputs (inputs with multiple targets link values across tables) */
+  inputs: CustomFormInput[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WorkbookData {
   format: 'ledgergrid';
   version: 1;
@@ -633,6 +671,8 @@ export interface WorkbookData {
   dropdowns?: CellDropdown[];
   /** Reusable named ranges shared across all sheets in this workbook */
   namedRanges?: NamedRange[];
+  /** Reusable custom data entry forms spanning one or more structured tables */
+  customForms?: CustomDataEntryForm[];
 }
 
 export interface CellAddress {
