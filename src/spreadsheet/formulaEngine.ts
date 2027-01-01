@@ -26,6 +26,13 @@ import type {
 import { sanitizeSheetComments } from './commentUtils';
 import { cloneCanvasPlacements } from './dashboardCanvas';
 import { sanitizeWorkbookDropdowns } from './dropdownUtils';
+import { getFormulaDoc } from './formulaDocs';
+import {
+  evalLambdaCall,
+  isLambdaKeyword,
+  validateLambdaBodySyntax,
+} from './lambdaEngine';
+import { sanitizeNamedFunctions } from './namedFunctionUtils';
 import { sanitizeNamedRanges } from './namedRangeUtils';
 import { evaluatePivotBy, isPivotByAggregator } from './pivotBy';
 import {
@@ -308,6 +315,46 @@ function tokenize(input: string): Token[] {
 
   tokens.push({ type: 'eof', value: '' });
   return tokens;
+}
+
+export function validateNamedFunctionBodySyntax(body: string): string | null {
+  return validateLambdaBodySyntax(body, tokenize);
+}
+
+const EXTRA_BUILTINS = new Set(['IF', 'IFERROR', 'IFNA', 'IFS', 'PIVOTBY', 'AVG', 'CEIL', 'CONCATENATE']);
+
+function isBuiltinSpreadsheetFunction(upperName: string): boolean {
+  if (isLambdaKeyword(upperName)) return false;
+  return EXTRA_BUILTINS.has(upperName) || Boolean(getFormulaDoc(upperName)) || isPivotByAggregator(upperName);
+}
+
+function addSubScalar(op: '+' | '-', lv: EvalValue, rv: EvalValue): EvalValue {
+  if (isErrorValue(lv)) return lv;
+  if (isErrorValue(rv)) return rv;
+
+  const dateL = tryParseDateOperand(lv);
+  const dateR = tryParseDateOperand(rv);
+
+  if (dateL && dateR && op === '-') {
+    if (!dateL.hasTime && !dateR.hasTime) {
+      return parsedDateToUtcDay(dateL) - parsedDateToUtcDay(dateR);
+    }
+    return parsedDateToSerial(dateL) - parsedDateToSerial(dateR);
+  }
+
+  if (dateL && !dateR) {
+    const delta = toNumber(rv);
+    return addCalendarDaysToDate(dateL, op === '+' ? delta : -delta);
+  }
+
+  if (!dateL && dateR && op === '+') {
+    const delta = toNumber(lv);
+    return addCalendarDaysToDate(dateR, delta);
+  }
+
+  const a = toNumber(lv);
+  const b = toNumber(rv);
+  return op === '+' ? a + b : a - b;
 }
 
 type EvalMatrix = EvalValue[][];
@@ -2007,6 +2054,10 @@ function runEvaluationPass(
     workbook?.namedRanges && workbook.namedRanges.length > 0
       ? new Map(workbook.namedRanges.map((nr) => [nr.name.toUpperCase(), nr]))
       : null;
+  const namedFunctionByUpper =
+    workbook?.namedFunctions && workbook.namedFunctions.length > 0
+      ? new Map(workbook.namedFunctions.map((nf) => [nf.name.toUpperCase(), nf]))
+      : null;
 
   const cellHasAuthoredValue = (k: string): boolean => {
     const c = sheet.cells[k];
@@ -2057,6 +2108,7 @@ function runEvaluationPass(
 
       const peek = () => tokens[pos];
       const consume = () => tokens[pos++];
+      let lambdaHostCtx: Parameters<typeof evalLambdaCall>[2] | null = null;
 
       const evalRange = (aRef: string, bRef: string): EvalMatrix => {
         const a = parseCellRef(aRef);
@@ -2264,34 +2316,7 @@ function runEvaluationPass(
         while (peek().type === 'op' && (peek().value === '+' || peek().value === '-')) {
           const op = consume().value;
           const right = parseMulDiv();
-          left = broadcastBinary(left, right, (lv, rv) => {
-            if (isErrorValue(lv)) return lv;
-            if (isErrorValue(rv)) return rv;
-
-            const dateL = tryParseDateOperand(lv);
-            const dateR = tryParseDateOperand(rv);
-
-            if (dateL && dateR && op === '-') {
-              if (!dateL.hasTime && !dateR.hasTime) {
-                return parsedDateToUtcDay(dateL) - parsedDateToUtcDay(dateR);
-              }
-              return parsedDateToSerial(dateL) - parsedDateToSerial(dateR);
-            }
-
-            if (dateL && !dateR) {
-              const delta = toNumber(rv);
-              return addCalendarDaysToDate(dateL, op === '+' ? delta : -delta);
-            }
-
-            if (!dateL && dateR && op === '+') {
-              const delta = toNumber(lv);
-              return addCalendarDaysToDate(dateR, delta);
-            }
-
-            const a = toNumber(lv);
-            const b = toNumber(rv);
-            return op === '+' ? a + b : a - b;
-          });
+          left = broadcastBinary(left, right, (lv, rv) => addSubScalar(op as '+' | '-', lv, rv));
         }
         return left;
       };
@@ -2319,7 +2344,10 @@ function runEvaluationPass(
         if (peek().type === 'op' && peek().value === '^') {
           consume();
           const right = parsePower();
-          left = broadcastBinary(left, right, (lv, rv) => Math.pow(toNumber(lv), toNumber(rv)));
+          left = broadcastBinary(left, right, (lv, rv) => {
+            const p = Math.pow(toNumber(lv), toNumber(rv));
+            return Number.isFinite(p) ? p : { error: '#NUM!' };
+          });
         }
         return left;
       };
@@ -2409,6 +2437,7 @@ function runEvaluationPass(
           return evalStructuredRef('', spec);
         }
         if (tok.type === 'ident') {
+          const identStartPos = pos;
           const name = consume().value;
           if (peek().type === 'structref') {
             const spec = consume().value;
@@ -2422,6 +2451,43 @@ function runEvaluationPass(
               return evalNamedRange(name);
             }
             throw new Error('#NAME?');
+          }
+          if (isLambdaKeyword(name) || namedFunctionByUpper?.has(name)) {
+            if (!lambdaHostCtx) {
+              lambdaHostCtx = {
+                tokenize,
+                evalRange,
+                evalCellRef: (ref: string) => {
+                  const parsedRef = parseCellRef(ref);
+                  if (!parsedRef) throw new Error('#REF!');
+                  return evalCell(cellKey(parsedRef.row, parsedRef.col));
+                },
+                evalSpillRef,
+                evalStructuredRef,
+                evalNamedRange,
+                hasTable: (tName: string) => Boolean(findTableByName(tName, sheet, workbook)),
+                hasNamedRange: (upperName: string) => Boolean(namedRangeByUpper?.has(upperName)),
+                callBuiltin: callFunction,
+                isBuiltinFunction: isBuiltinSpreadsheetFunction,
+                callPivotBy: evaluatePivotBy,
+                isPivotByAggregator,
+                namedFunctions: namedFunctionByUpper,
+                isErrorValue,
+                toNumber,
+                toString,
+                toBool,
+                compareValues,
+                addSubScalar,
+                broadcastUnary,
+                broadcastBinary,
+                broadcastArgs,
+                hstackMatrices,
+                vstackMatrices,
+              };
+            }
+            const { matrix, nextPos } = evalLambdaCall(tokens, identStartPos, lambdaHostCtx);
+            pos = nextPos;
+            return matrix;
           }
           consume(); // (
 
@@ -4224,6 +4290,10 @@ export function parseWorkbookContent(content: string, ext: 'workbook' | 'csv' | 
           const validSheetIds = new Set(parsed.sheets.map((s) => s.id));
           const namedRanges = sanitizeNamedRanges(parsed.namedRanges, validSheetIds);
           return namedRanges.length > 0 ? { namedRanges } : {};
+        })(),
+        ...(() => {
+          const namedFunctions = sanitizeNamedFunctions(parsed.namedFunctions);
+          return namedFunctions.length > 0 ? { namedFunctions } : {};
         })(),
         ...(() => {
           const validSheetIds = new Set(parsed.sheets.map((s) => s.id));

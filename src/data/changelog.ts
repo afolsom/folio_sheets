@@ -18,6 +18,34 @@ export const CHANGELOG_CATEGORIES: ChangelogCategory[] = [
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: 'named-functions-lambda-engine',
+    title: 'Named Functions, LET, LAMBDA & Array Helpers',
+    date: 'Jan 1, 2027',
+    category: 'Analysis',
+    summary:
+      'Build reusable workbook-wide custom functions in a dedicated Named functions tab inside the Names manager, powered by LET, LAMBDA, ISOMITTED, and dynamic array helper functions.',
+    highlights: [
+      'Open Names in the toolbar to switch between Named ranges and the new Named functions tab (with a combined live count on the toolbar button).',
+      'Create custom functions with required or optional parameters, parameter descriptions, click-to-insert argument chips, and live body syntax checking—all saved inside your .lgrid.json workbook.',
+      'Use LET, LAMBDA (including immediate invocation and closures), ISOMITTED, MAP, REDUCE, SCAN, BYROW, BYCOL, and MAKEARRAY—including bare function names like BYROW(A1:C5, SUM) or MAP(A1:A5, DOUBLE_IT).',
+      'Custom functions appear in formula autocomplete with live parameter signature hints, and renaming one automatically updates direct calls and trailing helper arguments across cells, table calculated fields, and other named functions.',
+      'Built-in AST caching and strict depth, step, array-size, and non-recursion guardrails (#CALC! / #NUM!) keep sheets fast and prevent runaway loops.',
+    ],
+  },
+  {
+    id: 'dashboard-protection-and-engine-optimizations',
+    title: 'Protected Dashboard Enforcement & Engine Optimizations',
+    date: 'Jan 1, 2027',
+    category: 'Dashboards',
+    summary:
+      'Enforced sheet and workbook protection across dashboard pages, fixed formula edge cases, and sped up Name Manager usage analysis and lambda evaluation.',
+    highlights: [
+      'Protected dashboards now enter read-only mode with an unlock badge—letting you browse charts and insight pages while blocking edits and deletions to widgets and metrics until unlocked.',
+      'Fixed error propagation in unary and percentage expressions inside lambdas, guarded non-finite exponent results (^ now returns #NUM! instead of NaN/Infinity), and tightened IFERROR/IFNA handling.',
+      'Replaced repeated workbook scans in the Name Manager with a single-pass usage counter, switched the lambda AST cache to LRU eviction, and hoisted evaluation host contexts to cut per-cell allocations.',
+    ],
+  },
+  {
     id: 'sheet-range-workbook-protection',
     title: 'Sheet, Range & Workbook Protection',
     date: 'Dec 31, 2026',

@@ -632,6 +632,24 @@ export interface NamedRange {
   comment?: string;
 }
 
+export interface NamedFunctionParam {
+  name: string;
+  description?: string;
+  optional?: boolean;
+}
+
+export interface NamedFunction {
+  id: string;
+  name: string;
+  /** Ordered argument names used inside the body formula */
+  params: NamedFunctionParam[];
+  /** Reusable formula expression body (stored without leading '=') */
+  body: string;
+  description?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface CustomFormTableBinding {
   sheetId: string;
   tableId: string;
@@ -707,6 +725,8 @@ export interface WorkbookData {
   dropdowns?: CellDropdown[];
   /** Reusable named ranges shared across all sheets in this workbook */
   namedRanges?: NamedRange[];
+  /** Reusable workbook-wide named functions (LAMBDA-backed custom formulas) */
+  namedFunctions?: NamedFunction[];
   /** Reusable custom data entry forms spanning one or more structured tables */
   customForms?: CustomDataEntryForm[];
   /** Optional edit-protection rules covering the workbook, individual sheets, or cell ranges */

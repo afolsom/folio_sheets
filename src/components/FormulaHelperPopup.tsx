@@ -1,4 +1,4 @@
-import { BookOpen, Columns3, Hash, Table2, Tag, X } from 'lucide-react';
+import { BookOpen, Columns3, FunctionSquare, Hash, Table2, Tag, X } from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
 import {
   type FormulaAutocompleteItem,
@@ -83,7 +83,7 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
               <p className="mt-0.5 text-[11px] text-slate-500">{signature.fn.summary}</p>
             </div>
             <div className="flex items-center gap-1 shrink-0">
-              {onOpenDocs && (
+              {onOpenDocs && !signature.fn.isCustom && (
                 <button
                   type="button"
                   onClick={() => onOpenDocs(signature.fn.name)}
@@ -185,6 +185,44 @@ export const FormulaHelperPopup: React.FC<FormulaHelperPopupProps> = ({
           <div ref={listRef} className="max-h-60 overflow-y-auto py-1 grid-scroll">
             {autocomplete.items.map((item, idx) => {
               const isHighlighted = idx === activeIndex;
+
+              if (item.kind === 'named-function') {
+                return (
+                  <button
+                    key={`nf:${item.name}`}
+                    type="button"
+                    data-helper-idx={idx}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    onClick={() => onSelectItem(item)}
+                    className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors cursor-pointer ${
+                      isHighlighted ? 'bg-[#ECFDF5]' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <FunctionSquare
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        isHighlighted ? 'text-[#0D6E52]' : 'text-indigo-600'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span
+                          className={`font-mono text-xs font-semibold truncate ${
+                            isHighlighted ? 'text-[#065F46]' : 'text-slate-900'
+                          }`}
+                        >
+                          {item.signature}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-medium text-indigo-700">
+                          Custom fn
+                        </span>
+                      </div>
+                      <span className="block text-[11px] text-slate-500 truncate">
+                        {item.description ? item.description : `=${item.body}`}
+                      </span>
+                    </div>
+                  </button>
+                );
+              }
 
               if (item.kind === 'named-range') {
                 return (

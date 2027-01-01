@@ -275,8 +275,27 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
       'Type a named range directly into any formula across any worksheet—renaming a range or changing its reference in the Name Manager updates formulas automatically.',
     ],
     tips: [
-      'When named ranges exist, the toolbar button displays the live count as Names (N).',
+      'When named ranges or named functions exist, the toolbar button displays the combined count as Names (N).',
+      'Switch to the Named functions tab inside Name Manager to create reusable custom functions separately from named ranges.',
       'Named ranges are saved inside each workbook and retained across sessions.',
+    ],
+  },
+  {
+    id: 'named-functions-lambda',
+    title: 'Named Functions, LET & LAMBDA',
+    category: 'Formulas',
+    summary:
+      'Create reusable custom worksheet functions with optional parameters and use LET, LAMBDA, ISOMITTED, and dynamic array helpers directly in formulas.',
+    steps: [
+      'Click Names in the toolbar and switch to the Named functions tab to create, edit, rename, or delete custom functions for your workbook.',
+      'Add required or optional parameters with descriptions, click any parameter chip to insert it into the body formula, and check the live syntax indicator before saving.',
+      'Call your custom function anywhere in the workbook—it appears in formula autocomplete with live parameter signature hints.',
+      'Use LET(name, value, ..., calculation) to simplify complex formulas, LAMBDA(params..., body)(args...) for inline anonymous logic, ISOMITTED(param) for optional arguments, and MAP, REDUCE, SCAN, BYROW, BYCOL, or MAKEARRAY to transform arrays (including shorthand built-in or named function names like BYROW(A1:C5, SUM)).',
+    ],
+    tips: [
+      'Renaming a named function automatically updates direct calls and trailing eta-lambda helper arguments across cells, table calculated fields, and other named function bodies.',
+      'Direct or mutual recursion, uncalled LAMBDA values, and runaway loops are safely guarded and return #CALC! or #NUM! instead of freezing the tab.',
+      'Named functions are saved inside your .lgrid.json workbook file and validated automatically on import.',
     ],
   },
   {
@@ -373,6 +392,7 @@ export const FEATURE_GUIDES: FeatureGuide[] = [
     tips: [
       'Passwords are stored as salted SHA-256 hashes inside the workbook—never as plain text.',
       'Protected sheet tabs display a small lock icon. Attempting to edit, clear, paste, move, format, sort, insert/delete rows or columns, modify text boxes, or rename/delete/reorder locked content opens an unlock prompt.',
+      'Protected dashboards switch to read-only mode—you can still browse charts and insight pages, while editing or deleting widgets and metrics is blocked until unlocked.',
       'When a protection rule is unlocked, it stays in the Protect manager so you can re-lock it later in one click without re-entering its password.',
     ],
   },

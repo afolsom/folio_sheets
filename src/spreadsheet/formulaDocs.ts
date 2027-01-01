@@ -26,6 +26,8 @@ export interface FormulaDoc {
    * number of trailing params that cycle together when argIndex passes params.length - 1.
    */
   repeatGroupSize?: number;
+  /** True for user-defined workbook Named Functions */
+  isCustom?: boolean;
 }
 
 export const FORMULA_DOCS: FormulaDoc[] = [
@@ -1018,6 +1020,99 @@ export const FORMULA_DOCS: FormulaDoc[] = [
     example: '=TIMEVALUE("14:30")',
     params: [{ name: 'time_text', desc: 'Time formatted as text (e.g. "14:30" or "2:30 PM")' }],
   },
+  // --- Lambda, Variables & Higher-Order Array Helpers ---
+  {
+    name: 'LET',
+    category: 'Logical',
+    summary: 'Assigns names to calculation results so you can reuse variables inside a formula.',
+    example: '=LET(x, A1*2, y, x+10, y/2)',
+    params: [
+      { name: 'name1', desc: 'Variable name (starts with a letter or underscore)' },
+      { name: 'value1', desc: 'Expression assigned to name1' },
+      { name: 'calculation', desc: 'Final formula expression using the assigned names' },
+    ],
+    repeatGroupSize: 2,
+  },
+  {
+    name: 'LAMBDA',
+    category: 'Logical',
+    summary: 'Creates a reusable custom function with parameters for immediate use or helpers like MAP/BYROW.',
+    example: '=LAMBDA(x, y, x*y)(4, 5)',
+    params: [
+      { name: 'parameter', desc: 'Input argument name (repeat for multiple inputs)', repeatable: true },
+      { name: 'calculation', desc: 'Formula expression returned when the lambda is called' },
+    ],
+  },
+  {
+    name: 'ISOMITTED',
+    category: 'Logical',
+    summary: 'Returns TRUE if an optional argument was left blank when calling a LAMBDA or named function.',
+    example: '=IF(ISOMITTED(rate), 0.1, rate)',
+    params: [{ name: 'argument', desc: 'Parameter name to check inside a LAMBDA or named function' }],
+  },
+  {
+    name: 'MAP',
+    category: 'Dynamic Array',
+    summary: 'Applies a LAMBDA or function to each element across one or more arrays and returns the results.',
+    example: '=MAP(A1:A5, LAMBDA(x, x*2))',
+    params: [
+      { name: 'array1', desc: 'Input range or array (add more arrays as needed)', repeatable: true },
+      { name: 'lambda_or_fn', desc: 'LAMBDA or function name taking one argument per array' },
+    ],
+  },
+  {
+    name: 'REDUCE',
+    category: 'Dynamic Array',
+    summary: 'Folds an array down to a single value by repeatedly applying a LAMBDA accumulator.',
+    example: '=REDUCE(0, A1:A5, LAMBDA(acc, v, acc + v))',
+    params: [
+      { name: 'initial_value', desc: 'Optional starting value for the accumulator', optional: true },
+      { name: 'array', desc: 'Range or array to iterate through' },
+      { name: 'lambda_or_fn', desc: 'LAMBDA(accumulator, value, next_accumulator)' },
+    ],
+  },
+  {
+    name: 'SCAN',
+    category: 'Dynamic Array',
+    summary: 'Returns an array of intermediate accumulator values while folding across an array.',
+    example: '=SCAN(0, A1:A5, LAMBDA(acc, v, acc + v))',
+    params: [
+      { name: 'initial_value', desc: 'Optional starting value for the accumulator', optional: true },
+      { name: 'array', desc: 'Range or array to scan through' },
+      { name: 'lambda_or_fn', desc: 'LAMBDA(accumulator, value, next_accumulator)' },
+    ],
+  },
+  {
+    name: 'BYROW',
+    category: 'Dynamic Array',
+    summary: 'Applies a LAMBDA or function to each row of an array and returns one result per row.',
+    example: '=BYROW(A1:C5, LAMBDA(r, SUM(r)))',
+    params: [
+      { name: 'array', desc: 'Input 2D range or array' },
+      { name: 'lambda_or_fn', desc: 'LAMBDA(row, result) or bare function name like SUM' },
+    ],
+  },
+  {
+    name: 'BYCOL',
+    category: 'Dynamic Array',
+    summary: 'Applies a LAMBDA or function to each column of an array and returns one result per column.',
+    example: '=BYCOL(A1:C5, AVERAGE)',
+    params: [
+      { name: 'array', desc: 'Input 2D range or array' },
+      { name: 'lambda_or_fn', desc: 'LAMBDA(col, result) or bare function name like AVERAGE' },
+    ],
+  },
+  {
+    name: 'MAKEARRAY',
+    category: 'Dynamic Array',
+    summary: 'Builds a rows × cols array by calling a LAMBDA(row, col) for each position.',
+    example: '=MAKEARRAY(3, 3, LAMBDA(r, c, r * c))',
+    params: [
+      { name: 'rows', desc: 'Number of rows to create' },
+      { name: 'cols', desc: 'Number of columns to create' },
+      { name: 'lambda_or_fn', desc: 'LAMBDA(row, col, value) using 1-based row and col indices' },
+    ],
+  },
 ];
 
 const DOC_MAP = new Map<string, FormulaDoc>();
@@ -1060,11 +1155,21 @@ export interface FormulaAutocompleteNamedRangeItem {
   insertText: string;
 }
 
+export interface FormulaAutocompleteNamedFunctionItem {
+  kind: 'named-function';
+  name: string;
+  signature: string;
+  description?: string;
+  body: string;
+  insertText: string;
+}
+
 export type FormulaAutocompleteItem =
   | { kind: 'function'; fn: FormulaDoc }
   | FormulaAutocompleteTableItem
   | FormulaAutocompleteFieldItem
-  | FormulaAutocompleteNamedRangeItem;
+  | FormulaAutocompleteNamedRangeItem
+  | FormulaAutocompleteNamedFunctionItem;
 
 export interface FormulaAutocompleteState {
   prefix: string;
@@ -1101,6 +1206,13 @@ export interface NamedRangeHintInfo {
   sheetName: string;
   rangeLabel: string;
   comment?: string;
+}
+
+export interface NamedFunctionHintInfo {
+  name: string;
+  params: Array<{ name: string; description?: string; optional?: boolean }>;
+  body: string;
+  description?: string;
 }
 
 function isInsideStringLiteral(text: string, limit: number): boolean {
@@ -1373,6 +1485,7 @@ export function analyzeFormulaAtCaret(
   tables: TableHintInfo[] = [],
   activeTable?: TableHintInfo | null,
   namedRanges: NamedRangeHintInfo[] = [],
+  namedFunctions: NamedFunctionHintInfo[] = [],
 ): FormulaHelperAnalysis {
   if (!formula.startsWith('=')) {
     return { autocomplete: null, signature: null };
@@ -1452,7 +1565,24 @@ export function analyzeFormulaAtCaret(
   for (let s = stack.length - 1; s >= 0; s--) {
     const entry = stack[s];
     if (entry.name) {
-      const fn = getFormulaDoc(entry.name);
+      let fn = getFormulaDoc(entry.name);
+      if (!fn && namedFunctions.length > 0) {
+        const nf = namedFunctions.find((item) => item.name.toUpperCase() === entry.name);
+        if (nf) {
+          fn = {
+            name: nf.name,
+            category: 'Logical',
+            summary: nf.description || `Custom function: =${nf.body}`,
+            example: `=${nf.name}(${nf.params.map((p) => p.name).join(', ')})`,
+            params: nf.params.map((p) => ({
+              name: p.name,
+              desc: p.description || (p.optional ? 'Optional argument' : 'Argument'),
+              optional: p.optional,
+            })),
+            isCustom: true,
+          };
+        }
+      }
       if (fn) {
         signature = {
           fn,
@@ -1504,6 +1634,16 @@ export function analyzeFormulaAtCaret(
       ...(nr.comment ? { comment: nr.comment } : {}),
       insertText: nr.name,
     });
+    const toNamedFunctionItem = (
+      nf: NamedFunctionHintInfo,
+    ): FormulaAutocompleteNamedFunctionItem => ({
+      kind: 'named-function',
+      name: nf.name,
+      signature: `${nf.name}(${nf.params.map((p) => (p.optional ? `[${p.name}]` : p.name)).join(', ')})`,
+      ...(nf.description ? { description: nf.description } : {}),
+      body: nf.body,
+      insertText: `${nf.name}(`,
+    });
 
     if (prefix.length > 0) {
       const tableStarts = tables.filter((t) => t.name.toUpperCase().startsWith(prefix));
@@ -1531,6 +1671,18 @@ export function analyzeFormulaAtCaret(
         .slice(0, 6)
         .map(toNamedRangeItem);
 
+      const nfStarts = namedFunctions.filter((n) => n.name.toUpperCase().startsWith(prefix));
+      const nfContains = namedFunctions.filter(
+        (n) =>
+          !n.name.toUpperCase().startsWith(prefix) && n.name.toUpperCase().includes(prefix),
+      );
+      const namedFunctionItems: FormulaAutocompleteNamedFunctionItem[] = [
+        ...nfStarts,
+        ...nfContains,
+      ]
+        .slice(0, 6)
+        .map(toNamedFunctionItem);
+
       const fnStarts = FORMULA_DOCS.filter((d) => d.name.startsWith(prefix));
       const fnContains = FORMULA_DOCS.filter(
         (d) => !d.name.startsWith(prefix) && d.name.includes(prefix),
@@ -1538,6 +1690,7 @@ export function analyzeFormulaAtCaret(
       const matches = [...fnStarts, ...fnContains].slice(0, 12);
 
       const items: FormulaAutocompleteItem[] = [
+        ...namedFunctionItems,
         ...namedRangeItems,
         ...tableItems,
         ...matches.map((fn): FormulaAutocompleteItem => ({ kind: 'function', fn })),
@@ -1547,7 +1700,10 @@ export function analyzeFormulaAtCaret(
       const looksLikePureCellRef = /^[A-Z]{1,3}\d+$/.test(prefix);
       if (
         items.length > 0 &&
-        (!looksLikePureCellRef || tableItems.length > 0 || namedRangeItems.length > 0)
+        (!looksLikePureCellRef ||
+          tableItems.length > 0 ||
+          namedRangeItems.length > 0 ||
+          namedFunctionItems.length > 0)
       ) {
         autocomplete = {
           prefix: prefixRaw,
@@ -1559,7 +1715,10 @@ export function analyzeFormulaAtCaret(
         };
       }
     } else if (before === '=' && !signature) {
-      // Just typed "=" — show named ranges, workbook tables + popular starter formulas
+      // Just typed "=" — show named functions, named ranges, workbook tables + popular starter formulas
+      const namedFunctionItems: FormulaAutocompleteNamedFunctionItem[] = namedFunctions
+        .slice(0, 5)
+        .map(toNamedFunctionItem);
       const namedRangeItems: FormulaAutocompleteNamedRangeItem[] = namedRanges
         .slice(0, 5)
         .map(toNamedRangeItem);
@@ -1589,6 +1748,7 @@ export function analyzeFormulaAtCaret(
         .map((n) => getFormulaDoc(n))
         .filter((d): d is FormulaDoc => Boolean(d));
       const items: FormulaAutocompleteItem[] = [
+        ...namedFunctionItems,
         ...namedRangeItems,
         ...tableItems,
         ...popular.map((fn): FormulaAutocompleteItem => ({ kind: 'function', fn })),

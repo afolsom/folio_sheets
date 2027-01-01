@@ -116,9 +116,15 @@ import { isTemporalFormat } from './spreadsheet/dateFunctions';
 import { resolveCellLink, sanitizeCellLinkUrl } from './spreadsheet/linkUtils';
 import {
   type FormulaAutocompleteItem,
+  type NamedFunctionHintInfo,
   type NamedRangeHintInfo,
   analyzeFormulaAtCaret,
 } from './spreadsheet/formulaDocs';
+import {
+  createNamedFunctionId,
+  normalizeFunctionBody,
+  renameNamedFunctionInFormula,
+} from './spreadsheet/namedFunctionUtils';
 import {
   createNamedRangeId,
   findNamedRangeByName,
@@ -329,6 +335,8 @@ import type {
   DashboardWidgetRef,
   HorizontalAlign,
   EvalValue,
+  NamedFunction,
+  NamedFunctionParam,
   NamedRange,
   CustomDataEntryForm,
   DashboardTextBox,
@@ -884,6 +892,7 @@ export default function App() {
   const evalCacheRef = useRef<{
     activeSheetId: string;
     namedRanges: WorkbookData['namedRanges'];
+    namedFunctions: WorkbookData['namedFunctions'];
     deps: Array<{
       id: string;
       name: string;
@@ -911,6 +920,7 @@ export default function App() {
       prev &&
       prev.activeSheetId === activeSheet.id &&
       prev.namedRanges === doc?.workbook.namedRanges &&
+      prev.namedFunctions === doc?.workbook.namedFunctions &&
       prev.deps.length === sheets.length &&
       sheets.every(
         (s, i) =>
@@ -928,6 +938,7 @@ export default function App() {
     evalCacheRef.current = {
       activeSheetId: activeSheet.id,
       namedRanges: doc?.workbook.namedRanges,
+      namedFunctions: doc?.workbook.namedFunctions,
       deps: sheets.map((s) => ({
         id: s.id,
         name: s.name,
@@ -945,6 +956,7 @@ export default function App() {
   // Eval cache for cross-sheet worksheet charts (only re-evaluates external sheets when formula inputs change)
   const chartEvalCacheRef = useRef<{
     namedRanges: WorkbookData['namedRanges'];
+    namedFunctions: WorkbookData['namedFunctions'];
     deps: Array<{
       id: string;
       name: string;
@@ -994,6 +1006,7 @@ export default function App() {
     const dataUnchanged =
       prev !== null &&
       prev.namedRanges === doc?.workbook.namedRanges &&
+      prev.namedFunctions === doc?.workbook.namedFunctions &&
       prev.deps.length === sheets.length &&
       sheets.every(
         (s, i) =>
@@ -1030,6 +1043,7 @@ export default function App() {
 
     chartEvalCacheRef.current = {
       namedRanges: doc?.workbook.namedRanges,
+      namedFunctions: doc?.workbook.namedFunctions,
       deps: sheets.map((s) => ({
         id: s.id,
         name: s.name,
@@ -1129,6 +1143,20 @@ export default function App() {
       ...(nr.comment ? { comment: nr.comment } : {}),
     }));
   }, [doc?.workbook.sheets, workbookNamedRanges]);
+  const workbookNamedFunctions = doc?.workbook.namedFunctions ?? [];
+  const namedFunctionHints = useMemo<NamedFunctionHintInfo[]>(() => {
+    if (workbookNamedFunctions.length === 0) return [];
+    return workbookNamedFunctions.map((nf) => ({
+      name: nf.name,
+      params: nf.params.map((p) => ({
+        name: p.name,
+        ...(p.optional ? { optional: true } : {}),
+        ...(p.description ? { description: p.description } : {}),
+      })),
+      body: nf.body,
+      ...(nf.description ? { description: nf.description } : {}),
+    }));
+  }, [workbookNamedFunctions]);
   const activeTable = useMemo(
     () =>
       activeSheet
@@ -5988,8 +6016,17 @@ export default function App() {
       workbookTableHints,
       activeTableHint,
       namedRangeHints,
+      namedFunctionHints,
     );
-  }, [activeSheet, editingCell, editValue, formulaCaretPos, workbookTableHints, namedRangeHints]);
+  }, [
+    activeSheet,
+    editingCell,
+    editValue,
+    formulaCaretPos,
+    workbookTableHints,
+    namedRangeHints,
+    namedFunctionHints,
+  ]);
 
   useEffect(() => {
     setHelperActiveIndex(0);
@@ -11218,6 +11255,191 @@ export default function App() {
     [workbookNamedRanges, updateWorkbook, showToast],
   );
 
+  const handleCreateNamedFunction = useCallback(
+    (payload: {
+      name: string;
+      params: NamedFunctionParam[];
+      body: string;
+      description?: string;
+    }) => {
+      const now = new Date().toISOString();
+      const created: NamedFunction = {
+        id: createNamedFunctionId(),
+        name: payload.name.trim(),
+        params: payload.params.map((p) => ({
+          name: p.name.trim(),
+          ...(p.optional ? { optional: true } : {}),
+          ...(p.description?.trim() ? { description: p.description.trim() } : {}),
+        })),
+        body: normalizeFunctionBody(payload.body),
+        ...(payload.description?.trim() ? { description: payload.description.trim() } : {}),
+        createdAt: now,
+        updatedAt: now,
+      };
+      updateWorkbook((wb) => ({
+        ...wb,
+        namedFunctions: [...(wb.namedFunctions ?? []), created],
+      }));
+      showToast(`Named function "${created.name}" created`);
+    },
+    [updateWorkbook, showToast],
+  );
+
+  const handleUpdateNamedFunction = useCallback(
+    (payload: {
+      id: string;
+      name: string;
+      params: NamedFunctionParam[];
+      body: string;
+      description?: string;
+    }) => {
+      const prevWb = doc?.workbook;
+      const existingBefore = prevWb?.namedFunctions?.find((nf) => nf.id === payload.id);
+      const nextName = payload.name.trim();
+      const nextBody = normalizeFunctionBody(payload.body);
+      const renamedFrom =
+        existingBefore && existingBefore.name !== nextName ? existingBefore.name : null;
+      let updatedFormulaCount = 0;
+
+      if (prevWb && renamedFrom) {
+        for (const s of prevWb.sheets) {
+          for (const cell of Object.values(s.cells)) {
+            if (!cell.raw || !cell.raw.startsWith('=')) continue;
+            if (renameNamedFunctionInFormula(cell.raw, renamedFrom, nextName) !== cell.raw) {
+              updatedFormulaCount++;
+            }
+          }
+          for (const t of s.tables ?? []) {
+            if (!t.calculatedFields) continue;
+            for (const cf of Object.values(t.calculatedFields)) {
+              if (
+                cf?.formula &&
+                renameNamedFunctionInFormula(cf.formula, renamedFrom, nextName) !== cf.formula
+              ) {
+                updatedFormulaCount++;
+              }
+            }
+          }
+        }
+        for (const nf of prevWb.namedFunctions ?? []) {
+          if (nf.id === payload.id) continue;
+          if (renameNamedFunctionInFormula(nf.body, renamedFrom, nextName) !== nf.body) {
+            updatedFormulaCount++;
+          }
+        }
+      }
+
+      const now = new Date().toISOString();
+      updateWorkbook((wb) => {
+        const list = wb.namedFunctions ?? [];
+        const existing = list.find((nf) => nf.id === payload.id);
+        if (!existing) return wb;
+        const oldName = existing.name;
+        const isRenamed = oldName !== nextName;
+
+        const nextList = list.map((nf) => {
+          if (nf.id === payload.id) {
+            return {
+              id: nf.id,
+              name: nextName,
+              params: payload.params.map((p) => ({
+                name: p.name.trim(),
+                ...(p.optional ? { optional: true } : {}),
+                ...(p.description?.trim() ? { description: p.description.trim() } : {}),
+              })),
+              body: nextBody,
+              ...(payload.description?.trim()
+                ? { description: payload.description.trim() }
+                : {}),
+              ...(nf.createdAt ? { createdAt: nf.createdAt } : {}),
+              updatedAt: now,
+            };
+          }
+          if (isRenamed) {
+            const rewrittenBody = renameNamedFunctionInFormula(nf.body, oldName, nextName);
+            if (rewrittenBody !== nf.body) {
+              return { ...nf, body: rewrittenBody, updatedAt: now };
+            }
+          }
+          return nf;
+        });
+
+        const nextSheets = isRenamed
+          ? wb.sheets.map((s) => {
+              let sheetChanged = false;
+              let nextCells = s.cells;
+              for (const [k, cell] of Object.entries(s.cells)) {
+                if (!cell.raw || !cell.raw.startsWith('=')) continue;
+                const rewritten = renameNamedFunctionInFormula(cell.raw, oldName, nextName);
+                if (rewritten !== cell.raw) {
+                  if (!sheetChanged) {
+                    nextCells = { ...s.cells };
+                    sheetChanged = true;
+                  }
+                  nextCells[k] = { ...cell, raw: rewritten };
+                }
+              }
+              let tablesChanged = false;
+              const nextTables = s.tables?.map((t) => {
+                if (!t.calculatedFields) return t;
+                let cfChanged = false;
+                const nextCF = { ...t.calculatedFields };
+                for (const [colKey, cf] of Object.entries(t.calculatedFields)) {
+                  if (!cf?.formula) continue;
+                  const rewritten = renameNamedFunctionInFormula(cf.formula, oldName, nextName);
+                  if (rewritten !== cf.formula) {
+                    cfChanged = true;
+                    nextCF[Number(colKey)] = { ...cf, formula: rewritten };
+                  }
+                }
+                if (!cfChanged) return t;
+                tablesChanged = true;
+                return { ...t, calculatedFields: nextCF };
+              });
+              if (!sheetChanged && !tablesChanged) return s;
+              return {
+                ...s,
+                ...(sheetChanged ? { cells: nextCells } : {}),
+                ...(tablesChanged && nextTables ? { tables: nextTables } : {}),
+              };
+            })
+          : wb.sheets;
+
+        return {
+          ...wb,
+          sheets: nextSheets,
+          namedFunctions: nextList,
+        };
+      });
+
+      if (renamedFrom && updatedFormulaCount > 0) {
+        showToast(
+          `Renamed "${renamedFrom}" to "${nextName}" (${updatedFormulaCount} ${updatedFormulaCount === 1 ? 'formula' : 'formulas'} updated)`,
+        );
+      } else {
+        showToast(`Named function "${nextName}" updated`);
+      }
+    },
+    [doc?.workbook, updateWorkbook, showToast],
+  );
+
+  const handleDeleteNamedFunction = useCallback(
+    (id: string) => {
+      const target = workbookNamedFunctions.find((nf) => nf.id === id);
+      updateWorkbook((wb) => {
+        const next = (wb.namedFunctions ?? []).filter((nf) => nf.id !== id);
+        return {
+          ...wb,
+          namedFunctions: next.length > 0 ? next : undefined,
+        };
+      });
+      if (target) {
+        showToast(`Deleted named function "${target.name}"`);
+      }
+    },
+    [workbookNamedFunctions, updateWorkbook, showToast],
+  );
+
   const handleJumpToNamedRange = useCallback(
     (nr: NamedRange) => {
       if (!doc) return;
@@ -12747,6 +12969,7 @@ export default function App() {
                 dropdownManagerOpen={dropdownManagerOpen}
                 onToggleDropdownManager={handleToggleDropdownManager}
                 namedRangeCount={workbookNamedRanges.length}
+                namedFunctionCount={workbookNamedFunctions.length}
                 onOpenNameManager={handleOpenNameManager}
                 conditionalFormatCount={activeSheet.conditionalFormats?.length ?? 0}
                 onOpenConditionalFormatting={handleOpenConditionalFormatting}
@@ -14538,6 +14761,9 @@ export default function App() {
           onUpdate={handleUpdateNamedRange}
           onDelete={handleDeleteNamedRange}
           onJumpToRange={handleJumpToNamedRange}
+          onCreateFunction={handleCreateNamedFunction}
+          onUpdateFunction={handleUpdateNamedFunction}
+          onDeleteFunction={handleDeleteNamedFunction}
           onClose={() => {
             setNameManagerOpen(false);
             setPendingNameManagerDraft(null);

@@ -98,6 +98,7 @@ interface FormatToolbarProps {
   dropdownManagerOpen?: boolean;
   onToggleDropdownManager?: (anchorRect?: DOMRect) => void;
   namedRangeCount?: number;
+  namedFunctionCount?: number;
   onOpenNameManager?: () => void;
   conditionalFormatCount?: number;
   onOpenConditionalFormatting?: () => void;
@@ -481,6 +482,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
   dropdownManagerOpen = false,
   onToggleDropdownManager,
   namedRangeCount = 0,
+  namedFunctionCount = 0,
   onOpenNameManager,
   conditionalFormatCount = 0,
   onOpenConditionalFormatting,
@@ -1039,24 +1041,27 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = React.memo(({
             </span>
           </button>
         )}
-        {onOpenNameManager && (
-          <button
-            type="button"
-            onClick={onOpenNameManager}
-            className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-              namedRangeCount > 0
-                ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
-                : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
-            }`}
-            title="Open Name Manager to create, rename, and edit named ranges"
-            aria-label="Name Manager"
-          >
-            <Tag className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">
-              {namedRangeCount > 0 ? `Names (${namedRangeCount})` : 'Names'}
-            </span>
-          </button>
-        )}
+        {onOpenNameManager && (() => {
+          const totalNames = namedRangeCount + namedFunctionCount;
+          return (
+            <button
+              type="button"
+              onClick={onOpenNameManager}
+              className={`inline-flex h-9 sm:h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                totalNames > 0
+                  ? 'border-[#0D6E52]/35 bg-[#ECFDF5] text-[#065F46] hover:bg-[#D1FAE5]'
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-[#0D6E52] hover:text-[#0D6E52] active:bg-slate-50'
+              }`}
+              title="Open Name Manager to manage named ranges and named functions"
+              aria-label="Name Manager"
+            >
+              <Tag className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {totalNames > 0 ? `Names (${totalNames})` : 'Names'}
+              </span>
+            </button>
+          );
+        })()}
         {onOpenConditionalFormatting && (
           <button
             type="button"
